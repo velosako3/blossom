@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.source.untitled
 
-import java.net.URI
+import io.ktor.http.Url
 
 sealed interface UntitledLink {
     data class Project(val slug: String) : UntitledLink
@@ -20,10 +20,10 @@ object UntitledLinks {
     private val INVITE = Regex("""^/invite/([A-Za-z0-9_-]+)/?$""")
 
     fun parse(url: String): UntitledLink? {
-        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return null
-        val host = uri.host?.lowercase()?.removePrefix("www.") ?: return null
+        val uri = runCatching { Url(url.trim()) }.getOrNull() ?: return null
+        val host = uri.host.lowercase().removePrefix("www.").ifEmpty { return null }
         if (host != "untitled.stream") return null
-        val path = uri.path.orEmpty()
+        val path = uri.encodedPath
         PROJECT_TRACK.matchEntire(path)?.let { return UntitledLink.Track(it.groupValues[2], project = it.groupValues[1]) }
         PROJECT.matchEntire(path)?.let { return UntitledLink.Project(it.groupValues[1]) }
         TRACK.matchEntire(path)?.let { return UntitledLink.Track(it.groupValues[1]) }

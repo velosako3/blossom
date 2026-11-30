@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.source.spotify
 
+import io.github.velosako3.blossom.source.api.blossomHttpClient
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
@@ -10,12 +15,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.nio.ByteBuffer
-import java.util.concurrent.TimeUnit
-import javax.crypto.Mac
-import javax.crypto.spec.SecretKeySpec
 
 /**
  * Signed-in tokens from the account's `sp_dc` cookie, the way the web player gets them: `/api/token` with a TOTP made
@@ -25,9 +24,9 @@ import javax.crypto.spec.SecretKeySpec
  */
 class SpotifyCookieAuth(
     private val cookie: suspend () -> String?,
-    private val http: OkHttpClient = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build(),
+    private val http: HttpClient = blossomHttpClient(),
     private val web: String = "https://open.spotify.com",
-    private val clock: () -> Long = System::currentTimeMillis,
+    private val clock: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
 ) : SpotifyAuth {
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Mutex()
@@ -58,20 +57,20 @@ class SpotifyCookieAuth(
         null
     }
 
-    private suspend fun get(url: String, spDc: String?): JsonObject = runInterruptible(Dispatchers.IO) {
-        val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).header("Accept", "application/json")
-            .apply { if (spDc != null) header("Cookie", "sp_dc=$spDc") }.build()
-        http.newCall(request).execute().use { r ->
-            check(r.isSuccessful) { "HTTP ${r.code}" }
-            json.parseToJsonElement(r.body.string()) as JsonObject
+    private suspend fun get(url: String, spDc: String?): JsonObject {
+        val r = http.get(url) {
+            header("User-Agent", USER_AGENT); header("Accept", "application/json")
+            if (spDc != null) header("Cookie", "sp_dc=$spDc")
         }
+        check(r.status.isSuccess()) { "HTTP ${r.status.value}" }
+        return json.parseToJsonElement(r.bodyAsText()) as JsonObject
     }
 
     /** The secrets in the web player's current scripts. */
-    internal suspend fun scrapeSecrets(): List<Secret> = runInterruptible(Dispatchers.IO) {
-        fun text(url: String) = http.newCall(Request.Builder().url(url).header("User-Agent", USER_AGENT).build()).execute().use { it.body.string() }
+    internal suspend fun scrapeSecrets(): List<Secret> {
+        suspend fun text(url: String) = http.get(url) { header("User-Agent", USER_AGENT) }.bodyAsText()
         val scripts = SCRIPT.findAll(text("$web/")).map { it.value }.distinct().toList()
-        scripts.flatMap { runCatching { parseSecrets(text(it)) }.getOrDefault(emptyList()) }
+        return scripts.flatMap { runCatching { parseSecrets(text(it)) }.getOrDefault(emptyList()) }
     }
 
     private fun JsonObject.long(key: String) = (this[key] as? JsonPrimitive)?.longOrNull
@@ -92,12 +91,12 @@ class SpotifyCookieAuth(
 
         /** The web player's key: each character XOR (index mod 33 + 9), the numbers written out in decimal, as bytes. */
         fun key(s: Secret): ByteArray =
-            s.raw.mapIndexed { i, c -> (c.code xor (i % 33 + 9)).toString() }.joinToString("").toByteArray(Charsets.UTF_8)
+            s.raw.mapIndexed { i, c -> (c.code xor (i % 33 + 9)).toString() }.joinToString("").encodeToByteArray()
 
         /** RFC 6238 TOTP: HMAC-SHA1, 30 s steps, 6 digits. */
         fun totp(key: ByteArray, atMs: Long): String {
-            val mac = Mac.getInstance("HmacSHA1").apply { init(SecretKeySpec(key, "HmacSHA1")) }
-            val h = mac.doFinal(ByteBuffer.allocate(8).putLong(atMs / 1000 / 30).array())
+            val counter = atMs / 1000 / 30
+            val h = io.github.velosako3.blossom.core.platform.hmacSha1(key, ByteArray(8) { i -> (counter shr (56 - 8 * i)).toByte() })
             val o = h.last().toInt() and 15
             val n = ((h[o].toInt() and 0x7f) shl 24) or ((h[o + 1].toInt() and 0xff) shl 16) or ((h[o + 2].toInt() and 0xff) shl 8) or (h[o + 3].toInt() and 0xff)
             return (n % 1_000_000).toString().padStart(6, '0')
