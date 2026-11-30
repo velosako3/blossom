@@ -79,7 +79,8 @@ class SpotifyCookieAuth(
     companion object {
         private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         private val SCRIPT = Regex("""https://open[a-z.-]*spotifycdn\.com/cdn/build/web-player/[^"']+\.js""")
-        private val SECRET = Regex("""\{secret:(['"])((?:\\.|(?!\1).)*)\1,version:(\d+)}""")
+        // Both braces escaped: Android's regex engine (ICU) rejects a bare "}" that Java accepts (0.1.1 crashed on start).
+        private val SECRET = Regex("""\{secret:(['"])((?:\\.|(?!\1).)*)\1,version:(\d+)\}""")
 
         /** The web player's secrets on 2026-11-25. */
         val FALLBACK = listOf(Secret(",7/*F(\"rLJ2oxaKL^f+E1xvP@N", 61))
