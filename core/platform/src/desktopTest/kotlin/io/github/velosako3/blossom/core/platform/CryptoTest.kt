@@ -42,3 +42,21 @@ class CryptoTest {
         assertEquals(32, secureRandomBytes(32).size)
     }
 }
+
+/** LAN pairing: an iPhone (cryptography-kotlin) and an Android phone (javax) must agree on the same secret. */
+class EcdhCompatTest {
+    @Test fun javaxAndTheLibraryIosUsesAgree() {
+        val provider = CryptographyProvider.Default.get(dev.whyoleg.cryptography.algorithms.ECDH)
+        val theirs = provider.keyPairGenerator(dev.whyoleg.cryptography.algorithms.EC.Curve.P256).generateKeyBlocking()
+        val theirDer = theirs.publicKey.encodeToByteArrayBlocking(dev.whyoleg.cryptography.algorithms.EC.PublicKey.Format.DER)
+        val mine = EcdhKeyPair()
+        val mineDecoded = provider.publicKeyDecoder(dev.whyoleg.cryptography.algorithms.EC.Curve.P256)
+            .decodeFromByteArrayBlocking(dev.whyoleg.cryptography.algorithms.EC.PublicKey.Format.DER, mine.publicKey)
+        val fromJavax = mine.agree(theirDer)
+        val fromLibrary = theirs.privateKey.sharedSecretGenerator().generateSharedSecretToByteArrayBlocking(mineDecoded)
+        assertEquals(32, fromJavax.size)
+        assertContentEquals(fromJavax, fromLibrary)
+        val a = EcdhKeyPair(); val b = EcdhKeyPair()
+        assertContentEquals(a.agree(b.publicKey), b.agree(a.publicKey))
+    }
+}

@@ -28,3 +28,15 @@ actual fun aesGcmOpen(key: ByteArray, nonce: ByteArray, aad: ByteArray, sealed: 
         updateAAD(aad)
         doFinal(sealed, offset, length)
     }
+
+actual fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
+
+actual class EcdhKeyPair actual constructor() {
+    private val pair = java.security.KeyPairGenerator.getInstance("EC").apply { initialize(java.security.spec.ECGenParameterSpec("secp256r1"), random) }.generateKeyPair()
+    actual val publicKey: ByteArray get() = pair.public.encoded
+
+    actual fun agree(theirPublicKey: ByteArray): ByteArray {
+        val theirs = java.security.KeyFactory.getInstance("EC").generatePublic(java.security.spec.X509EncodedKeySpec(theirPublicKey))
+        return javax.crypto.KeyAgreement.getInstance("ECDH").apply { init(pair.private); doPhase(theirs, true) }.generateSecret()
+    }
+}

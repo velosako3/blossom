@@ -21,3 +21,6 @@ interface SyncBackend {
 object SyncedSettings {
     val keys: Set<String> = setOf("ui.theme", "ui.reduceMotion", "player.crossfade", "player.autoplay", "untitledAutoSaveOffline")
 }
+
+/** The file isn't on the backend (any platform; on the JVM it's an IOException like FileNotFoundException). */
+class RemoteFileMissing(path: String) : kotlinx.io.IOException("not found: $path")

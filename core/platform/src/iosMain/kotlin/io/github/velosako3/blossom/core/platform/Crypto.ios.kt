@@ -40,3 +40,23 @@ actual fun aesGcmSeal(key: ByteArray, nonce: ByteArray, aad: ByteArray, data: By
 actual fun aesGcmOpen(key: ByteArray, nonce: ByteArray, aad: ByteArray, sealed: ByteArray, offset: Int, length: Int): ByteArray =
     aesGcm.keyDecoder().decodeFromByteArrayBlocking(AES.Key.Format.RAW, key).cipher()
         .decryptWithIvBlocking(nonce, sealed.copyOfRange(offset, offset + length), aad)
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun sha256(bytes: ByteArray): ByteArray = memScoped {
+    val out = allocArray<UByteVar>(CC_SHA256_DIGEST_LENGTH)
+    bytes.usePinned { CC_SHA256(if (bytes.isEmpty()) null else it.addressOf(0), bytes.size.toUInt(), out) }
+    ByteArray(CC_SHA256_DIGEST_LENGTH) { out[it].toByte() }
+}
+
+private val ecdh by lazy { CryptographyProvider.Default.get(dev.whyoleg.cryptography.algorithms.ECDH) }
+
+actual class EcdhKeyPair actual constructor() {
+    private val pair = ecdh.keyPairGenerator(dev.whyoleg.cryptography.algorithms.EC.Curve.P256).generateKeyBlocking()
+    actual val publicKey: ByteArray get() = pair.publicKey.encodeToByteArrayBlocking(dev.whyoleg.cryptography.algorithms.EC.PublicKey.Format.DER)
+
+    actual fun agree(theirPublicKey: ByteArray): ByteArray {
+        val theirs = ecdh.publicKeyDecoder(dev.whyoleg.cryptography.algorithms.EC.Curve.P256)
+            .decodeFromByteArrayBlocking(dev.whyoleg.cryptography.algorithms.EC.PublicKey.Format.DER, theirPublicKey)
+        return pair.privateKey.sharedSecretGenerator().generateSharedSecretToByteArrayBlocking(theirs)
+    }
+}

@@ -12,3 +12,21 @@ expect fun aesGcmSeal(key: ByteArray, nonce: ByteArray, aad: ByteArray, data: By
 
 /** Opens what [aesGcmSeal] made ([length] bytes of [sealed] from [offset]); throws when it doesn't authenticate. */
 expect fun aesGcmOpen(key: ByteArray, nonce: ByteArray, aad: ByteArray, sealed: ByteArray, offset: Int = 0, length: Int = sealed.size): ByteArray
+
+/** SHA-256 of [bytes]. */
+expect fun sha256(bytes: ByteArray): ByteArray
+
+/** A fresh P-256 key pair for ECDH. [publicKey] is X.509 SubjectPublicKeyInfo (DER), as Java encodes EC keys. */
+expect class EcdhKeyPair() {
+    val publicKey: ByteArray
+    /** The raw shared secret (the x coordinate, 32 bytes) with [theirPublicKey] (DER). */
+    fun agree(theirPublicKey: ByteArray): ByteArray
+}
+
+/** Compares in time independent of where they differ. */
+fun constantTimeEquals(a: ByteArray, b: ByteArray): Boolean {
+    if (a.size != b.size) return false
+    var diff = 0
+    for (i in a.indices) diff = diff or (a[i].toInt() xor b[i].toInt())
+    return diff == 0
+}

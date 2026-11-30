@@ -22,7 +22,7 @@ shared, so it runs here too).
 - [x] 4. Offline: downloads on Ktor and the chunked AES-GCM cache through cryptography-kotlin (same file format, so
       existing saves still play). Files through okio. iOS plays saved songs through an AVAssetResourceLoader that
       decrypts on the fly.
-- [ ] 5. Sync: OAuth PKCE, Dropbox, WebDAV (and Drive on Android/desktop) on Ktor; LAN pairing on ktor-network
+- [x] 5. Sync: OAuth PKCE, Dropbox, WebDAV (and Drive on Android/desktop) on Ktor; LAN pairing on ktor-network
       sockets and cryptography-kotlin; peer discovery through Bonjour (NSNetService) on iOS; the QR scanner through
       AVCaptureSession on iOS.
 - [ ] 6. App + AppGraph shared: the composeApp jvmSharedMain wiring moves to commonMain; platform graphs supply

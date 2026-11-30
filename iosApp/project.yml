@@ -21,6 +21,10 @@ targets:
         UILaunchScreen: {}
         # Keeps playing with the screen off or in another app.
         UIBackgroundModes: [audio]
+        # Sync with blossom on other devices in the same Wi-Fi (Bonjour + TCP), and the pairing QR scanner.
+        NSLocalNetworkUsageDescription: blossom finds your other devices on this network to sync your library.
+        NSBonjourServices: [_blossom._tcp]
+        NSCameraUsageDescription: blossom scans the pairing QR code shown on your other device.
         # Compose draws at 120 Hz on ProMotion screens.
         CADisableMinimumFrameDurationOnPhone: true
         ITSAppUsesNonExemptEncryption: false

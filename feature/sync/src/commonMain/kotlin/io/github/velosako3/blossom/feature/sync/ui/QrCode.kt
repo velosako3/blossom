@@ -17,26 +17,23 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
-import com.google.zxing.qrcode.QRCodeWriter
-import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 /** [text] as a QR code: dark modules on white, with a quiet zone, whatever the theme (scanners need the contrast). */
 @Composable
 fun QrCode(text: String, description: String, size: Dp = 240.dp, modifier: Modifier = Modifier) {
-    val matrix = remember(text) {
-        QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M, EncodeHintType.MARGIN to 0))
-    }
+    val matrix = remember(text) { qrMatrix(text) }
     Box(modifier.background(Color.White, RoundedCornerShape(16.dp)).padding(16.dp).semantics { contentDescription = description }) {
         Canvas(Modifier.size(size)) {
-            val cell = this.size.width / matrix.width
-            for (y in 0 until matrix.height) for (x in 0 until matrix.width) {
-                if (matrix[x, y]) drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))
+            val cell = this.size.width / matrix.size
+            for (y in matrix.indices) for (x in matrix[y].indices) {
+                if (matrix[y][x]) drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))
             }
         }
     }
 }
+
+/** [text] as QR modules, rows top to bottom (dark = true), medium error correction, no quiet zone. */
+expect fun qrMatrix(text: String): List<BooleanArray>
 
 /** A camera scanner for QR codes; null where there's no camera support (desktop). */
 @Composable
