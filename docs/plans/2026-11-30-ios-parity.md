@@ -31,5 +31,5 @@ shared, so it runs here too).
       picker + AVAsset metadata), sharing (UIActivityViewController), Wrapped export, Keychain secure store,
       NWPathMonitor network status.
 - [x] 8. iOS equalizer: AVPlayerItem audio tap (MTAudioProcessingTap) with the same 10-band biquad curve.
-- [ ] 9. Distribution: an AltStore/SideStore source (apps.json) published with each release; README install
+- [x] 9. Distribution: an AltStore/SideStore source (apps.json) published with each release; README install
       steps; remove `hold-back-ios.yml`; release.
