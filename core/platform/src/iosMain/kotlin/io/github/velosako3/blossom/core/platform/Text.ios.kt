@@ -9,6 +9,8 @@ import kotlinx.cinterop.get
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.usePinned
 import platform.CoreCrypto.CC_SHA1
+import platform.CoreCrypto.CC_MD5
+import platform.CoreCrypto.CC_MD5_DIGEST_LENGTH
 import platform.CoreCrypto.CC_SHA1_DIGEST_LENGTH
 import platform.Foundation.NSString
 import platform.Foundation.precomposedStringWithCanonicalMapping
@@ -44,4 +46,12 @@ private fun hmac(algorithm: UInt, length: Int, key: ByteArray, data: ByteArray):
         CCHmac(algorithm, kp.addressOf(0), key.size.toULong(), dp.addressOf(0), data.size.toULong(), op.addressOf(0))
     } } }
     return out
+}
+
+@Suppress("DEPRECATION") // CC_MD5: Last.fm's protocol asks for MD5; nothing secret depends on it.
+@OptIn(ExperimentalForeignApi::class)
+actual fun md5Hex(bytes: ByteArray): String = memScoped {
+    val out = allocArray<UByteVar>(CC_MD5_DIGEST_LENGTH)
+    bytes.usePinned { CC_MD5(if (bytes.isEmpty()) null else it.addressOf(0), bytes.size.toUInt(), out) }
+    (0 until CC_MD5_DIGEST_LENGTH).joinToString("") { out[it].toString(16).padStart(2, '0') }
 }

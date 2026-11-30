@@ -2,6 +2,7 @@
 plugins {
     id("blossom.kmp.library")
     id("blossom.serialization")
+    id("blossom.ios")
 }
 
 kotlin {
@@ -9,9 +10,11 @@ kotlin {
         commonMain.dependencies {
             api(projects.core.platform)
             api(projects.core.model)
-            implementation(libs.okhttp)
+            implementation(projects.source.api)
         }
-        commonTest.dependencies {
+        // Update downloads (Android, desktop): OkHttp into a file.
+        getByName("jvmSharedMain").dependencies { implementation(libs.okhttp) }
+        getByName("desktopTest").dependencies {
             implementation(libs.okhttp.mockwebserver)
         }
     }

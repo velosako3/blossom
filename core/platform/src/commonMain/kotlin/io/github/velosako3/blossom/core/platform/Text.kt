@@ -15,3 +15,6 @@ expect fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray
 
 /** HMAC-SHA1 of [data] with [key] (TOTP codes). */
 expect fun hmacSha1(key: ByteArray, data: ByteArray): ByteArray
+
+/** MD5 of [bytes] as lowercase hex (Last.fm request signatures). */
+expect fun md5Hex(bytes: ByteArray): String
