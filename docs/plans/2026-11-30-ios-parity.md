@@ -30,6 +30,6 @@ shared, so it runs here too).
 - [x] 7. iOS platform pieces: sign-in (WKWebView: YouTube Music cookie, Spotify sp_dc), local files (document
       picker + AVAsset metadata), sharing (UIActivityViewController), Wrapped export, Keychain secure store,
       NWPathMonitor network status.
-- [ ] 8. iOS equalizer: AVPlayerItem audio tap (MTAudioProcessingTap) with the same 10-band biquad curve.
+- [x] 8. iOS equalizer: AVPlayerItem audio tap (MTAudioProcessingTap) with the same 10-band biquad curve.
 - [ ] 9. Distribution: an AltStore/SideStore source (apps.json) published with each release; README install
       steps; remove `hold-back-ios.yml`; release.

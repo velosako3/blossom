@@ -42,11 +42,19 @@ final class ShareViewController: UIViewController {
         return c?.url
     }
 
-    /** Extensions can't open apps directly; the responder chain reaches the application object, which can. */
+    /**
+     * Extensions can't open apps through the public API; the responder chain reaches the application object, whose
+     * openURL:options:completionHandler: is called through the Objective-C runtime.
+     */
     private func openApp(_ url: URL) {
+        typealias Open = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, AnyObject?) -> Void
+        let selector = NSSelectorFromString("openURL:options:completionHandler:")
         var responder: UIResponder? = self
         while let r = responder {
-            if let app = r as? UIApplication { app.open(url, options: [:], completionHandler: nil); return }
+            if r.responds(to: selector) {
+                unsafeBitCast(r.method(for: selector), to: Open.self)(r, selector, url as NSURL, NSDictionary(), nil)
+                return
+            }
             responder = r.next
         }
     }

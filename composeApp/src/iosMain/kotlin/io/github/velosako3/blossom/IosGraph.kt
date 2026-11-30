@@ -66,7 +66,7 @@ fun createIosGraph(): AppGraph {
     val ytm = YtmSource(secure, streams)
     val youtube = InnerTubeYouTubeSource(streams)
     val soundcloudClient = SoundCloudClient()
-    val soundcloud = SoundCloudSource(soundcloudClient)
+    val soundcloud = SoundCloudSource(soundcloudClient, noOpus = true)
     val untitledClient = UntitledClient()
     val untitled = UntitledSource(untitledClient)
     val localLibrary = DocumentsLocalLibrary(documentsDir, "$caches/artwork", scope)

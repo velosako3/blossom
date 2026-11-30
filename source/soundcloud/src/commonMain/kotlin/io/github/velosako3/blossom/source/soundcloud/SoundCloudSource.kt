@@ -14,7 +14,12 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
 
 /** SoundCloud tracks: search (used by "Find replacement"), lookup and streams. No account needed. */
-class SoundCloudSource(private val client: SoundCloudClient, private val clock: Clock = Clock.System) : MusicSource {
+class SoundCloudSource(
+    private val client: SoundCloudClient,
+    private val clock: Clock = Clock.System,
+    /** iOS: AVPlayer can't play Opus, so only MP3/AAC streams are chosen. */
+    private val noOpus: Boolean = false,
+) : MusicSource {
     override val kind = SourceKind.SOUNDCLOUD
 
     override suspend fun search(query: String, filter: SearchFilter): SearchResults {
@@ -32,7 +37,7 @@ class SoundCloudSource(private val client: SoundCloudClient, private val clock: 
             throw TrackUnavailableException("removed from SoundCloud", e)
         }
         if (json.previewOnly) throw TrackUnavailableException("Go+ preview only")
-        val t = selectTranscoding(json.transcodings()) ?: throw TrackUnavailableException("no stream")
+        val t = selectTranscoding(json.transcodings(), noOpus) ?: throw TrackUnavailableException("no stream")
         val url = client.streamUrl(t.url, json.str("track_authorization"))
         return StreamInfo(
             url = url,

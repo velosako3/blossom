@@ -88,4 +88,15 @@ class SoundCloudTest {
         assertEquals("u1", selectTranscoding(hlsOnly)?.url)
         assertNull(selectTranscoding(listOf(Transcoding("u3", "mp3_0_0", "progressive", "audio/mpeg", snipped = true))))
     }
+
+    @Test
+    fun iosSkipsOpus() {
+        val all = listOf(
+            Transcoding("opus", "opus_0_0", "progressive", "audio/ogg; codecs=\"opus\"", false),
+            Transcoding("hlsopus", "opus_0_0", "hls", "audio/ogg; codecs=\"opus\"", false),
+            Transcoding("aac", "aac_160k", "hls", "audio/mp4; codecs=\"mp4a.40.2\"", false),
+        )
+        assertEquals("opus", selectTranscoding(all)?.url)
+        assertEquals("aac", selectTranscoding(all, noOpus = true)?.url)
+    }
 }

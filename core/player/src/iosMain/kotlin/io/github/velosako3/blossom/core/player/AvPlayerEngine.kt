@@ -69,6 +69,19 @@ class AvPlayerEngine(
     private var track: Track? = null
     private var wasWaiting = false
     private var loader: OfflineLoader? = null
+    private val equalizer = AvEqualizer()
+
+    /** Every new song: the equalizer's tap, once the equalizer has been on (see [AvEqualizer]). */
+    private fun replace(item: AVPlayerItem) {
+        if (equalizer.everEnabled) equalizer.attach(item)
+        player.replaceCurrentItemWithPlayerItem(item)
+    }
+
+    override fun setEqualizer(settings: io.github.velosako3.blossom.core.player.eq.EqSettings) {
+        val first = settings.enabled && !equalizer.everEnabled
+        equalizer.set(settings)
+        if (first) player.currentItem?.let { equalizer.attach(it) } // turned on mid-song
+    }
 
     init {
         runCatching {
@@ -103,11 +116,11 @@ class AvPlayerEngine(
                 val url = NSURL.URLWithString(input.stream.url) ?: run { _events.tryEmit(EngineEvent.Error(null, Exception("Bad stream URL"), mediaId)); return }
                 // The stream's headers (YouTube's needs its client's User-Agent) ride on every request AVPlayer makes.
                 val asset = AVURLAsset.URLAssetWithURL(url, mapOf<Any?, Any?>("AVURLAssetHTTPHeaderFieldsKey" to input.stream.headers))
-                player.replaceCurrentItemWithPlayerItem(AVPlayerItem(asset = asset))
+                replace(AVPlayerItem(asset = asset))
                 if (startPositionMs > 0) seekTo(startPositionMs)
             }
             is MediaInput.LocalFile -> {
-                player.replaceCurrentItemWithPlayerItem(AVPlayerItem(uRL = NSURL.fileURLWithPath(input.path)))
+                replace(AVPlayerItem(uRL = NSURL.fileURLWithPath(input.path)))
                 if (startPositionMs > 0) seekTo(startPositionMs)
             }
             is MediaInput.Offline -> {
@@ -119,7 +132,7 @@ class AvPlayerEngine(
                 // A made-up scheme, so AVPlayer asks the loader for every byte instead of opening a URL itself.
                 val asset = AVURLAsset.URLAssetWithURL(NSURL.URLWithString("blossom-offline://song.m4a")!!, null)
                 asset.resourceLoader.setDelegate(l, l.queue)
-                player.replaceCurrentItemWithPlayerItem(AVPlayerItem(asset = asset))
+                replace(AVPlayerItem(asset = asset))
                 if (startPositionMs > 0) seekTo(startPositionMs)
             }
         }
