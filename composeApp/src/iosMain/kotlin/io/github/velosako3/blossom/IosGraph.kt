@@ -175,7 +175,7 @@ private fun debugPlay(graph: AppGraph) {
         graph.player.play()
         repeat(12) {
             kotlinx.coroutines.delay(5_000)
-            platform.Foundation.NSLog("blossom-debug position ${graph.player.progress.value.positionMs} ms, playing=${graph.player.state.value.isPlaying}, error=${graph.player.state.value.error}")
+            platform.Foundation.NSLog("blossom-debug position ${graph.player.progress.value.positionMs} ms, playing=${graph.player.state.value.isPlaying}, buffering=${graph.player.state.value.isBuffering}, error=${graph.player.state.value.error}; ${AvPlayerEngine.debugState()}")
         }
     }
 }

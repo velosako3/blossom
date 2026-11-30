@@ -25,6 +25,9 @@ import platform.AVFoundation.currentTime
 import platform.AVFoundation.duration
 import platform.AVFoundation.pause
 import platform.AVFoundation.play
+import platform.AVFoundation.rate
+import platform.AVFoundation.reasonForWaitingToPlay
+import platform.AVFoundation.error
 import platform.AVFoundation.removeTimeObserver
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
 import platform.AVFoundation.resourceLoader
@@ -171,6 +174,13 @@ class AvPlayerEngine(
         /** Lock screen and Control Center commands ("play", "pause", "toggle", "next", "previous"), routed to the app's player. */
         var remote: ((String) -> Unit)? = null
         private var nowPlayingOwner: AvPlayerEngine? = null
+
+        /** For the simulator smoke test: what AVPlayer itself reports (status, time, error). */
+        fun debugState(): String = nowPlayingOwner?.let { e ->
+            val item = e.player.currentItem
+            "avplayer rate=${e.player.rate} control=${e.player.timeControlStatus} reason=${e.player.reasonForWaitingToPlay} " +
+                "item=${item?.status} time=${CMTimeGetSeconds(e.player.currentTime())} error=${item?.error?.localizedDescription}"
+        } ?: "avplayer none"
 
         /** Once per process, however many engines (crossfade uses two). */
         private val registerRemoteCommands: Unit by lazy {

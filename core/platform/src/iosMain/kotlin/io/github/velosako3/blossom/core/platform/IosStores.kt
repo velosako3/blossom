@@ -64,11 +64,16 @@ fun iosPreferenceStore(): PreferenceStore {
 /**
  * Sessions and tokens in the Keychain (generic passwords, service "blossom", this device only, readable after the
  * first unlock so background sync works). Values an early build kept in NSUserDefaults move over on first read.
+ * A build without a signing identity (the unsigned simulator build) has no Keychain access (errSecMissingEntitlement);
+ * it falls back to NSUserDefaults so it still works. Installed apps are always signed, so they use the Keychain.
  */
 class IosSecureStore : SecureStore {
-    override suspend fun get(key: String): String? = read(key) ?: legacy(key)
+    private val keychain: Boolean by lazy { query("probe") { SecItemDelete(it) } != ERR_MISSING_ENTITLEMENT }
+
+    override suspend fun get(key: String): String? = if (keychain) read(key) ?: legacy(key) else NSUserDefaults.standardUserDefaults.stringForKey("secure.$key")
 
     override suspend fun put(key: String, value: String) {
+        if (!keychain) return NSUserDefaults.standardUserDefaults.setObject(value, "secure.$key")
         delete(key)
         @Suppress("CAST_NEVER_SUCCEEDS")
         val data = (value as NSString).dataUsingEncoding(NSUTF8StringEncoding) ?: return
@@ -79,7 +84,9 @@ class IosSecureStore : SecureStore {
         }
     }
 
-    override suspend fun remove(key: String) = delete(key)
+    override suspend fun remove(key: String) {
+        if (keychain) delete(key) else NSUserDefaults.standardUserDefaults.removeObjectForKey("secure.$key")
+    }
 
     private fun delete(key: String) { query(key) { SecItemDelete(it) } }
 
@@ -113,6 +120,8 @@ class IosSecureStore : SecureStore {
             CFRelease(d)
         }
     }
+
+    private companion object { const val ERR_MISSING_ENTITLEMENT = -34018 }
 
     /** Adds a +1 bridged value; the dictionary keeps its own reference. */
     private fun add(d: CFMutableDictionaryRef?, k: CFTypeRef?, v: CFTypeRef?) {
