@@ -20,7 +20,9 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         # Keeps playing with the screen off or in another app.
-        UIBackgroundModes: [audio]
+        UIBackgroundModes: [audio, fetch]
+        # Background sync (BGAppRefreshTask), like Android's hourly worker.
+        BGTaskSchedulerPermittedIdentifiers: [io.github.velosako3.blossom.sync]
         # Sync with blossom on other devices in the same Wi-Fi (Bonjour + TCP), and the pairing QR scanner.
         NSLocalNetworkUsageDescription: blossom finds your other devices on this network to sync your library.
         NSBonjourServices: [_blossom._tcp]
@@ -28,6 +30,13 @@ targets:
         # Compose draws at 120 Hz on ProMotion screens.
         CADisableMinimumFrameDurationOnPhone: true
         ITSAppUsesNonExemptEncryption: false
+        # Local songs: blossom's folder shows in Files ("On My iPhone › blossom") and in Finder.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        # blossom://import?u=<link> (the share extension) and blossom://pair?d=… (pairing links).
+        CFBundleURLTypes:
+          - CFBundleURLName: io.github.velosako3.blossom
+            CFBundleURLSchemes: [blossom]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
     settings:
       base:
@@ -40,9 +49,40 @@ targets:
         OTHER_LDFLAGS: ["-framework", "ComposeApp", "-lsqlite3"]
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies:
+      - target: ShareExtension
+        embed: true
     preBuildScripts:
       - name: Build the Kotlin framework
         basedOnDependencyAnalysis: false
         script: |
           cd "$SRCROOT/.."
           ./gradlew :composeApp:embedAndSignAppleFrameworkForXcode
+
+  ShareExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - ShareExtension
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: blossom
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.velosako3.blossom.share
+        PRODUCT_NAME: blossomShare
+        MARKETING_VERSION: "0.1.1"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        # Opening the app from the extension goes through UIApplication (not App Store code; blossom is sideloaded).
+        APPLICATION_EXTENSION_API_ONLY: NO

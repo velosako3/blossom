@@ -6,6 +6,8 @@ import androidx.compose.ui.graphics.asSkiaBitmap
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
+import kotlinx.cinterop.useContents
+import platform.UIKit.popoverPresentationController
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
 import org.jetbrains.skia.Rect
@@ -32,8 +34,15 @@ actual object WrappedExporter {
     actual suspend fun share(png: ByteArray) {
         val data = png.usePinned { NSData.dataWithBytes(it.addressOf(0), png.size.toULong()) }
         val image = UIImage(data = data)
-        val root = UIApplication.sharedApplication.keyWindow?.rootViewController ?: return
-        root.presentViewController(UIActivityViewController(listOf(image), null), animated = true, completion = null)
+        var top = UIApplication.sharedApplication.keyWindow?.rootViewController ?: return
+        while (top.presentedViewController != null) top = top.presentedViewController!!
+        val sheet = UIActivityViewController(listOf(image), null)
+        // iPad shows the sheet as a popover, which needs an anchor (without one UIKit throws).
+        sheet.popoverPresentationController?.let { p ->
+            p.sourceView = top.view
+            top.view.bounds.useContents { p.sourceRect = platform.CoreGraphics.CGRectMake(size.width / 2, size.height / 2, 1.0, 1.0) }
+        }
+        top.presentViewController(sheet, animated = true, completion = null)
     }
 
     actual fun captureWith(capture: (suspend () -> ImageBitmap)?) { this.capture = capture }

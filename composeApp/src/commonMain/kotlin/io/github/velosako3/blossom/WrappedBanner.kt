@@ -23,11 +23,9 @@ import io.github.velosako3.blossom.core.designsystem.theme.BlossomTheme
 import io.github.velosako3.blossom.feature.stats.Period
 import kotlinx.datetime.TimeZone
 import org.jetbrains.compose.resources.stringResource
-import java.time.DayOfWeek
-import java.time.format.TextStyle
-import java.util.Locale
+import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
-import kotlin.time.toJavaInstant
 
 /**
  * Which Wrapped to offer on Home today: on 1 January last year's, on the 1st last month's, on Mondays last week's.
@@ -36,11 +34,11 @@ import kotlin.time.toJavaInstant
 @Composable
 fun wrappedBanner(zone: TimeZone, clock: Clock = Clock.System): Pair<Period, String>? {
     val now = clock.now()
-    val today = now.toJavaInstant().atZone(java.time.ZoneId.of(zone.id)).toLocalDate()
+    val today = now.toLocalDateTime(zone).date
     return when {
         today.dayOfYear == 1 -> Period.yearContaining(now, zone).previous().let { p -> p to stringResource(Res.string.wrapped_banner_year, (p as Period.Year).year.toString()) }
         today.dayOfMonth == 1 -> Period.monthContaining(now, zone).previous().let { p ->
-            p to stringResource(Res.string.wrapped_banner_month, java.time.Month.of((p as Period.Month).month).getDisplayName(TextStyle.FULL_STANDALONE, Locale.getDefault()))
+            p to stringResource(Res.string.wrapped_banner_month, io.github.velosako3.blossom.core.platform.monthName((p as Period.Month).month, full = true))
         }
         today.dayOfWeek == DayOfWeek.MONDAY -> Period.weekContaining(now, zone).previous() to stringResource(Res.string.wrapped_banner_week)
         else -> null

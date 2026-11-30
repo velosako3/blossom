@@ -37,8 +37,11 @@ class AppPreferences(prefs: PreferenceStore) {
     /** First run shows the welcome; tests skip it with `-Dblossom.skipOnboarding=true`. */
     /** The ones that follow you between devices (the sync allowlist; see SyncedSettings). */
     val synced: List<PrefFlow<*>> get() = listOf(theme, reduceMotion, crossfade, autoplay, untitledAutoSave)
-    val onboarded = PrefFlow(prefs, "ui.onboarded", System.getProperty("blossom.skipOnboarding") == "true", { it.toBooleanStrictOrNull() })
+    val onboarded = PrefFlow(prefs, "ui.onboarded", skipOnboarding, { it.toBooleanStrictOrNull() })
 }
 
 /** "Keep playing similar songs" when the queue ends. */
 const val AUTOPLAY_KEY = "player.autoplay"
+
+/** Test runs start past onboarding (desktop: -Dblossom.skipOnboarding=true). */
+internal expect val skipOnboarding: Boolean

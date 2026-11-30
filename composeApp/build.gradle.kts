@@ -103,18 +103,15 @@ kotlin {
                 implementation(projects.feature.stats)
                 implementation(projects.core.database)
                 implementation(projects.core.offline)
+                implementation(projects.feature.sync)
+                implementation(projects.feature.integrations)
+                implementation(projects.source.spotify)
+                implementation(projects.source.soundcloud)
+                implementation(projects.source.untitled)
+                implementation(libs.okio)
             }
         }
-        // The full app (AppGraph): sync, scrobbling, updates and the Spotify/SoundCloud/untitled sources are JVM-only
-        // for now. iOS has its own, smaller wiring in iosMain.
-        getByName("jvmSharedMain").dependencies {
-            implementation(projects.feature.sync)
-            implementation(projects.feature.integrations)
-            implementation(projects.source.spotify)
-            implementation(projects.source.soundcloud)
-            implementation(projects.source.untitled)
-            implementation(libs.okhttp)
-        }
+        getByName("jvmSharedMain").dependencies { implementation(libs.okhttp) }
         iosMain.dependencies { implementation(libs.ktor.client.darwin) }
         getByName("desktopMain") {
             kotlin.srcDir(tasks.named("generateVlcBundleLoader"))

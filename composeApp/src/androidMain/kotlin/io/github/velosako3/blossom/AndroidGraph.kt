@@ -61,7 +61,7 @@ fun createAndroidGraph(context: Context): AppGraph {
     val resolver = StreamResolver(mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled), Clock.System)
     // filesDir, not cacheDir: Android may purge the cache folder, and saved songs must stay.
     val offlineSettings = OfflineSettingsStore(prefs, defaultWifiOnly = true)
-    val offline = offlineStore(db, java.io.File(context.filesDir, "offline"), secure, resolver, network, offlineSettings.settings, scope)
+    val offline = offlineStore(db, okio.Path.Companion.run { java.io.File(context.filesDir, "offline").toOkioPath() }, secure, resolver, network, offlineSettings.settings, scope)
     io.github.velosako3.blossom.core.offline.DownloadWorker.install(context, offline.manager)
     io.github.velosako3.blossom.feature.stats.wrapped.WrappedExporter.context = context.applicationContext
     val engine = Media3PlaybackEngine(context, offlineDataSource = io.github.velosako3.blossom.core.offline.EncryptedDataSource.Factory(offline))

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom
 
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
 import io.github.velosako3.blossom.core.offline.OfflineSettingsStore
 import io.github.velosako3.blossom.feature.home.HomeState
@@ -173,7 +174,7 @@ class AppGraph(
         // Offline, the online providers fail at once instead of waiting out their timeouts.
         bitChordLyrics().let { online ->
             io.github.velosako3.blossom.feature.lyrics.OnlineLyrics { q ->
-                if (network.status.value.online) online.lyrics(q) else throw java.io.IOException("offline")
+                if (network.status.value.online) online.lyrics(q) else throw kotlinx.io.IOException("offline")
             }
         },
         localLyrics, lyricsCache, Clock.System,
@@ -255,7 +256,7 @@ class AppGraph(
     init {
         // Allowlisted settings sync as operations. The marker per key is the last value seen in the database: a row
         // is applied only when it changed (another device), so a local change on its way in is never reverted.
-        val seen = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val seen = io.github.velosako3.blossom.feature.sync.lan.SharedMap<String, String>()
         val json = kotlinx.serialization.json.Json
         fun stored(key: String) = db.blossomQueries.settingValue(key).executeAsOneOrNull()?.takeIf { it.isNotEmpty() }
             ?.let { runCatching { json.decodeFromString(kotlinx.serialization.serializer<String>(), it) }.getOrNull() }
@@ -269,7 +270,8 @@ class AppGraph(
             opLog.changes().collect {
                 for (pref in preferences.synced) {
                     val raw = stored(pref.key) ?: continue
-                    if (seen.put(pref.key, raw) != raw) pref.applyRemote(raw)
+                    val old = seen[pref.key]; seen[pref.key] = raw
+                    if (old != raw) pref.applyRemote(raw)
                 }
             }
         }

@@ -6,9 +6,16 @@ import ComposeApp
 
 @main
 struct iOSApp: App {
+    init() {
+        MainViewControllerKt.registerBackgroundSync()
+    }
+
     var body: some Scene {
         WindowGroup {
-            ComposeView().ignoresSafeArea()
+            ComposeView()
+                .ignoresSafeArea()
+                // blossom://import?u=… from the share extension, or a link opened with blossom.
+                .onOpenURL { url in MainViewControllerKt.handleOpenUrl(url: url.absoluteString) }
         }
     }
 }

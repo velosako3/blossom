@@ -70,9 +70,6 @@ class AvPlayerEngine(
     private var wasWaiting = false
     private var loader: OfflineLoader? = null
 
-    /** Lock screen and Control Center commands, routed to the app's player. */
-    var remote: ((String) -> Unit)? = null
-
     init {
         runCatching {
             AVAudioSession.sharedInstance().setCategory(AVAudioSessionCategoryPlayback, null)
@@ -96,12 +93,7 @@ class AvPlayerEngine(
         observers += center.addObserverForName(AVPlayerItemFailedToPlayToEndTimeNotification, null, NSOperationQueue.mainQueue) { note ->
             if (note?.`object` == player.currentItem) _events.tryEmit(EngineEvent.Error(null, Exception("Playback stopped"), mediaId))
         }
-        val commands = MPRemoteCommandCenter.sharedCommandCenter()
-        commands.playCommand.addTargetWithHandler { remote?.invoke("play"); MPRemoteCommandHandlerStatusSuccess }
-        commands.pauseCommand.addTargetWithHandler { remote?.invoke("pause"); MPRemoteCommandHandlerStatusSuccess }
-        commands.togglePlayPauseCommand.addTargetWithHandler { remote?.invoke("toggle"); MPRemoteCommandHandlerStatusSuccess }
-        commands.nextTrackCommand.addTargetWithHandler { remote?.invoke("next"); MPRemoteCommandHandlerStatusSuccess }
-        commands.previousTrackCommand.addTargetWithHandler { remote?.invoke("previous"); MPRemoteCommandHandlerStatusSuccess }
+        registerRemoteCommands
     }
 
     override suspend fun load(input: MediaInput, startPositionMs: Long) {
@@ -140,10 +132,12 @@ class AvPlayerEngine(
 
     override fun onTrackChanged(track: Track?) {
         this.track = track
+        nowPlayingOwner = this // crossfade: the incoming engine takes over the lock screen
         updateNowPlaying(0, track?.durationMs ?: 0)
     }
 
     private fun updateNowPlaying(positionMs: Long, durationMs: Long) {
+        if (nowPlayingOwner !== this) return
         val t = track ?: run { MPNowPlayingInfoCenter.defaultCenter().nowPlayingInfo = null; return }
         MPNowPlayingInfoCenter.defaultCenter().nowPlayingInfo = mapOf<Any?, Any?>(
             MPMediaItemPropertyTitle to t.title,
@@ -158,6 +152,23 @@ class AvPlayerEngine(
         observers.forEach { NSNotificationCenter.defaultCenter.removeObserver(it) }
         player.pause()
         player.replaceCurrentItemWithPlayerItem(null)
+    }
+
+    companion object {
+        /** Lock screen and Control Center commands ("play", "pause", "toggle", "next", "previous"), routed to the app's player. */
+        var remote: ((String) -> Unit)? = null
+        private var nowPlayingOwner: AvPlayerEngine? = null
+
+        /** Once per process, however many engines (crossfade uses two). */
+        private val registerRemoteCommands: Unit by lazy {
+            val commands = MPRemoteCommandCenter.sharedCommandCenter()
+            commands.playCommand.addTargetWithHandler { remote?.invoke("play"); MPRemoteCommandHandlerStatusSuccess }
+            commands.pauseCommand.addTargetWithHandler { remote?.invoke("pause"); MPRemoteCommandHandlerStatusSuccess }
+            commands.togglePlayPauseCommand.addTargetWithHandler { remote?.invoke("toggle"); MPRemoteCommandHandlerStatusSuccess }
+            commands.nextTrackCommand.addTargetWithHandler { remote?.invoke("next"); MPRemoteCommandHandlerStatusSuccess }
+            commands.previousTrackCommand.addTargetWithHandler { remote?.invoke("previous"); MPRemoteCommandHandlerStatusSuccess }
+            Unit
+        }
     }
 }
 
