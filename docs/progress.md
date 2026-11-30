@@ -1,6 +1,8 @@
 # blossom progress
 
 ## Current position
+**iOS parity (2026-11-30):** every step of `docs/plans/2026-11-30-ios-parity.md` is done. iOS runs the shared `App()` and `AppGraph`, with the same features as Android except where the owner chose otherwise (sync: Dropbox, WebDAV and LAN only; updates come through the AltStore/SideStore source). Known platform limits: Ogg/Opus files don't play (AVPlayer), and the equalizer can't reach streams AVPlayer plays as HLS. The iOS build is checked by the `ios-smoke` workflow (simulator build plus real playback); `release.yml` ships the `.ipa` and `apps.json`.
+
 All milestones (0–9) are done and every checkbox in the plan is ticked. The final whole-branch review is fixed (below). `./gradlew check` is green. The installers workflow built Android, Windows and Linux on CI, and every artifact checked out against its SHA256SUMS: run 45050433114, plus the run for the final `[build]` commit. What's left needs the owner: the items under "Open questions for owner".
 
 ### Final summary
