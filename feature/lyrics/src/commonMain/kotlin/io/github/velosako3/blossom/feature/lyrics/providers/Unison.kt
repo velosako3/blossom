@@ -4,10 +4,11 @@
 // Modified for blossom, 2026: package and HTTP client wiring.
 package io.github.velosako3.blossom.feature.lyrics.providers
 
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import io.github.velosako3.blossom.feature.lyrics.providers.HttpUrl.Companion.toHttpUrl
 
 /**
  * A community-submitted lyrics database, and the only source here whose

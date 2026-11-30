@@ -4,6 +4,7 @@
 // Modified for blossom, 2026: package and HTTP client wiring; a hit must match title and artist.
 package io.github.velosako3.blossom.feature.lyrics.providers
 
+import kotlinx.coroutines.IO
 import io.github.velosako3.blossom.feature.lyrics.providers.Http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -14,13 +15,10 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
-import org.jsoup.Jsoup
-import org.jsoup.nodes.TextNode
-import java.net.URLEncoder
-import java.util.Locale
-import java.util.concurrent.TimeUnit
+import io.github.velosako3.blossom.feature.lyrics.providers.HttpUrl.Companion.toHttpUrl
+import com.fleeksoft.ksoup.Ksoup
+import com.fleeksoft.ksoup.nodes.TextNode
+import io.ktor.http.encodeURLQueryComponent
 
 /**
  * Web scraper for Genius.com lyrics.
@@ -58,12 +56,7 @@ object Genius {
 
     private val json by lazy { Json { ignoreUnknownKeys = true; isLenient = true } }
 
-    private val httpClient by lazy {
-        Http.client.newBuilder()
-            .callTimeout(8, TimeUnit.SECONDS)
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .build()
-    }
+
 
     suspend fun lyrics(title: String, artist: String): List<LyricLine>? = withContext(Dispatchers.IO) {
         runCatching {
@@ -148,7 +141,7 @@ object Genius {
     }
 
     private fun searchSongUrl(query: String, targetTitle: String, targetArtist: String): String? {
-        val url = "https://genius.com/api/search/multi?q=${URLEncoder.encode(query, "UTF-8")}"
+        val url = "https://genius.com/api/search/multi?q=${query.encodeURLQueryComponent(spaceToPlus = true)}"
         val responseBody = httpGet(url) ?: return null
 
         return runCatching {
@@ -178,14 +171,14 @@ object Genius {
         targetArtist: String,
     ): JsonObject? {
         if (candidates.isEmpty()) return null
-        val normTitle = targetTitle.lowercase(Locale.ROOT)
+        val normTitle = targetTitle.lowercase()
         // blossom: Genius files Kanye West as "Ye"; other sources still use the old name.
         // ponytail: one known alias, a table if more turn up.
-        val normArtist = targetArtist.lowercase(Locale.ROOT).replace(Regex("""\bkanye west\b"""), "ye")
+        val normArtist = targetArtist.lowercase().replace(Regex("""\bkanye west\b"""), "ye")
 
         val scored = candidates.mapNotNull { item ->
-            val title = item["title"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT) ?: ""
-            val artist = (item["artist_names"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.ROOT) ?: "").replace(Regex("""\bkanye west\b"""), "ye")
+            val title = item["title"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: ""
+            val artist = (item["artist_names"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "").replace(Regex("""\bkanye west\b"""), "ye")
             var score = 0
 
             val titleMatches = normTitle.isNotBlank() && (title == normTitle || title.contains(normTitle) || normTitle.contains(title))
@@ -230,7 +223,7 @@ object Genius {
     }
 
     private fun parseHtmlUnsafe(html: String): List<LyricLine>? {
-        val doc = Jsoup.parse(html)
+        val doc = Ksoup.parse(html)
 
         // Modern Genius uses data-lyrics-container="true", older pages use div.lyrics
         var containers = doc.select("div[data-lyrics-container=true]")
@@ -340,17 +333,15 @@ object Genius {
         val artist: String,
     )
 
-    private fun httpGet(url: String): String? = runCatching {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8")
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .build()
-        httpClient.newCall(request).execute().use { response ->
-            if (response.isSuccessful) response.body?.string() else null
-        }
-    }.getOrNull()
+    private fun httpGet(url: String): String? = Http.call(
+        url,
+        mapOf(
+            "User-Agent" to USER_AGENT,
+            "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,*/*;q=0.8",
+            "Accept-Language" to "en-US,en;q=0.9",
+        ),
+        timeoutMs = 8_000, connectTimeoutMs = 4_000,
+    )?.takeIf { it.isSuccessful }?.body
 
     private fun fetchHtml(url: String): String? = httpGet(url)
 

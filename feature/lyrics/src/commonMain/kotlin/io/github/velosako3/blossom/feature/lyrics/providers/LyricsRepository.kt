@@ -5,6 +5,7 @@
 // end of the track are rejected ([outlastsTrack]); name-matched timed lyrics are checked against Genius ([sameWords]).
 package io.github.velosako3.blossom.feature.lyrics.providers
 
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -12,8 +13,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Where the player gets its lyrics.
@@ -122,7 +121,7 @@ object LyricsRepository {
         // Settled before anyone is asked for words, so every source that can
         // name the recording does. What the caller knows beats what we worked
         // out last time, and both beat asking again.
-        val known = isrc?.takeIf { it.isNotBlank() } ?: isrcs[videoId]
+        val known = isrc?.takeIf { it.isNotBlank() } ?: isrcs.load()[videoId]
         val hit = if (known == null) {
             identify(videoId, searchTitle, searchArtist, durationMs, album, sequence)
         } else {
@@ -402,15 +401,17 @@ object LyricsRepository {
      * did before any of this, and keeping it on disk would mean keeping a
      * wrong answer on disk too.
      */
-    private val isrcs: MutableMap<String, String> = Collections.synchronizedMap(
-        object : LinkedHashMap<String, String>(REMEMBERED, 0.75f, true) {
-            override fun removeEldestEntry(eldest: Map.Entry<String, String>) = size > REMEMBERED
-        },
-    )
+    // blossom: an immutable map swapped by compare-and-set (every platform; no JVM synchronized map). The oldest
+    // remembered recording goes first once there are [REMEMBERED].
+    private val isrcs = kotlin.concurrent.atomics.AtomicReference(emptyMap<String, String>())
 
     private fun remember(videoId: String, isrc: String?) {
         if (isrc.isNullOrBlank() || videoId.isEmpty()) return
-        isrcs.put(videoId, isrc)
+        while (true) {
+            val old = isrcs.load()
+            val next = (old - videoId + (videoId to isrc)).let { if (it.size > REMEMBERED) it - it.keys.first() else it }
+            if (isrcs.compareAndSet(old, next)) return
+        }
     }
 
     /**
@@ -424,11 +425,18 @@ object LyricsRepository {
      * the other one's copy down with it; [cancel] ends whatever is left.
      */
     private class SharedDocuments(private val scope: CoroutineScope) {
-        private val inFlight = ConcurrentHashMap<String, Deferred<String?>>()
+        private val inFlight = kotlin.concurrent.atomics.AtomicReference(emptyMap<String, Deferred<String?>>())
 
-        suspend fun get(url: String): String? =
-            inFlight.computeIfAbsent(url) { scope.async(Dispatchers.IO) { lyricsGet(url) } }.await()
+        suspend fun get(url: String): String? {
+            while (true) {
+                val old = inFlight.load()
+                old[url]?.let { return it.await() }
+                val download = scope.async(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) { lyricsGet(url) }
+                if (inFlight.compareAndSet(old, old + (url to download))) { download.start(); return download.await() }
+                download.cancel()
+            }
+        }
 
-        fun cancel() = inFlight.values.forEach { it.cancel() }
+        fun cancel() = inFlight.load().values.forEach { it.cancel() }
     }
 }

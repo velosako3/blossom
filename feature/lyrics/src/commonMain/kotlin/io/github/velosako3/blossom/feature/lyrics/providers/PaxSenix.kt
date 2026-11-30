@@ -4,6 +4,7 @@
 // Modified for blossom, 2026: package and HTTP client wiring.
 package io.github.velosako3.blossom.feature.lyrics.providers
 
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -15,9 +16,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import java.util.concurrent.atomic.AtomicReference
+import io.github.velosako3.blossom.feature.lyrics.providers.HttpUrl.Companion.toHttpUrl
+import kotlin.concurrent.atomics.AtomicReference
 import kotlin.math.abs
 
 /** Public Apple lyrics plus optional authenticated Spotify and Musixmatch routes. */
@@ -30,7 +30,7 @@ object PaxSenix {
     private val tokenMutex = Mutex()
     private val cachedAppleToken = AtomicReference<String?>(null)
 
-    @Volatile
+    @kotlin.concurrent.Volatile
     private var apiKey: String = ""
 
     fun setApiKey(value: String) {
@@ -99,8 +99,8 @@ object PaxSenix {
         return bestCandidate(root, title, artist, durationMs)?.id
     }
 
-    private suspend fun appleToken(): String? = cachedAppleToken.get() ?: tokenMutex.withLock {
-        cachedAppleToken.get() ?: scrapeAppleToken()?.also(cachedAppleToken::set)
+    private suspend fun appleToken(): String? = cachedAppleToken.load() ?: tokenMutex.withLock {
+        cachedAppleToken.load() ?: scrapeAppleToken()?.also { cachedAppleToken.store(it) }
     }
 
     private fun scrapeAppleToken(): String? {

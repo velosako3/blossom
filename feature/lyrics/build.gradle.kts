@@ -13,14 +13,11 @@ kotlin {
             implementation(projects.core.player)
             implementation(projects.core.database)
             implementation(libs.ktor.client.core)
+            implementation(libs.ksoup)
             implementation(libs.lifecycle.runtime.compose)
         }
-        // BitChord's sources (OkHttp, jsoup) run on Android and desktop; iOS asks LRCLIB through Ktor.
-        getByName("jvmSharedMain").dependencies {
-            implementation(libs.ktor.client.okhttp)
-            implementation(libs.okhttp)
-            implementation(libs.jsoup)
-        }
+        // Ktor's engine per platform: OkHttp on the JVM, URLSession on iOS.
+        getByName("jvmSharedMain").dependencies { implementation(libs.ktor.client.okhttp) }
         iosMain.dependencies { implementation(libs.ktor.client.darwin) }
         getByName("desktopMain").dependencies {
             implementation(libs.jaudiotagger)

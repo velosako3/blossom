@@ -4,11 +4,12 @@
 // Modified for blossom, 2026: package and HTTP client wiring.
 package io.github.velosako3.blossom.feature.lyrics.providers
 
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import io.github.velosako3.blossom.feature.lyrics.providers.HttpUrl.Companion.toHttpUrl
 
 /**
  * Apple Music TTML again, from a third host — and the only one here that will

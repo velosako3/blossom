@@ -4,12 +4,12 @@
 // Modified for blossom, 2026: package and HTTP client wiring; a result must carry the song's title.
 package io.github.velosako3.blossom.feature.lyrics.providers
 
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import java.util.Base64
+import io.github.velosako3.blossom.feature.lyrics.providers.HttpUrl.Companion.toHttpUrl
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -101,7 +101,7 @@ object KuGou {
         val response = runCatching { lyricsJson.decodeFromString<DownloadResponse>(body) }.getOrNull()
             ?: return null
         val decoded = runCatching {
-            Base64.getDecoder().decode(response.content).toString(Charsets.UTF_8)
+            kotlin.io.encoding.Base64.decode(response.content).decodeToString()
         }.getOrNull() ?: return null
         return decoded.stripCredits().takeUnless { it.isInstrumentalNotice() }
     }

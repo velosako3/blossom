@@ -4,9 +4,10 @@
 // Modified for blossom, 2026: package and HTTP client wiring.
 package io.github.velosako3.blossom.feature.lyrics.providers
 
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrl
+import io.github.velosako3.blossom.feature.lyrics.providers.HttpUrl.Companion.toHttpUrl
 
 /**
  * Word-timed lyrics from BetterLyrics — the backend behind the YouTube Music

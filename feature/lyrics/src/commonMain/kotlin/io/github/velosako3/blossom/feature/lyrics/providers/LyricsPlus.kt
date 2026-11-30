@@ -4,6 +4,7 @@
 // Modified for blossom, 2026: package and HTTP client wiring.
 package io.github.velosako3.blossom.feature.lyrics.providers
 
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -17,8 +18,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import java.util.concurrent.atomic.AtomicReference
+import io.github.velosako3.blossom.feature.lyrics.providers.HttpUrl.Companion.toHttpUrl
+import kotlin.concurrent.atomics.AtomicReference
 
 /**
  * Syllable-timed lyrics from LyricsPlus, the open backend behind the YouLy+
@@ -52,7 +53,7 @@ object LyricsPlus {
         album: String? = null,
         isrc: String? = null,
     ): List<LyricLine>? = coroutineScope {
-        val hosts = lastGood.get()
+        val hosts = lastGood.load()
             ?.let { listOf(it) + MIRRORS.filterNot { mirror -> mirror == it } }
             ?: MIRRORS
 
@@ -70,7 +71,7 @@ object LyricsPlus {
                 }
                 pending.removeAll { it.first == host }
                 if (!lines.isNullOrEmpty()) {
-                    lastGood.set(host)
+                    lastGood.store(host)
                     return@coroutineScope lines
                 }
             }

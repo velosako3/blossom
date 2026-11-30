@@ -4,6 +4,7 @@
 // Modified for blossom, 2026: package and HTTP client wiring; Kanye West also looked up as Ye.
 package io.github.velosako3.blossom.feature.lyrics.providers
 
+import kotlinx.coroutines.IO
 import io.github.velosako3.blossom.feature.lyrics.providers.Http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -13,8 +14,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
+import io.github.velosako3.blossom.feature.lyrics.providers.HttpUrl.Companion.toHttpUrl
 import kotlin.math.abs
 
 /**
@@ -92,13 +92,8 @@ object LrcLib {
         return norm(hitTitle) == norm(title) && artist.split(',', '&').map(::norm).any { it.isNotEmpty() && (a == it || a.contains(it) || it.contains(a)) }
     }
 
-    private fun get(url: String): String? {
-        val request = Request.Builder().url(url).header("User-Agent", AGENT).build()
-        Http.client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
-            return response.body?.string()
-        }
-    }
+    private fun get(url: String): String? =
+        Http.call(url, mapOf("User-Agent" to AGENT))?.takeIf { it.isSuccessful }?.body
 
     /**
      * `[mm:ss.xx] words`. Metadata tags carry no timestamp and fall out on

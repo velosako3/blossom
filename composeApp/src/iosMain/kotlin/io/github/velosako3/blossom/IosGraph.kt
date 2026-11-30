@@ -17,7 +17,7 @@ import io.github.velosako3.blossom.core.player.StreamResolver
 import io.github.velosako3.blossom.feature.home.HomeViewModel
 import io.github.velosako3.blossom.feature.library.LibraryViewModel
 import io.github.velosako3.blossom.feature.lyrics.LocalLyricsSource
-import io.github.velosako3.blossom.feature.lyrics.LrcLibLyrics
+import io.github.velosako3.blossom.feature.lyrics.bitChordLyrics
 import io.github.velosako3.blossom.feature.lyrics.LyricsResolver
 import io.github.velosako3.blossom.feature.lyrics.LyricsViewModel
 import io.github.velosako3.blossom.feature.lyrics.SqlLyricsCache
@@ -64,7 +64,7 @@ class IosGraph {
     val search = SearchViewModel(ytm, RecentSearchStore(prefs), scope, network)
     val home by lazy { HomeViewModel(ytm, scope, network) }
     val lyrics = LyricsViewModel(
-        LyricsResolver(LrcLibLyrics(), LocalLyricsSource { null }, SqlLyricsCache(db, generation = BlossomBuildInfo.COMMIT.ifBlank { "dev" }.take(12)), Clock.System),
+        LyricsResolver(bitChordLyrics(), LocalLyricsSource { null }, SqlLyricsCache(db, generation = BlossomBuildInfo.COMMIT.ifBlank { "dev" }.take(12)), Clock.System),
         player.state.map { it.current },
         scope,
     )
