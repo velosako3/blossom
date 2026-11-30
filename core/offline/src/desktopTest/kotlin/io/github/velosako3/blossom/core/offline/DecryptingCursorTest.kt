@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.core.offline
 
+import okio.buffer
+import okio.sink
+import okio.source
+import okio.Path.Companion.toOkioPath
+import okio.use
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -23,8 +28,8 @@ class DecryptingCursorTest {
 
     private fun cursor(): DecryptingCursor {
         val f = File(dir, "c.blsm")
-        plain.inputStream().use { i -> f.outputStream().use { o -> ChunkedCipher.encrypt(i, o, key) } }
-        return DecryptingCursor(DecryptingReader(f, key))
+        f.sink().buffer().use { o -> ChunkedCipher.encrypt(plain.inputStream().source(), o, key) }
+        return DecryptingCursor(DecryptingReader(f.toOkioPath(), key))
     }
 
     @Test fun readsSequentiallyAndSeeks() {

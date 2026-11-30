@@ -11,9 +11,12 @@ kotlin {
             api(projects.core.database)
             api(projects.source.api)
             implementation(libs.sqldelight.coroutines)
+            api(libs.okio)
         }
-        // Downloading and the encrypted cache (OkHttp, javax.crypto): Android and desktop only for now.
-        getByName("jvmSharedMain").dependencies { implementation(libs.okhttp) }
+        getByName("desktopTest").dependencies {
+            implementation(libs.okhttp)
+            implementation(libs.okhttp.mockwebserver)
+        }
         androidMain.dependencies {
             implementation(libs.androidx.work)
             implementation(libs.media3.exoplayer)

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.core.offline
 
+import io.github.velosako3.blossom.core.platform.secureRandomBytes
 import io.github.velosako3.blossom.core.platform.SecureStore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.security.SecureRandom
 import kotlin.io.encoding.Base64
 
 /**
@@ -20,8 +20,7 @@ class KeyVault(private val store: SecureStore) {
 
     suspend fun offlineKey(): ByteArray = lock.withLock {
         // An unreadable stored key counts as missing: saved files then fail to decrypt and download again.
-        key ?: (store.get(KEY)?.let { runCatching { Base64.decode(it) }.getOrNull()?.takeIf { k -> k.size == 32 } } ?: ByteArray(32).also {
-            SecureRandom().nextBytes(it)
+        key ?: (store.get(KEY)?.let { runCatching { Base64.decode(it) }.getOrNull()?.takeIf { k -> k.size == 32 } } ?: secureRandomBytes(32).also {
             store.put(KEY, Base64.encode(it))
         }).also { key = it }
     }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.core.offline
 
+import okio.Path.Companion.toOkioPath
 import com.sun.net.httpserver.HttpServer
 import io.github.velosako3.blossom.core.database.BlossomDatabase
 import io.github.velosako3.blossom.core.database.fileDatabase
@@ -17,7 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
-import okhttp3.OkHttpClient
 import java.io.File
 import java.net.InetSocketAddress
 import java.util.Collections
@@ -104,9 +104,9 @@ class OfflineHarness(sizes: Map<String, Int>, val settings: MutableStateFlow<Off
     /** Each fresh resolve hands out a newer token. */
     @Volatile var resolves = 0
     val manager = DownloadManager(
-        db, dir, vault,
+        db, dir.toOkioPath(), vault,
         resolve = { t, fresh -> if (fresh) resolves++; StreamInfo(server.url(t.id.sourceId, resolves), mapOf("X-Test" to "1"), "audio/webm", 160, null) },
-        http = OkHttpClient(), network = network, settings = settings, scope = scope, backoffMs = listOf(50, 50, 50),
+        http = io.github.velosako3.blossom.source.api.blossomHttpClient(), network = network, settings = settings, scope = scope, backoffMs = listOf(50, 50, 50),
     )
 
     fun close() {

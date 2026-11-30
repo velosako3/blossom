@@ -19,7 +19,7 @@ shared, so it runs here too).
       work on iOS.
 - [x] 3. Integrations: Last.fm, ListenBrainz and the update checker on Ktor (shared). On iOS the update chip opens
       the AltStore/SideStore source instead of installing.
-- [ ] 4. Offline: downloads on Ktor and the chunked AES-GCM cache through cryptography-kotlin (same file format, so
+- [x] 4. Offline: downloads on Ktor and the chunked AES-GCM cache through cryptography-kotlin (same file format, so
       existing saves still play). Files through okio. iOS plays saved songs through an AVAssetResourceLoader that
       decrypts on the fly.
 - [ ] 5. Sync: OAuth PKCE, Dropbox, WebDAV (and Drive on Android/desktop) on Ktor; LAN pairing on ktor-network

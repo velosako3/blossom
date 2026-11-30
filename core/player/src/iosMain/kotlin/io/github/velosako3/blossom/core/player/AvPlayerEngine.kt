@@ -4,6 +4,9 @@ package io.github.velosako3.blossom.core.player
 import io.github.velosako3.blossom.core.model.Track
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.useContents
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.usePinned
+import platform.Foundation.create
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import platform.AVFAudio.AVAudioSession
@@ -24,6 +27,7 @@ import platform.AVFoundation.pause
 import platform.AVFoundation.play
 import platform.AVFoundation.removeTimeObserver
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
+import platform.AVFoundation.resourceLoader
 import platform.AVFoundation.seekToTime
 import platform.AVFoundation.timeControlStatus
 import platform.AVFoundation.volume
@@ -47,10 +51,14 @@ import platform.darwin.NSObjectProtocol
  * category), and the lock screen / Control Center through MPNowPlayingInfoCenter. [remote] receives the lock screen's
  * commands ("play", "pause", "next", "previous") so the player's own state stays the truth.
  *
- * Offline and local files aren't on iOS yet; they report an error.
+ * Saved songs play through [OfflineLoader], which decrypts the requested byte ranges on the fly (no plaintext on
+ * disk); local files play straight from their path.
  */
 @OptIn(ExperimentalForeignApi::class)
-class AvPlayerEngine : PlaybackEngine {
+class AvPlayerEngine(
+    /** Opens a saved song's encrypted file (null: not saved or unreadable). */
+    private val offlineReader: (io.github.velosako3.blossom.core.model.TrackId) -> io.github.velosako3.blossom.core.offline.DecryptingReader? = { null },
+) : PlaybackEngine {
     private val player = AVPlayer()
     private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 64)
     override val events: Flow<EngineEvent> = _events
@@ -60,6 +68,7 @@ class AvPlayerEngine : PlaybackEngine {
     private val observers = mutableListOf<NSObjectProtocol>()
     private var track: Track? = null
     private var wasWaiting = false
+    private var loader: OfflineLoader? = null
 
     /** Lock screen and Control Center commands, routed to the app's player. */
     var remote: ((String) -> Unit)? = null
@@ -105,7 +114,22 @@ class AvPlayerEngine : PlaybackEngine {
                 player.replaceCurrentItemWithPlayerItem(AVPlayerItem(asset = asset))
                 if (startPositionMs > 0) seekTo(startPositionMs)
             }
-            else -> _events.tryEmit(EngineEvent.Error(null, UnsupportedOperationException("Saved and local songs aren't on iOS yet"), mediaId))
+            is MediaInput.LocalFile -> {
+                player.replaceCurrentItemWithPlayerItem(AVPlayerItem(uRL = NSURL.fileURLWithPath(input.path)))
+                if (startPositionMs > 0) seekTo(startPositionMs)
+            }
+            is MediaInput.Offline -> {
+                val reader = runCatching { offlineReader(input.trackId) }.getOrNull()
+                    ?: run { _events.tryEmit(EngineEvent.Error(null, io.github.velosako3.blossom.core.offline.CacheCorruptedException("saved file missing or unreadable"), mediaId)); return }
+                loader?.close()
+                val l = OfflineLoader(reader)
+                loader = l
+                // A made-up scheme, so AVPlayer asks the loader for every byte instead of opening a URL itself.
+                val asset = AVURLAsset.URLAssetWithURL(NSURL.URLWithString("blossom-offline://song.m4a")!!, null)
+                asset.resourceLoader.setDelegate(l, l.queue)
+                player.replaceCurrentItemWithPlayerItem(AVPlayerItem(asset = asset))
+                if (startPositionMs > 0) seekTo(startPositionMs)
+            }
         }
     }
 
@@ -135,4 +159,45 @@ class AvPlayerEngine : PlaybackEngine {
         player.pause()
         player.replaceCurrentItemWithPlayerItem(null)
     }
+}
+
+/**
+ * Feeds AVPlayer a saved song from its encrypted file: answers each byte-range request with decrypted bytes, on its
+ * own serial queue (the reader isn't thread-safe). Saved songs on iOS are AAC in MP4 (the iPhone client's streams).
+ */
+@OptIn(ExperimentalForeignApi::class)
+private class OfflineLoader(private val reader: io.github.velosako3.blossom.core.offline.DecryptingReader) :
+    platform.darwin.NSObject(), platform.AVFoundation.AVAssetResourceLoaderDelegateProtocol {
+    val queue = platform.darwin.dispatch_queue_create("blossom.offline", null)
+
+    override fun resourceLoader(
+        resourceLoader: platform.AVFoundation.AVAssetResourceLoader,
+        shouldWaitForLoadingOfRequestedResource: platform.AVFoundation.AVAssetResourceLoadingRequest,
+    ): Boolean {
+        val request = shouldWaitForLoadingOfRequestedResource
+        request.contentInformationRequest?.let { info ->
+            info.contentType = "com.apple.m4a-audio"
+            info.contentLength = reader.plainLength
+            info.byteRangeAccessSupported = true
+        }
+        val data = request.dataRequest
+        if (data == null) { request.finishLoading(); return true }
+        try {
+            var position = if (data.requestsAllDataToEndOfResource) data.currentOffset else data.requestedOffset
+            val end = if (data.requestsAllDataToEndOfResource) reader.plainLength else minOf(reader.plainLength, data.requestedOffset + data.requestedLength)
+            val buffer = ByteArray(64 * 1024)
+            while (position < end) {
+                val n = reader.read(position, buffer, 0, minOf(buffer.size.toLong(), end - position).toInt())
+                if (n <= 0) break
+                data.respondWithData(buffer.usePinned { platform.Foundation.NSData.create(bytes = it.addressOf(0), length = n.toULong()) })
+                position += n
+            }
+            request.finishLoading()
+        } catch (e: Exception) {
+            request.finishLoadingWithError(platform.Foundation.NSError.errorWithDomain("blossom.offline", 1, null))
+        }
+        return true
+    }
+
+    fun close() = runCatching { reader.close() }
 }

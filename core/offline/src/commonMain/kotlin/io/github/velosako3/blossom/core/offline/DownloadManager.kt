@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.core.offline
 
+import io.github.velosako3.blossom.core.platform.sha256Hex
+import io.ktor.client.HttpClient
+import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.contentLength
+import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.IO
+import kotlinx.io.IOException
+import okio.FileSystem
+import okio.Path
+import okio.SYSTEM
+import okio.buffer
+import okio.use
 import io.github.velosako3.blossom.core.database.BlossomDatabase
 import io.github.velosako3.blossom.core.model.Track
 import io.github.velosako3.blossom.core.platform.NetworkMonitor
@@ -14,19 +28,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.io.File
-import java.io.FileOutputStream
-import java.io.IOException
-import java.io.RandomAccessFile
-import java.security.MessageDigest
 
 /**
  * Downloads queued tracks into [dir], encrypting as the bytes arrive (no plaintext on disk). Up to 3 at once; each
@@ -35,16 +41,17 @@ import java.security.MessageDigest
  */
 class DownloadManager(
     private val db: BlossomDatabase,
-    val dir: File,
+    val dir: Path,
     val vault: KeyVault,
     /** The stream to download; `fresh = true` after a 403/410 (the URL expired), bypassing any cache. */
     private val resolve: suspend (track: Track, fresh: Boolean) -> StreamInfo,
-    private val http: OkHttpClient,
+    private val http: HttpClient,
     private val network: NetworkMonitor,
     val settings: StateFlow<OfflineSettings>,
     private val scope: CoroutineScope,
     private val backoffMs: List<Long> = listOf(2_000, 8_000, 30_000),
     parallel: Int = 3,
+    val fs: FileSystem = FileSystem.SYSTEM,
 ) {
     private val q get() = db.blossomQueries
     private val json = Json { ignoreUnknownKeys = true }
@@ -56,14 +63,14 @@ class DownloadManager(
     val busy: StateFlow<Boolean> = _busy
 
     /** Called when downloads start; Android uses it to start the background worker. */
-    @Volatile var onWorkStarted: (() -> Unit)? = null
+    @kotlin.concurrent.Volatile var onWorkStarted: (() -> Unit)? = null
 
     private class StorageFull : Exception()
     /** The server doesn't honour Range, so a partial file can't be continued. */
     private class RestartFromZero : IOException("server ignores Range")
 
     init {
-        dir.mkdirs()
+        fs.createDirectories(dir)
         // Network or settings changes may unblock paused items (or block running ones).
         scope.launch { combine(network.status, settings) { n, s -> n to s }.collect { kick(retryPaused = true) } }
     }
@@ -118,7 +125,7 @@ class DownloadManager(
         jobs.forEach { it.cancelAndJoin() }
     }
 
-    fun fileFor(trackId: String): File = File(dir, sha256(trackId) + ".blsm")
+    fun fileFor(trackId: String): Path = dir / (sha256Hex(trackId.encodeToByteArray()) + ".blsm")
 
     private suspend fun download(track: Track) {
         val id = track.id.value
@@ -136,7 +143,7 @@ class DownloadManager(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: RestartFromZero) {
-                fileFor(id).delete()
+                fs.delete(fileFor(id), mustExist = false)
                 if (++restarts > 3) { q.offlineSetState(OfflineState.FAILED.name, id); return }
             } catch (_: StorageFull) {
                 q.offlineSetState(OfflineState.PAUSED_STORAGE.name, id)
@@ -157,8 +164,9 @@ class DownloadManager(
         val row = q.offlineItem(id).executeAsOneOrNull() ?: return false
 
         // A file that already authenticates to its last chunk is complete (a crash came before SAVED was recorded).
-        if (file.isFile && isComplete(file, key)) {
-            val length = DecryptingReader(file, key).let { r -> r.plainLength.also { r.close() } }
+        val size = fs.metadataOrNull(file)?.takeIf { it.isRegularFile }?.size ?: -1L
+        if (size >= 0 && isComplete(file, key)) {
+            val length = DecryptingReader(file, key, fs).let { r -> r.plainLength.also { r.close() } }
             q.offlineSetFile(file.name, length, id)
             q.offlineSetProgress(length, id)
             return true
@@ -167,12 +175,12 @@ class DownloadManager(
         // that is already on disk (perhaps with other bytes) would reuse a nonce. Otherwise start over with new nonces.
         var prefix: ByteArray? = null
         var chunks = 0L
-        if (file.length() >= ChunkedCipher.HEADER) {
-            val body = file.length() - ChunkedCipher.HEADER
-            prefix = runCatching { ChunkedCipher.readHeader(file.inputStream().use { it.readNBytes(ChunkedCipher.HEADER) }) }.getOrNull()
-            if (prefix == null || body % (ChunkedCipher.CHUNK + ChunkedCipher.TAG) != 0L) { prefix = null; file.delete() }
+        if (size >= ChunkedCipher.HEADER) {
+            val body = size - ChunkedCipher.HEADER
+            prefix = runCatching { ChunkedCipher.readHeader(fs.read(file) { readByteArray(ChunkedCipher.HEADER.toLong()) }) }.getOrNull()
+            if (prefix == null || body % (ChunkedCipher.CHUNK + ChunkedCipher.TAG) != 0L) { prefix = null; fs.delete(file, mustExist = false) }
             else chunks = body / (ChunkedCipher.CHUNK + ChunkedCipher.TAG)
-        } else file.delete()
+        } else fs.delete(file, mustExist = false)
         q.offlineSetFile(file.name, row.bytes, id)
 
         val start = chunks * ChunkedCipher.CHUNK
@@ -181,7 +189,7 @@ class DownloadManager(
         val limit = settings.value.limitBytes
         val others = q.offlineUsageExcept(id).executeAsOne()
 
-        FileOutputStream(file, prefix != null).use { out ->
+        (if (prefix != null) fs.appendingSink(file) else fs.sink(file)).buffer().use { out ->
             val enc = prefix?.let { ChunkedEncryptor.resume(out, key, it, chunks) } ?: ChunkedEncryptor.create(out, key)
             var done = start
             var total = -1L
@@ -189,28 +197,26 @@ class DownloadManager(
             val buf = ByteArray(64 * 1024)
             // Bounded ranges: YouTube throttles open-ended downloads to playback speed.
             while (total < 0 || done < total) {
-                val request = Request.Builder().url(stream.url).apply {
+                val again = http.prepareGet(stream.url) {
                     stream.headers.forEach { (k, v) -> header(k, v) }
                     header("Range", "bytes=$done-${done + REQUEST_BYTES - 1}")
-                }.build()
-                val call = http.newCall(request)
-                val again = runInterruptible { call.execute() }.use { r ->
-                    when (r.code) {
+                }.execute { r ->
+                    when (r.status.value) {
                         403, 410 -> {
                             // The signed URL expired mid-song: resolve it again once, then go on from here.
-                            if (refreshed) throw IOException("HTTP ${r.code} after refreshing the stream")
+                            if (refreshed) throw IOException("HTTP ${r.status.value} after refreshing the stream")
                             refreshed = true
-                            return@use true
+                            return@execute true
                         }
                         416 -> throw RestartFromZero() // the source changed size
                         200, 206 -> Unit
-                        else -> throw IOException("HTTP ${r.code}")
+                        else -> throw IOException("HTTP ${r.status.value}")
                     }
-                    val whole = r.code == 200 // the server ignored Range and sends everything
+                    val whole = r.status.value == 200 // the server ignored Range and sends everything
                     if (whole && done > 0) throw RestartFromZero()
-                    if (whole) total = r.body.contentLength()
+                    if (whole) total = r.contentLength() ?: -1L
                     else {
-                        val range = CONTENT_RANGE.matchEntire(r.header("Content-Range").orEmpty()) ?: throw IOException("bad Content-Range")
+                        val range = CONTENT_RANGE.matchEntire(r.headers["Content-Range"].orEmpty()) ?: throw IOException("bad Content-Range")
                         if (range.groupValues[1].toLong() != done) throw IOException("server sent bytes from ${range.groupValues[1]}, asked $done")
                         val size = range.groupValues[3].toLong()
                         if (total >= 0 && size != total) throw RestartFromZero()
@@ -220,11 +226,12 @@ class DownloadManager(
                         if (limit != null && others + total > limit) throw StorageFull()
                         q.offlineSetFile(file.name, total, id)
                     }
-                    val input = r.body.byteStream()
+                    val input = r.bodyAsChannel()
                     var got = 0L
                     while (true) {
-                        val n = runInterruptible { input.read(buf) }
+                        val n = input.readAvailable(buf, 0, buf.size)
                         if (n < 0) break
+                        if (n == 0) continue
                         enc.write(buf, 0, n)
                         done += n; got += n
                         onProgress()
@@ -246,14 +253,12 @@ class DownloadManager(
         return true
     }
 
-    private fun isComplete(file: File, key: ByteArray): Boolean = try {
-        val r = DecryptingReader(file, key)
+    private fun isComplete(file: Path, key: ByteArray): Boolean = try {
+        val r = DecryptingReader(file, key, fs)
         try { r.plainLength == 0L || r.read(r.plainLength - 1, ByteArray(1), 0, 1) == 1 } finally { r.close() }
     } catch (_: Exception) {
         false
     }
-
-    private fun sha256(s: String) = MessageDigest.getInstance("SHA-256").digest(s.encodeToByteArray()).joinToString("") { "%02x".format(it) }
 
     private companion object {
         /** Per request; YouTube serves bounded ranges up to ~10 MB at full speed. */

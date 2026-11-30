@@ -4,22 +4,19 @@ package io.github.velosako3.blossom.core.offline
 import io.github.velosako3.blossom.core.offline.ChunkedCipher.CHUNK
 import io.github.velosako3.blossom.core.offline.ChunkedCipher.HEADER
 import io.github.velosako3.blossom.core.offline.ChunkedCipher.TAG
-import java.io.File
-import java.io.RandomAccessFile
-import java.security.GeneralSecurityException
-import javax.crypto.Cipher
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
+import io.github.velosako3.blossom.core.platform.aesGcmOpen
+import okio.FileHandle
+import okio.FileSystem
+import okio.Path
+import okio.SYSTEM
 
 /** Random-access reads of a [ChunkedCipher] file. Keeps the last decrypted chunk. Not thread-safe. */
-class DecryptingReader(file: File, key: ByteArray) {
-    private val raf = RandomAccessFile(file, "r")
+class DecryptingReader(file: Path, private val key: ByteArray, fileSystem: FileSystem = FileSystem.SYSTEM) {
+    private val handle: FileHandle = fileSystem.openReadOnly(file)
     private val prefix: ByteArray
     private val chunks: Long
-    private val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    private val key = SecretKeySpec(key, "AES")
+    private val length: Long
     val plainLength: Long
-
     private var cachedIndex = -1L
     private var cached = ByteArray(0)
     private val sealed = ByteArray(CHUNK + TAG)
@@ -27,16 +24,17 @@ class DecryptingReader(file: File, key: ByteArray) {
     init {
         val header = ByteArray(HEADER)
         try {
-            raf.readFully(header)
+            if (handle.read(0, header, 0, HEADER) != HEADER) throw CacheCorruptedException("unreadable header")
             prefix = ChunkedCipher.readHeader(header)
+            length = handle.size()
         } catch (e: Exception) {
-            raf.close()
+            handle.close()
             throw e as? CacheCorruptedException ?: CacheCorruptedException("unreadable header", e)
         }
-        val body = raf.length() - HEADER
+        val body = length - HEADER
         chunks = (body + CHUNK + TAG - 1) / (CHUNK + TAG)
         plainLength = body - chunks * TAG
-        if (chunks == 0L || plainLength < 0) { raf.close(); throw CacheCorruptedException("no chunks") }
+        if (chunks == 0L || plainLength < 0) { handle.close(); throw CacheCorruptedException("no chunks") }
     }
 
     /** Copies up to [length] bytes from [position]; returns the count, or -1 at the end. */
@@ -55,19 +53,19 @@ class DecryptingReader(file: File, key: ByteArray) {
         if (index == cachedIndex) return cached
         val start = HEADER + index * (CHUNK + TAG)
         val size = try {
-            minOf((CHUNK + TAG).toLong(), raf.length() - start).toInt().also { n ->
+            minOf((CHUNK + TAG).toLong(), length - start).toInt().also { n ->
                 if (n < TAG) throw CacheCorruptedException("file truncated at chunk $index")
-                raf.seek(start)
-                raf.readFully(sealed, 0, n)
+                var read = 0
+                while (read < n) { val got = handle.read(start + read, sealed, read, n - read); if (got <= 0) throw CacheCorruptedException("file truncated at chunk $index"); read += got }
             }
-        } catch (e: java.io.IOException) {
+        } catch (e: CacheCorruptedException) {
+            throw e
+        } catch (e: Exception) {
             throw CacheCorruptedException("unreadable chunk $index", e)
         }
         cached = try {
-            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG * 8, ChunkedCipher.nonce(prefix, index)))
-            cipher.updateAAD(ChunkedCipher.aad(index, index == chunks - 1))
-            cipher.doFinal(sealed, 0, size)
-        } catch (e: GeneralSecurityException) {
+            aesGcmOpen(key, ChunkedCipher.nonce(prefix, index), ChunkedCipher.aad(index, index == chunks - 1), sealed, 0, size)
+        } catch (e: Exception) {
             cachedIndex = -1
             throw CacheCorruptedException("chunk $index failed authentication", e)
         }
@@ -75,5 +73,5 @@ class DecryptingReader(file: File, key: ByteArray) {
         return cached
     }
 
-    fun close() = raf.close()
+    fun close() = handle.close()
 }

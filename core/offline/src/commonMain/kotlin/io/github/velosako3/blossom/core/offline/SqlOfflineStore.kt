@@ -63,7 +63,8 @@ class SqlOfflineStore(
     /** Files left by an unsave or clear that was interrupted, before any download starts. */
     private fun sweepUnreferencedFiles() {
         val known = q.offlineAllIds().executeAsList().mapTo(HashSet()) { manager.fileFor(it).name }
-        manager.dir.listFiles().orEmpty().filter { it.isFile && it.name !in known }.forEach { it.delete() }
+        val fs = manager.fs
+        fs.listOrNull(manager.dir).orEmpty().filter { fs.metadataOrNull(it)?.isRegularFile == true && it.name !in known }.forEach { fs.delete(it, mustExist = false) }
     }
 
     override fun state(id: TrackId): Flow<OfflineState> =
@@ -146,7 +147,7 @@ class SqlOfflineStore(
         savedIds = savedIds - orphans.toSet() // the player must stream them from now on
         for (id in orphans) {
             manager.cancel(id) // waits until the download stopped writing
-            withContext(io) { manager.fileFor(id).delete() }
+            withContext(io) { manager.fs.delete(manager.fileFor(id), mustExist = false) }
         }
         manager.kick(retryPaused = true) // freed space
     }
@@ -154,11 +155,11 @@ class SqlOfflineStore(
     fun openReader(id: TrackId): DecryptingReader? {
         val row = q.offlineItem(id.value).executeAsOneOrNull() ?: return null
         if (row.state != OfflineState.SAVED.name) return null
-        val file = manager.fileFor(id.value).takeIf { it.isFile } ?: return heal(id)
+        val file = manager.fileFor(id.value).takeIf { manager.fs.metadataOrNull(it)?.isRegularFile == true } ?: return heal(id)
         // Loaded at startup; blocking only if playback starts before that finished.
         val key = manager.vault.cachedKey() ?: runBlocking { manager.vault.offlineKey() }
         return try {
-            DecryptingReader(file, key).also { r ->
+            DecryptingReader(file, key, manager.fs).also { r ->
                 if (r.plainLength > 0) r.read(0, ByteArray(1), 0, 1) // fails at once on a wrong key or a damaged file
             }
         } catch (_: CacheCorruptedException) {
@@ -169,7 +170,7 @@ class SqlOfflineStore(
     /** The saved copy is missing or can't be decrypted (e.g. the key was reset): download it again. */
     private fun heal(id: TrackId): DecryptingReader? {
         savedIds = savedIds - id.value
-        manager.fileFor(id.value).delete()
+        manager.fs.delete(manager.fileFor(id.value), mustExist = false)
         q.offlineSetProgress(0, id.value)
         q.offlineSetState(OfflineState.QUEUED.name, id.value)
         manager.kick()
@@ -193,6 +194,6 @@ class SqlOfflineStore(
         withContext(io) { q.offlineClear() }
         savedIds = emptySet()
         manager.cancelAll() // waits for running downloads to stop writing
-        withContext(io) { manager.dir.listFiles().orEmpty().forEach { it.delete() } }
+        withContext(io) { manager.fs.listOrNull(manager.dir).orEmpty().forEach { manager.fs.delete(it, mustExist = false) } }
     }
 }
