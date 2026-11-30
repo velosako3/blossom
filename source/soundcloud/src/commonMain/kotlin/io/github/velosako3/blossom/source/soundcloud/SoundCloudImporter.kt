@@ -8,7 +8,7 @@ import io.github.velosako3.blossom.source.api.ImportedPlaylist
 import io.github.velosako3.blossom.source.api.ImportedTrack
 import io.github.velosako3.blossom.source.api.PlaylistImporter
 import kotlinx.serialization.json.JsonElement
-import java.net.URI
+import io.ktor.http.Url
 
 /**
  * SoundCloud track and set links (and `on.soundcloud.com` short links). Tracks play natively; Go+ preview-only tracks
@@ -16,7 +16,7 @@ import java.net.URI
  */
 class SoundCloudImporter(private val client: SoundCloudClient) : PlaylistImporter {
     override fun canHandle(url: String): Boolean {
-        val host = runCatching { URI(url.trim()).host?.lowercase() }.getOrNull() ?: return false
+        val host = runCatching { Url(url.trim()).host.lowercase().ifEmpty { null } }.getOrNull() ?: return false
         return host == "soundcloud.com" || host.endsWith(".soundcloud.com")
     }
 
@@ -59,8 +59,8 @@ class SoundCloudImporter(private val client: SoundCloudClient) : PlaylistImporte
 
     /** Follows short links; drops query strings (`si`, `utm_*`) and fragments. */
     private suspend fun canonical(url: String): String {
-        val u = URI(url.trim())
-        val full = if (u.host.equals("on.soundcloud.com", ignoreCase = true)) URI(client.followShortLink(u.path.trim('/'))) else u
-        return "https://soundcloud.com" + full.path.trimEnd('/')
+        val u = Url(url.trim())
+        val full = if (u.host.equals("on.soundcloud.com", ignoreCase = true)) Url(client.followShortLink(u.encodedPath.trim('/'))) else u
+        return "https://soundcloud.com" + full.encodedPath.trimEnd('/')
     }
 }

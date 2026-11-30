@@ -12,6 +12,7 @@ kotlin {
         }
         // Saved (encrypted) music plays through the JVM engines; iOS streams only, for now.
         androidMain.dependencies { api(projects.core.offline) }
+        iosMain.dependencies { api(projects.core.offline) }
         getByName("desktopMain").dependencies {
             api(projects.core.offline)
             implementation(libs.vlcj)

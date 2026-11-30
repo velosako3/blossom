@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.feature.sync.lan
 
+import kotlinx.coroutines.IO
 import io.github.velosako3.blossom.core.database.BlossomDatabase
 import io.github.velosako3.blossom.core.database.LibraryProjector
 import io.github.velosako3.blossom.core.database.SqlOpLog
@@ -17,7 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
-import java.util.Base64
+import kotlin.io.encoding.Base64
 
 /**
  * What both ends of a LAN session share: trusted peers (keys in the secure store, rows in `sync_peer`) and the
@@ -30,26 +31,26 @@ class PeerSync(
     private val projector: LibraryProjector,
     private val secure: SecureStore,
     val deviceId: String,
-    @Volatile var deviceName: String,
+    @kotlin.concurrent.Volatile var deviceName: String,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
     /** Where each paired device was last reached or announced itself (host to sync port); learned, not stored. */
-    val addresses = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Int>>()
+    val addresses = SharedMap<String, Pair<String, Int>>()
 
     /** This device's sync port, sent to peers so they can reach it back; 0 while not listening. */
-    @Volatile var listenPort: Int = 0
+    @kotlin.concurrent.Volatile var listenPort: Int = 0
 
     private val _paired = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 8)
     /** The name of each device paired with, as it happens (either side). */
     val paired: kotlinx.coroutines.flow.SharedFlow<String> = _paired
 
-    suspend fun keyOf(peer: String): ByteArray? = secure.get("peer.$peer")?.let { Base64.getDecoder().decode(it) }
+    suspend fun keyOf(peer: String): ByteArray? = secure.get("peer.$peer")?.let { Base64.Default.decode(it) }
 
     suspend fun trust(peer: String, name: String, key: ByteArray) {
-        secure.put("peer.$peer", Base64.getEncoder().encodeToString(key))
+        secure.put("peer.$peer", Base64.Default.encode(key))
         withContext(Dispatchers.IO) {
-            db.blossomQueries.upsertPeer(peer, name, PeerCrypto.sha256(key).joinToString("") { "%02x".format(it) }, System.currentTimeMillis())
+            db.blossomQueries.upsertPeer(peer, name, PeerCrypto.sha256(key).joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }, kotlin.time.Clock.System.now().toEpochMilliseconds())
         }
         _paired.tryEmit(name)
     }
@@ -65,7 +66,7 @@ class PeerSync(
     fun peerRows(): List<Triple<String, String, kotlin.time.Instant?>> =
         db.blossomQueries.allPeers().executeAsList().map { Triple(it.device_id, it.name, it.last_seen?.let(kotlin.time.Instant::fromEpochMilliseconds)) }
 
-    suspend fun seen(peer: String) = withContext(Dispatchers.IO) { db.blossomQueries.touchPeer(System.currentTimeMillis(), peer) }
+    suspend fun seen(peer: String) = withContext(Dispatchers.IO) { db.blossomQueries.touchPeer(kotlin.time.Clock.System.now().toEpochMilliseconds(), peer) }
 
     /** Per device, the last operation sequence this side has. */
     suspend fun known(): JsonObject = buildJsonObject { opLog.knownDevices().forEach { (d, s) -> put(d, s) } }
@@ -87,6 +88,6 @@ class PeerSync(
         return applyRemote(db, opLog, projector, ops)
     }
 
-    internal fun encode(o: JsonObject) = o.toString().toByteArray()
-    internal fun decode(bytes: ByteArray) = json.parseToJsonElement(String(bytes)) as JsonObject
+    internal fun encode(o: JsonObject) = o.toString().encodeToByteArray()
+    internal fun decode(bytes: ByteArray) = json.parseToJsonElement(bytes.decodeToString()) as JsonObject
 }

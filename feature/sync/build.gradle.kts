@@ -2,6 +2,7 @@
 plugins {
     id("blossom.compose")
     id("blossom.serialization")
+    id("blossom.ios")
 }
 
 kotlin {
@@ -10,9 +11,11 @@ kotlin {
             implementation(projects.core.designsystem)
             api(projects.core.database)
             api(projects.core.platform)
-            implementation(libs.okhttp)
-            implementation(libs.zxing.core)
+            implementation(projects.source.api)
+            implementation(libs.ksoup)
         }
+        // QR codes: zxing on the JVM; iOS draws them with CoreImage.
+        getByName("jvmSharedMain").dependencies { implementation(libs.zxing.core) }
         getByName("desktopMain").dependencies {
             implementation(libs.jmdns)
         }
@@ -25,7 +28,8 @@ kotlin {
             // Google Drive sign-in on Android (Google no longer allows browser redirects for Android apps).
             implementation(libs.play.services.auth)
         }
-        commonTest.dependencies {
+        getByName("desktopTest").dependencies {
+            implementation(libs.okhttp)
             implementation(libs.okhttp.mockwebserver)
         }
     }

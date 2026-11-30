@@ -65,7 +65,7 @@ fun createDesktopGraph(): AppGraph {
     val db = fileDatabase(File(dataDir, "blossom.db"))
     val resolver = StreamResolver(mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled), Clock.System)
     val offlineSettings = OfflineSettingsStore(prefs, defaultWifiOnly = false)
-    val offline = offlineStore(db, File(dataDir, "offline"), secure, resolver, network, offlineSettings.settings, scope)
+    val offline = offlineStore(db, okio.Path.Companion.run { File(dataDir, "offline").toOkioPath() }, secure, resolver, network, offlineSettings.settings, scope)
     val engine = DesktopPlaybackEngine(offlineReader = offline::openReader)
     // The second engine plays the incoming track during a crossfade.
     val fadeEngine = DesktopPlaybackEngine(offlineReader = offline::openReader)

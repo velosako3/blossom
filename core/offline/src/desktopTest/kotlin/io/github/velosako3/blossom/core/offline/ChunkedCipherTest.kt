@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.core.offline
 
+import okio.buffer
+import okio.sink
+import okio.source
+import okio.Path.Companion.toOkioPath
+import okio.use
 import io.github.velosako3.blossom.core.platform.InMemorySecureStore
 import kotlinx.coroutines.test.runTest
 import java.io.File
@@ -21,7 +26,7 @@ class ChunkedCipherTest {
     @AfterTest fun cleanup() { dir.deleteRecursively() }
 
     private fun encrypted(data: ByteArray = plain, k: ByteArray = key): File =
-        File(dir, "x.blsm").also { f -> data.inputStream().use { i -> f.outputStream().use { o -> ChunkedCipher.encrypt(i, o, k) } } }
+        File(dir, "x.blsm").also { f -> f.sink().buffer().use { o -> ChunkedCipher.encrypt(data.inputStream().source(), o, k) } }
 
     private fun readAll(r: DecryptingReader): ByteArray {
         val out = ByteArray(r.plainLength.toInt())
@@ -31,7 +36,7 @@ class ChunkedCipherTest {
     }
 
     @Test fun roundTrip() {
-        val r = DecryptingReader(encrypted(), key)
+        val r = DecryptingReader(encrypted().toOkioPath(), key)
         assertEquals(plain.size.toLong(), r.plainLength)
         assertContentEquals(plain, readAll(r))
         assertEquals(-1, r.read(r.plainLength, ByteArray(4), 0, 4))
@@ -39,7 +44,7 @@ class ChunkedCipherTest {
     }
 
     @Test fun randomAccessAndChunkBoundary() {
-        val r = DecryptingReader(encrypted(), key)
+        val r = DecryptingReader(encrypted().toOkioPath(), key)
         val buf = ByteArray(100)
         assertEquals(100, r.read(70_000, buf, 0, 100))
         assertContentEquals(plain.copyOfRange(70_000, 70_100), buf)
@@ -56,7 +61,7 @@ class ChunkedCipherTest {
             val at = ChunkedCipher.HEADER + 2L * (ChunkedCipher.CHUNK + ChunkedCipher.TAG) + 10
             raf.seek(at); val b = raf.read(); raf.seek(at); raf.write(b xor 0x01)
         }
-        val r = DecryptingReader(f, key)
+        val r = DecryptingReader(f.toOkioPath(), key)
         assertFailsWith<CacheCorruptedException> { r.read(2L * ChunkedCipher.CHUNK + 5, ByteArray(10), 0, 10) }
         val ok = ByteArray(10)
         r.read(5, ok, 0, 10)
@@ -72,7 +77,7 @@ class ChunkedCipherTest {
     }
 
     @Test fun wrongKey() {
-        val r = DecryptingReader(encrypted(), Random(9).nextBytes(32))
+        val r = DecryptingReader(encrypted().toOkioPath(), Random(9).nextBytes(32))
         assertFailsWith<CacheCorruptedException> { r.read(0, ByteArray(10), 0, 10) }
         r.close()
     }
@@ -80,7 +85,7 @@ class ChunkedCipherTest {
     @Test fun truncationDetected() {
         val f = encrypted()
         RandomAccessFile(f, "rw").use { it.setLength(ChunkedCipher.HEADER + 3L * (ChunkedCipher.CHUNK + ChunkedCipher.TAG)) }
-        val r = DecryptingReader(f, key)
+        val r = DecryptingReader(f.toOkioPath(), key)
         assertFailsWith<CacheCorruptedException> { r.read(2L * ChunkedCipher.CHUNK, ByteArray(10), 0, 10) }
         r.close()
     }
@@ -94,7 +99,7 @@ class ChunkedCipherTest {
 
     @Test fun shrunkFileIsCorruptNotACrash() {
         val f = encrypted()
-        val r = DecryptingReader(f, key)
+        val r = DecryptingReader(f.toOkioPath(), key)
         RandomAccessFile(f, "rw").use { it.setLength(ChunkedCipher.HEADER + 10L) }
         assertFailsWith<CacheCorruptedException> { r.read(5L * ChunkedCipher.CHUNK, ByteArray(10), 0, 10) }
         r.close()
@@ -105,5 +110,19 @@ class ChunkedCipherTest {
         val a = KeyVault(store).offlineKey()
         assertEquals(32, a.size)
         assertContentEquals(a, KeyVault(store).offlineKey())
+    }
+}
+
+/** The shared code writes the bytes java.nio.ByteBuffer wrote before it, so files saved by older versions still open. */
+class ChunkedCipherFormatTest {
+    @Test fun sameBytesAsTheJvmVersion() {
+        val prefix = ByteArray(8) { (it * 7 + 1).toByte() }
+        assertContentEquals(
+            java.nio.ByteBuffer.allocate(17).put("BLSM".encodeToByteArray()).put(2).putInt(65536).put(prefix).array(),
+            ChunkedCipher.header(prefix),
+        )
+        assertContentEquals(java.nio.ByteBuffer.allocate(12).put(prefix).putInt(300_000).array(), ChunkedCipher.nonce(prefix, 300_000))
+        assertContentEquals(java.nio.ByteBuffer.allocate(9).putLong(5_000_000_000).put(1).array(), ChunkedCipher.aad(5_000_000_000, true))
+        assertContentEquals(prefix, ChunkedCipher.readHeader(ChunkedCipher.header(prefix)))
     }
 }

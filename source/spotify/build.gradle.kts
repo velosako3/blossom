@@ -2,15 +2,16 @@
 plugins {
     id("blossom.kmp.library")
     id("blossom.serialization")
+    id("blossom.ios")
 }
 
 kotlin {
     sourceSets {
         commonMain.dependencies {
             api(projects.source.api)
-            implementation(libs.okhttp)
+            implementation(projects.core.platform)
         }
-        commonTest.dependencies {
+        getByName("desktopTest").dependencies {
             implementation(libs.okhttp.mockwebserver)
         }
     }

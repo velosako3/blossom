@@ -1,9 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.feature.sync.backends
 
+import kotlinx.coroutines.IO
+import io.github.velosako3.blossom.core.platform.secureRandomBytes
+import io.github.velosako3.blossom.core.platform.sha256
+import io.github.velosako3.blossom.source.api.blossomHttpClient
+import io.ktor.client.HttpClient
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.forms.submitForm
+import io.ktor.client.request.request
+import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.readRawBytes
+import io.ktor.http.Parameters
+import io.ktor.http.URLBuilder
+import io.ktor.http.isSuccess
+import kotlinx.io.IOException
+import kotlin.io.encoding.Base64
 import io.github.velosako3.blossom.core.platform.SecureStore
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -12,24 +26,15 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
-import okhttp3.FormBody
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import java.io.IOException
-import java.security.MessageDigest
-import java.security.SecureRandom
-import java.util.Base64
-import java.util.concurrent.TimeUnit
 
 /** An OAuth PKCE pair: the verifier stays here, the S256 challenge goes to the provider. */
 class Pkce(val verifier: String, val challenge: String) {
     companion object {
         fun generate(): Pkce {
-            val bytes = ByteArray(48).also { SecureRandom().nextBytes(it) }
-            val verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
-            val challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
+            val bytes = secureRandomBytes(48)
+            val url = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT)
+            val verifier = url.encode(bytes)
+            val challenge = url.encode(sha256(verifier.encodeToByteArray()))
             return Pkce(verifier, challenge)
         }
     }
@@ -64,7 +69,7 @@ class OAuthClient(
     val config: OAuthConfig,
     private val store: SecureStore,
     private val key: String,
-    private val http: OkHttpClient = OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).build(),
+    private val http: HttpClient = blossomHttpClient(timeoutMs = 60_000),
     private val renew: (suspend () -> OAuthTokens)? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -75,17 +80,17 @@ class OAuthClient(
     suspend fun signOut() = store.remove("oauth.$key")
 
     /** The browser URL that starts sign-in. Google and Dropbox each ignore the other's "offline" parameter. */
-    fun authorizeUrl(pkce: Pkce, redirectUri: String, state: String): String = config.authorizeUrl.toHttpUrl().newBuilder()
-        .addQueryParameter("client_id", config.clientId)
-        .addQueryParameter("redirect_uri", redirectUri)
-        .addQueryParameter("response_type", "code")
-        .addQueryParameter("code_challenge", pkce.challenge)
-        .addQueryParameter("code_challenge_method", "S256")
-        .addQueryParameter("state", state)
-        .apply { if (config.scopes.isNotEmpty()) addQueryParameter("scope", config.scopes.joinToString(" ")) }
-        .addQueryParameter("access_type", "offline") // Google: hand out a refresh token
-        .addQueryParameter("token_access_type", "offline") // Dropbox: the same
-        .build().toString()
+    fun authorizeUrl(pkce: Pkce, redirectUri: String, state: String): String = URLBuilder(config.authorizeUrl).apply {
+        parameters.append("client_id", config.clientId)
+        parameters.append("redirect_uri", redirectUri)
+        parameters.append("response_type", "code")
+        parameters.append("code_challenge", pkce.challenge)
+        parameters.append("code_challenge_method", "S256")
+        parameters.append("state", state)
+        if (config.scopes.isNotEmpty()) parameters.append("scope", config.scopes.joinToString(" "))
+        parameters.append("access_type", "offline") // Google: hand out a refresh token
+        parameters.append("token_access_type", "offline") // Dropbox: the same
+    }.buildString()
 
     /** Trades the code from the redirect for tokens and stores them. */
     suspend fun exchange(code: String, pkce: Pkce, redirectUri: String): OAuthTokens = tokenRequest(
@@ -101,38 +106,45 @@ class OAuthClient(
             .also { save(it) }
     }
 
-    /** Runs [request] with a valid bearer token; on 401 refreshes once and retries. The caller closes the response. */
-    suspend fun authorized(request: (bearer: String) -> Request): Response = withContext(Dispatchers.IO) {
+    /** Runs [request] with a valid bearer token; on 401 refreshes once and retries. */
+    suspend fun authorized(request: HttpRequestBuilder.(bearer: String) -> Unit): HttpResult = withContext(Dispatchers.IO) {
         var t = tokens() ?: throw SignInRequired()
-        if (t.expiresAtMs < System.currentTimeMillis() + 60_000) t = refresh(t)
-        val first = runInterruptible { http.newCall(request(t.access)).execute() }
+        if (t.expiresAtMs < now() + 60_000) t = refresh(t)
+        val first = call(t.access, request)
         if (first.code != 401) return@withContext first
-        first.close()
         t = refresh(t)
-        val second = runInterruptible { http.newCall(request(t.access)).execute() }
-        if (second.code == 401) { second.close(); throw SignInRequired() }
+        val second = call(t.access, request)
+        if (second.code == 401) throw SignInRequired()
         second
     }
 
+    private suspend fun call(bearer: String, request: HttpRequestBuilder.(bearer: String) -> Unit): HttpResult =
+        http.request { request(bearer) }.let { HttpResult(it.status.value, it.readRawBytes()) }
+
+    private fun now() = kotlin.time.Clock.System.now().toEpochMilliseconds()
+
     private suspend fun tokenRequest(vararg fields: Pair<String, String>): OAuthTokens = withContext(Dispatchers.IO) {
-        val form = FormBody.Builder().apply {
-            fields.forEach { (k, v) -> add(k, v) }
-            add("client_id", config.clientId)
-            config.clientSecret?.let { add("client_secret", it) }
-        }.build()
-        val body = runInterruptible {
-            http.newCall(Request.Builder().url(config.tokenUrl).post(form).build()).execute().use { r ->
-                if (r.code == 400 || r.code == 401) throw SignInRequired()
-                if (!r.isSuccessful) throw IOException("token endpoint HTTP ${r.code}")
-                r.body.string()
-            }
+        val form = Parameters.build {
+            fields.forEach { (k, v) -> append(k, v) }
+            append("client_id", config.clientId)
+            config.clientSecret?.let { append("client_secret", it) }
         }
+        val r = http.submitForm(config.tokenUrl, form)
+        if (r.status.value == 400 || r.status.value == 401) throw SignInRequired()
+        if (!r.status.isSuccess()) throw IOException("token endpoint HTTP ${r.status.value}")
+        val body = r.bodyAsText()
         val o = json.parseToJsonElement(body) as JsonObject
         val access = (o["access_token"] as? JsonPrimitive)?.content ?: throw IOException("no access token")
         val expires = (o["expires_in"] as? JsonPrimitive)?.longOrNull ?: 3600
-        OAuthTokens(access, (o["refresh_token"] as? JsonPrimitive)?.content, System.currentTimeMillis() + expires * 1000)
+        OAuthTokens(access, (o["refresh_token"] as? JsonPrimitive)?.content, now() + expires * 1000)
     }
 }
 
 /** Signed out, or the refresh token was revoked: the user has to sign in again. */
 class SignInRequired : IOException("sign-in required")
+
+/** A finished request: its status and body (read whole; sync files are small). */
+class HttpResult(val code: Int, val body: ByteArray) {
+    val isSuccessful: Boolean get() = code in 200..299
+    fun text(): String = body.decodeToString()
+}

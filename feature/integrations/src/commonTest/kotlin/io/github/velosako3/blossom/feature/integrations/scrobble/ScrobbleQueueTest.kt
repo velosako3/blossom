@@ -22,7 +22,7 @@ private class RecordingService(override val id: String, var failuresLeft: Int = 
     override val enabled = true
     override suspend fun nowPlaying(track: ScrobbleTrack) = Unit
     override suspend fun scrobble(item: Scrobble) {
-        if (failuresLeft > 0) { failuresLeft--; throw java.io.IOException("503") }
+        if (failuresLeft > 0) { failuresLeft--; throw kotlinx.io.IOException("503") }
         sent += item
     }
 }

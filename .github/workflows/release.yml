@@ -194,5 +194,47 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for d in android windows linux ios; do mv "out/$d/SHA256SUMS" "out/$d/SHA256SUMS-$d.txt"; done
+          # The AltStore/SideStore source for this release. Its URL never changes: .../releases/latest/download/apps.json.
+          VER="${GITHUB_REF_NAME#v}"
+          IPA=$(ls out/ios/*.ipa)
+          VER="$VER" IPA_NAME="$(basename "$IPA")" IPA_SIZE="$(stat -c%s "$IPA")" REPO="$GITHUB_REPOSITORY" python3 - > out/ios/apps.json <<'PY'
+          import datetime, json, os
+          repo, ver = os.environ["REPO"], os.environ["VER"]
+          raw = f"https://raw.githubusercontent.com/{repo}/main"
+          print(json.dumps({
+              "name": "blossom",
+              "identifier": "io.github.velosako3.blossom.source",
+              "subtitle": "A free, open-source, liquid-glass music player.",
+              "iconURL": f"{raw}/iosApp/iosApp/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+              "website": f"https://github.com/{repo}",
+              "tintColor": "#FF8AB5",
+              "apps": [{
+                  "name": "blossom",
+                  "bundleIdentifier": "io.github.velosako3.blossom",
+                  "developerName": "velosako3",
+                  "subtitle": "Music player: YouTube Music, SoundCloud, your own files.",
+                  "localizedDescription": "Streams YouTube Music (no account needed), SoundCloud and untitled.stream, plays your own files, imports playlists from Spotify and others, saves music offline, shows synced lyrics, and syncs your library between devices. Free, no ads, no tracking.",
+                  "iconURL": f"{raw}/iosApp/iosApp/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
+                  "tintColor": "#FF8AB5",
+                  "category": "entertainment",
+                  "versions": [{
+                      "version": ver,
+                      "date": datetime.date.today().isoformat(),
+                      "localizedDescription": f"https://github.com/{repo}/releases/tag/v{ver}",
+                      "downloadURL": f"https://github.com/{repo}/releases/download/v{ver}/{os.environ['IPA_NAME']}",
+                      "size": int(os.environ["IPA_SIZE"]),
+                      "minOSVersion": "16.0",
+                  }],
+                  "appPermissions": {
+                      "entitlements": [],
+                      "privacy": {
+                          "NSCameraUsageDescription": "blossom scans the pairing QR code shown on your other device.",
+                          "NSLocalNetworkUsageDescription": "blossom finds your other devices on this network to sync your library.",
+                      },
+                  },
+              }],
+              "news": [],
+          }, indent=2))
+          PY
           # --target: the exact commit, which the app's updater compares against its own (a branch name never matches).
           gh release create "$GITHUB_REF_NAME" out/*/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes

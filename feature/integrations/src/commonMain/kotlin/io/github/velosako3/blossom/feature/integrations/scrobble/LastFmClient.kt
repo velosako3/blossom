@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.feature.integrations.scrobble
 
+import io.github.velosako3.blossom.core.platform.md5Hex
+import io.github.velosako3.blossom.source.api.blossomHttpClient
+import io.ktor.client.HttpClient
+import io.ktor.client.request.forms.submitForm
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.Parameters
+import kotlinx.io.IOException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.FormBody
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.io.IOException
-import java.security.MessageDigest
 
 class LastFmException(val code: Int, message: String) : IOException("Last.fm $code: $message")
 
@@ -24,29 +26,28 @@ class LastFmClient(
     private val apiKey: String,
     private val secret: String,
     private val sessionKey: suspend () -> String?,
-    private val http: OkHttpClient = OkHttpClient(),
+    private val http: HttpClient = blossomHttpClient(),
     private val endpoint: String = "https://ws.audioscrobbler.com/2.0/",
 ) : ScrobbleService {
     override val id = "lastfm"
-    @Volatile var hasSession = false
+    @kotlin.concurrent.Volatile var hasSession = false
     override val enabled get() = apiKey.isNotEmpty() && hasSession
 
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun sign(params: Map<String, String>): String {
-        val text = params.toSortedMap().entries.joinToString("") { it.key + it.value } + secret
-        return MessageDigest.getInstance("MD5").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+        val text = params.entries.sortedBy { it.key }.joinToString("") { it.key + it.value } + secret
+        return md5Hex(text.encodeToByteArray())
     }
 
     private suspend fun call(method: String, params: Map<String, String>, signed: Boolean = true): JsonObject {
         val all = params + mapOf("method" to method, "api_key" to apiKey)
-        val form = FormBody.Builder().apply {
-            all.forEach { (k, v) -> add(k, v) }
-            if (signed) add("api_sig", sign(all))
-            add("format", "json")
-        }.build()
-        val request = Request.Builder().url(endpoint).post(form).header("User-Agent", "blossom (https://github.com/velosako3/blossom)").build()
-        val body = runInterruptible(Dispatchers.IO) { http.newCall(request).execute().use { it.body.string() } }
+        val form = Parameters.build {
+            all.forEach { (k, v) -> append(k, v) }
+            if (signed) append("api_sig", sign(all))
+            append("format", "json")
+        }
+        val body = http.submitForm(endpoint, form) { header("User-Agent", "blossom (https://github.com/velosako3/blossom)") }.bodyAsText()
         val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrElse { throw IOException("Last.fm: unreadable answer") }
         obj["error"]?.let { throw LastFmException(it.jsonPrimitive.int, obj["message"]?.jsonPrimitive?.content.orEmpty()) }
         return obj

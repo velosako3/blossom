@@ -4,6 +4,9 @@ package io.github.velosako3.blossom.core.player
 import io.github.velosako3.blossom.core.model.Track
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.useContents
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.usePinned
+import platform.Foundation.create
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import platform.AVFAudio.AVAudioSession
@@ -22,8 +25,12 @@ import platform.AVFoundation.currentTime
 import platform.AVFoundation.duration
 import platform.AVFoundation.pause
 import platform.AVFoundation.play
+import platform.AVFoundation.rate
+import platform.AVFoundation.reasonForWaitingToPlay
+import platform.AVFoundation.error
 import platform.AVFoundation.removeTimeObserver
 import platform.AVFoundation.replaceCurrentItemWithPlayerItem
+import platform.AVFoundation.resourceLoader
 import platform.AVFoundation.seekToTime
 import platform.AVFoundation.timeControlStatus
 import platform.AVFoundation.volume
@@ -47,10 +54,14 @@ import platform.darwin.NSObjectProtocol
  * category), and the lock screen / Control Center through MPNowPlayingInfoCenter. [remote] receives the lock screen's
  * commands ("play", "pause", "next", "previous") so the player's own state stays the truth.
  *
- * Offline and local files aren't on iOS yet; they report an error.
+ * Saved songs play through [OfflineLoader], which decrypts the requested byte ranges on the fly (no plaintext on
+ * disk); local files play straight from their path.
  */
 @OptIn(ExperimentalForeignApi::class)
-class AvPlayerEngine : PlaybackEngine {
+class AvPlayerEngine(
+    /** Opens a saved song's encrypted file (null: not saved or unreadable). */
+    private val offlineReader: (io.github.velosako3.blossom.core.model.TrackId) -> io.github.velosako3.blossom.core.offline.DecryptingReader? = { null },
+) : PlaybackEngine {
     private val player = AVPlayer()
     private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 64)
     override val events: Flow<EngineEvent> = _events
@@ -60,9 +71,20 @@ class AvPlayerEngine : PlaybackEngine {
     private val observers = mutableListOf<NSObjectProtocol>()
     private var track: Track? = null
     private var wasWaiting = false
+    private var loader: OfflineLoader? = null
+    private val equalizer = AvEqualizer()
 
-    /** Lock screen and Control Center commands, routed to the app's player. */
-    var remote: ((String) -> Unit)? = null
+    /** Every new song: the equalizer's tap, once the equalizer has been on (see [AvEqualizer]). */
+    private fun replace(item: AVPlayerItem) {
+        if (equalizer.everEnabled) equalizer.attach(item)
+        player.replaceCurrentItemWithPlayerItem(item)
+    }
+
+    override fun setEqualizer(settings: io.github.velosako3.blossom.core.player.eq.EqSettings) {
+        val first = settings.enabled && !equalizer.everEnabled
+        equalizer.set(settings)
+        if (first) player.currentItem?.let { equalizer.attach(it) } // turned on mid-song
+    }
 
     init {
         runCatching {
@@ -87,12 +109,7 @@ class AvPlayerEngine : PlaybackEngine {
         observers += center.addObserverForName(AVPlayerItemFailedToPlayToEndTimeNotification, null, NSOperationQueue.mainQueue) { note ->
             if (note?.`object` == player.currentItem) _events.tryEmit(EngineEvent.Error(null, Exception("Playback stopped"), mediaId))
         }
-        val commands = MPRemoteCommandCenter.sharedCommandCenter()
-        commands.playCommand.addTargetWithHandler { remote?.invoke("play"); MPRemoteCommandHandlerStatusSuccess }
-        commands.pauseCommand.addTargetWithHandler { remote?.invoke("pause"); MPRemoteCommandHandlerStatusSuccess }
-        commands.togglePlayPauseCommand.addTargetWithHandler { remote?.invoke("toggle"); MPRemoteCommandHandlerStatusSuccess }
-        commands.nextTrackCommand.addTargetWithHandler { remote?.invoke("next"); MPRemoteCommandHandlerStatusSuccess }
-        commands.previousTrackCommand.addTargetWithHandler { remote?.invoke("previous"); MPRemoteCommandHandlerStatusSuccess }
+        registerRemoteCommands
     }
 
     override suspend fun load(input: MediaInput, startPositionMs: Long) {
@@ -102,10 +119,25 @@ class AvPlayerEngine : PlaybackEngine {
                 val url = NSURL.URLWithString(input.stream.url) ?: run { _events.tryEmit(EngineEvent.Error(null, Exception("Bad stream URL"), mediaId)); return }
                 // The stream's headers (YouTube's needs its client's User-Agent) ride on every request AVPlayer makes.
                 val asset = AVURLAsset.URLAssetWithURL(url, mapOf<Any?, Any?>("AVURLAssetHTTPHeaderFieldsKey" to input.stream.headers))
-                player.replaceCurrentItemWithPlayerItem(AVPlayerItem(asset = asset))
+                replace(AVPlayerItem(asset = asset))
                 if (startPositionMs > 0) seekTo(startPositionMs)
             }
-            else -> _events.tryEmit(EngineEvent.Error(null, UnsupportedOperationException("Saved and local songs aren't on iOS yet"), mediaId))
+            is MediaInput.LocalFile -> {
+                replace(AVPlayerItem(uRL = NSURL.fileURLWithPath(input.path)))
+                if (startPositionMs > 0) seekTo(startPositionMs)
+            }
+            is MediaInput.Offline -> {
+                val reader = runCatching { offlineReader(input.trackId) }.getOrNull()
+                    ?: run { _events.tryEmit(EngineEvent.Error(null, io.github.velosako3.blossom.core.offline.CacheCorruptedException("saved file missing or unreadable"), mediaId)); return }
+                loader?.close()
+                val l = OfflineLoader(reader)
+                loader = l
+                // A made-up scheme, so AVPlayer asks the loader for every byte instead of opening a URL itself.
+                val asset = AVURLAsset.URLAssetWithURL(NSURL.URLWithString("blossom-offline://song.m4a")!!, null)
+                asset.resourceLoader.setDelegate(l, l.queue)
+                replace(AVPlayerItem(asset = asset))
+                if (startPositionMs > 0) seekTo(startPositionMs)
+            }
         }
     }
 
@@ -116,10 +148,12 @@ class AvPlayerEngine : PlaybackEngine {
 
     override fun onTrackChanged(track: Track?) {
         this.track = track
+        nowPlayingOwner = this // crossfade: the incoming engine takes over the lock screen
         updateNowPlaying(0, track?.durationMs ?: 0)
     }
 
     private fun updateNowPlaying(positionMs: Long, durationMs: Long) {
+        if (nowPlayingOwner !== this) return
         val t = track ?: run { MPNowPlayingInfoCenter.defaultCenter().nowPlayingInfo = null; return }
         MPNowPlayingInfoCenter.defaultCenter().nowPlayingInfo = mapOf<Any?, Any?>(
             MPMediaItemPropertyTitle to t.title,
@@ -135,4 +169,69 @@ class AvPlayerEngine : PlaybackEngine {
         player.pause()
         player.replaceCurrentItemWithPlayerItem(null)
     }
+
+    companion object {
+        /** Lock screen and Control Center commands ("play", "pause", "toggle", "next", "previous"), routed to the app's player. */
+        var remote: ((String) -> Unit)? = null
+        private var nowPlayingOwner: AvPlayerEngine? = null
+
+        /** For the simulator smoke test: what AVPlayer itself reports (status, time, error). */
+        fun debugState(): String = nowPlayingOwner?.let { e ->
+            val item = e.player.currentItem
+            "avplayer rate=${e.player.rate} control=${e.player.timeControlStatus} reason=${e.player.reasonForWaitingToPlay} " +
+                "item=${item?.status} time=${CMTimeGetSeconds(e.player.currentTime())} error=${item?.error?.localizedDescription}"
+        } ?: "avplayer none"
+
+        /** Once per process, however many engines (crossfade uses two). */
+        private val registerRemoteCommands: Unit by lazy {
+            val commands = MPRemoteCommandCenter.sharedCommandCenter()
+            commands.playCommand.addTargetWithHandler { remote?.invoke("play"); MPRemoteCommandHandlerStatusSuccess }
+            commands.pauseCommand.addTargetWithHandler { remote?.invoke("pause"); MPRemoteCommandHandlerStatusSuccess }
+            commands.togglePlayPauseCommand.addTargetWithHandler { remote?.invoke("toggle"); MPRemoteCommandHandlerStatusSuccess }
+            commands.nextTrackCommand.addTargetWithHandler { remote?.invoke("next"); MPRemoteCommandHandlerStatusSuccess }
+            commands.previousTrackCommand.addTargetWithHandler { remote?.invoke("previous"); MPRemoteCommandHandlerStatusSuccess }
+            Unit
+        }
+    }
+}
+
+/**
+ * Feeds AVPlayer a saved song from its encrypted file: answers each byte-range request with decrypted bytes, on its
+ * own serial queue (the reader isn't thread-safe). Saved songs on iOS are AAC in MP4 (the iPhone client's streams).
+ */
+@OptIn(ExperimentalForeignApi::class)
+private class OfflineLoader(private val reader: io.github.velosako3.blossom.core.offline.DecryptingReader) :
+    platform.darwin.NSObject(), platform.AVFoundation.AVAssetResourceLoaderDelegateProtocol {
+    val queue = platform.darwin.dispatch_queue_create("blossom.offline", null)
+
+    override fun resourceLoader(
+        resourceLoader: platform.AVFoundation.AVAssetResourceLoader,
+        shouldWaitForLoadingOfRequestedResource: platform.AVFoundation.AVAssetResourceLoadingRequest,
+    ): Boolean {
+        val request = shouldWaitForLoadingOfRequestedResource
+        request.contentInformationRequest?.let { info ->
+            info.contentType = "com.apple.m4a-audio"
+            info.contentLength = reader.plainLength
+            info.byteRangeAccessSupported = true
+        }
+        val data = request.dataRequest
+        if (data == null) { request.finishLoading(); return true }
+        try {
+            var position = if (data.requestsAllDataToEndOfResource) data.currentOffset else data.requestedOffset
+            val end = if (data.requestsAllDataToEndOfResource) reader.plainLength else minOf(reader.plainLength, data.requestedOffset + data.requestedLength)
+            val buffer = ByteArray(64 * 1024)
+            while (position < end) {
+                val n = reader.read(position, buffer, 0, minOf(buffer.size.toLong(), end - position).toInt())
+                if (n <= 0) break
+                data.respondWithData(buffer.usePinned { platform.Foundation.NSData.create(bytes = it.addressOf(0), length = n.toULong()) })
+                position += n
+            }
+            request.finishLoading()
+        } catch (e: Exception) {
+            request.finishLoadingWithError(platform.Foundation.NSError.errorWithDomain("blossom.offline", 1, null))
+        }
+        return true
+    }
+
+    fun close() = runCatching { reader.close() }
 }

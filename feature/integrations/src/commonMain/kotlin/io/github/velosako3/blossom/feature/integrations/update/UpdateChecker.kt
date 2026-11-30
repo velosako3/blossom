@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.feature.integrations.update
 
+import io.github.velosako3.blossom.source.api.blossomHttpClient
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
 import io.github.velosako3.blossom.core.platform.PreferenceStore
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -11,8 +16,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
@@ -36,7 +39,7 @@ class UpdateChecker(
     private val pickAsset: (List<String>) -> String?,
     private val prefs: PreferenceStore,
     private val clock: Clock = Clock.System,
-    private val http: OkHttpClient = OkHttpClient(),
+    private val http: HttpClient = blossomHttpClient(),
     private val url: String = "https://api.github.com/repos/velosako3/blossom/releases?per_page=10",
     private val testBuild: Boolean = true,
 ) {
@@ -55,8 +58,9 @@ class UpdateChecker(
     }
 
     private suspend fun fetch(): Update? {
-        val request = Request.Builder().url(url).header("Accept", "application/vnd.github+json").header("User-Agent", "blossom").build()
-        val body = runInterruptible(Dispatchers.IO) { http.newCall(request).execute().use { check(it.isSuccessful) { "HTTP ${it.code}" }; it.body.string() } }
+        val r = http.get(url) { header("Accept", "application/vnd.github+json"); header("User-Agent", "blossom") }
+        check(r.status.isSuccess()) { "HTTP ${r.status.value}" }
+        val body = r.bodyAsText()
         val newest = json.parseToJsonElement(body).jsonArray.map { it.jsonObject }
             .filterNot { it.bool("draft") || (!testBuild && it.bool("prerelease")) }
             .maxByOrNull { it.str("published_at").orEmpty() } ?: return null

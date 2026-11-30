@@ -1,27 +1,30 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.feature.integrations.scrobble
 
+import io.github.velosako3.blossom.source.api.blossomHttpClient
+import io.ktor.client.HttpClient
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import kotlinx.io.IOException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
 
 /** ListenBrainz `submit-listens` with the user's token (pasted in Settings). */
 class ListenBrainzClient(
     private val token: suspend () -> String?,
-    private val http: OkHttpClient = OkHttpClient(),
+    private val http: HttpClient = blossomHttpClient(),
     private val endpoint: String = "https://api.listenbrainz.org/1/",
 ) : ScrobbleService {
     override val id = "listenbrainz"
-    @Volatile var hasToken = false
+    @kotlin.concurrent.Volatile var hasToken = false
     override val enabled get() = hasToken
 
     private fun metadata(t: ScrobbleTrack): JsonObject = buildJsonObject {
@@ -35,10 +38,12 @@ class ListenBrainzClient(
 
     private suspend fun submit(type: String, listen: JsonObject) {
         val body = buildJsonObject { put("listen_type", type); put("payload", buildJsonArray { add(listen) }) }.toString()
-        val request = Request.Builder().url(endpoint + "submit-listens")
-            .header("Authorization", "Token ${token() ?: throw IOException("ListenBrainz: no token")}")
-            .post(body.toRequestBody("application/json".toMediaType())).build()
-        runInterruptible(Dispatchers.IO) { http.newCall(request).execute().use { if (!it.isSuccessful) throw IOException("ListenBrainz: HTTP ${it.code}") } }
+        val r = http.post(endpoint + "submit-listens") {
+            header("Authorization", "Token ${token() ?: throw IOException("ListenBrainz: no token")}")
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }
+        if (!r.status.isSuccess()) throw IOException("ListenBrainz: HTTP ${r.status.value}")
     }
 
     override suspend fun nowPlaying(track: ScrobbleTrack) = submit("playing_now", buildJsonObject { put("track_metadata", metadata(track)) })

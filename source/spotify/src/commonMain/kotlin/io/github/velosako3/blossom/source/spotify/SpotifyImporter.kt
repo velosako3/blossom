@@ -5,13 +5,26 @@
 // tracks; playlist pagination of any size; signed-in private playlists and Liked Songs; injectable hosts for tests.
 package io.github.velosako3.blossom.source.spotify
 
+import kotlinx.coroutines.IO
+import io.github.velosako3.blossom.source.api.blossomHttpClient
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.request
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpMethod
+import io.ktor.http.URLBuilder
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import kotlinx.io.IOException
 import io.github.velosako3.blossom.core.model.PlaylistOrigin
 import io.github.velosako3.blossom.source.api.ImportError
 import io.github.velosako3.blossom.source.api.ImportedPlaylist
 import io.github.velosako3.blossom.source.api.ImportedTrack
 import io.github.velosako3.blossom.source.api.PlaylistImporter
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -21,13 +34,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 /**
  * Spotify playlists, albums and tracks. Public links need no sign-in: the embed page carries the item (first 100
@@ -38,7 +44,7 @@ class SpotifyImporter(
     private val auth: SpotifyAuth?,
     private val openBase: String = "https://open.spotify.com",
     private val apiBase: String = "https://api-partner.spotify.com",
-    private val http: OkHttpClient = OkHttpClient.Builder().callTimeout(20, TimeUnit.SECONDS).build(),
+    private val http: HttpClient = blossomHttpClient(),
 ) : PlaylistImporter {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -94,15 +100,11 @@ class SpotifyImporter(
     }
 
     private suspend fun embed(type: String, id: String): JsonObject? {
-        val request = Request.Builder().url("$openBase/embed/$type/$id").header("User-Agent", USER_AGENT).build()
-        val html = runInterruptible {
-            http.newCall(request).execute().use { r ->
-                when {
-                    r.code == 404 -> null // deleted or never existed
-                    !r.isSuccessful -> throw IOException("Spotify embed HTTP ${r.code}") // 403/429/5xx: try again later
-                    else -> r.body.string()
-                }
-            }
+        val r = http.get("$openBase/embed/$type/$id") { header("User-Agent", USER_AGENT) }
+        val html = when {
+            r.status.value == 404 -> null // deleted or never existed
+            !r.status.isSuccess() -> throw IOException("Spotify embed HTTP ${r.status.value}") // 403/429/5xx: try again later
+            else -> r.bodyAsText()
         } ?: return null
         // A page without data is how private items look; an empty object makes the caller ask for sign-in.
         val data = NEXT_DATA.find(html)?.groupValues?.get(1) ?: return JsonObject(emptyMap())
@@ -122,16 +124,12 @@ class SpotifyImporter(
         while (true) {
             val variables = """{"uri":"spotify:playlist:$id","offset":$offset,"limit":$PAGE,"enableWatchFeedEntrypoint":false}"""
             val extensions = """{"persistedQuery":{"version":1,"sha256Hash":"$FETCH_PLAYLIST_V1"}}"""
-            val url = "$apiBase/pathfinder/v1/query".toHttpUrl().newBuilder()
-                .addQueryParameter("operationName", "fetchPlaylist")
-                .addQueryParameter("variables", variables)
-                .addQueryParameter("extensions", extensions)
-                .build()
-            val request = Request.Builder().url(url).apply {
-                header("User-Agent", USER_AGENT); header("App-platform", "WebPlayer"); header("Accept", "application/json")
-                headers.forEach { (k, v) -> header(k, v) }
-            }.build()
-            val root = getJson(request)
+            val url = URLBuilder("$apiBase/pathfinder/v1/query").apply {
+                parameters.append("operationName", "fetchPlaylist")
+                parameters.append("variables", variables)
+                parameters.append("extensions", extensions)
+            }.buildString()
+            val root = getJson(url, headers)
             val content = root.obj("data")?.obj("playlistV2")?.obj("content") ?: break
             val items = content.arr("items").orEmpty()
             items.forEach { item -> (item as? JsonObject)?.obj("itemV2")?.obj("data")?.gqlTrack()?.let(into::add) }
@@ -176,13 +174,7 @@ class SpotifyImporter(
                 put("operationName", "fetchLibraryTracks")
                 putJsonObject("extensions") { putJsonObject("persistedQuery") { put("version", 1); put("sha256Hash", FETCH_LIBRARY_TRACKS) } }
             }
-            val request = Request.Builder().url("$apiBase/pathfinder/v2/query")
-                .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .apply {
-                    header("User-Agent", USER_AGENT); header("App-platform", "WebPlayer"); header("Accept", "application/json")
-                    headers.forEach { (k, v) -> header(k, v) }
-                }.build()
-            val page = getJson(request).obj("data")?.obj("me")?.obj("library")?.obj("tracks") ?: break
+            val page = getJson("$apiBase/pathfinder/v2/query", headers, post = body.toString()).obj("data")?.obj("me")?.obj("library")?.obj("tracks") ?: break
             val items = page.arr("items").orEmpty()
             items.forEach { (it as? JsonObject)?.obj("track")?.obj("data")?.gqlTrack()?.let(tracks::add) }
             val total = page.long("totalCount")?.toInt()
@@ -193,12 +185,17 @@ class SpotifyImporter(
         return ImportedPlaylist("Spotify Liked Songs", null, null, PlaylistOrigin(null, SERVICE, LIKED_SONGS), tracks)
     }
 
-    private suspend fun getJson(request: Request): JsonObject = runInterruptible {
-        http.newCall(request).execute().use { r ->
-            if (r.code == 401) throw ImportError.NeedsLogin(SERVICE)
-            if (!r.isSuccessful) throw IOException("Spotify HTTP ${r.code}")
-            json.parseToJsonElement(r.body.string()) as JsonObject
+    /** A web player API call ([post] as its JSON body, else a GET); 401 means sign in again. */
+    private suspend fun getJson(url: String, headers: Map<String, String>, post: String? = null): JsonObject {
+        val r = http.request(url) {
+            method = if (post != null) HttpMethod.Post else HttpMethod.Get
+            header("User-Agent", USER_AGENT); header("App-platform", "WebPlayer"); header("Accept", "application/json")
+            headers.forEach { (k, v) -> header(k, v) }
+            if (post != null) { contentType(ContentType.Application.Json); setBody(post) }
         }
+        if (r.status.value == 401) throw ImportError.NeedsLogin(SERVICE)
+        if (!r.status.isSuccess()) throw IOException("Spotify HTTP ${r.status.value}")
+        return json.parseToJsonElement(r.bodyAsText()) as JsonObject
     }
 
     companion object {

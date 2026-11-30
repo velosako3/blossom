@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.core.offline
 
+import okio.Path.Companion.toOkioPath
 import io.github.velosako3.blossom.core.platform.NetworkStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -98,7 +99,7 @@ class DownloadManagerTest {
 
     @Test fun finishedFileIsNeverReencrypted(): Unit = runBlocking {
         saveAndWait("a")
-        val f = h.manager.fileFor(track("a").id.value)
+        val f = h.manager.fileFor(track("a").id.value).toFile()
         val before = f.readBytes()
         // A crash after the last chunk was written but before SAVED was recorded.
         h.db.blossomQueries.offlineSetState(OfflineState.QUEUED.name, track("a").id.value)
@@ -111,7 +112,7 @@ class DownloadManagerTest {
 
     @Test fun partialTrailingChunkRestartsWithNewNonces(): Unit = runBlocking {
         saveAndWait("a")
-        val f = h.manager.fileFor(track("a").id.value)
+        val f = h.manager.fileFor(track("a").id.value).toFile()
         val oldHeader = f.readBytes().copyOf(ChunkedCipher.HEADER)
         // Cut inside a chunk: the bytes after the last whole chunk might be re-encrypted differently.
         java.io.RandomAccessFile(f, "rw").use { it.setLength(ChunkedCipher.HEADER + 3L * (ChunkedCipher.CHUNK + ChunkedCipher.TAG) + 100) }
@@ -167,9 +168,9 @@ class DownloadManagerTest {
 
     @Test fun changedKeyHealsByDownloadingAgain(): Unit = runBlocking {
         saveAndWait("b")
-        val other = SqlOfflineStore(h.db, DownloadManager(h.db, h.dir, KeyVault(io.github.velosako3.blossom.core.platform.InMemorySecureStore()),
+        val other = SqlOfflineStore(h.db, DownloadManager(h.db, h.dir.toOkioPath(), KeyVault(io.github.velosako3.blossom.core.platform.InMemorySecureStore()),
             resolve = { t, _ -> StreamInfo(h.server.url(t.id.sourceId), emptyMap(), "audio/webm", 160, null) },
-            http = okhttp3.OkHttpClient(), network = h.network, settings = h.settings, scope = h.scope), null, h.scope)
+            http = io.github.velosako3.blossom.source.api.blossomHttpClient(), network = h.network, settings = h.settings, scope = h.scope), null, h.scope)
         kotlinx.coroutines.delay(300)
         assertEquals(null, other.openReader(track("b").id))
         withTimeout(30_000) { other.state(track("b").id).first { it == OfflineState.SAVED } }

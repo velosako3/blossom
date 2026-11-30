@@ -31,9 +31,12 @@ internal fun JsonElement.transcodings(): List<Transcoding> = obj("media")?.arr("
     )
 }
 
-/** Progressive MP3/Opus first (plain ranged files), then HLS; never a 30-second preview. */
-fun selectTranscoding(all: List<Transcoding>): Transcoding? {
-    val full = all.filterNot { it.snipped }
+/**
+ * Progressive MP3/Opus first (plain ranged files), then HLS; never a 30-second preview. [noOpus]: for AVPlayer (iOS),
+ * which plays MP3 and AAC but not Opus/Ogg.
+ */
+fun selectTranscoding(all: List<Transcoding>, noOpus: Boolean = false): Transcoding? {
+    val full = all.filterNot { it.snipped || (noOpus && ("opus" in it.mimeType || "ogg" in it.mimeType)) }
     fun rank(t: Transcoding) = when {
         t.protocol == "progressive" && ("mpeg" in t.mimeType || "opus" in t.mimeType || "ogg" in t.mimeType) -> 0
         t.protocol == "progressive" -> 1

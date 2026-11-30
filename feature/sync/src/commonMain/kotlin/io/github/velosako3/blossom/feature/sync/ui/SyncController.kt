@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.feature.sync.ui
 
+import kotlinx.coroutines.IO
 import io.github.velosako3.blossom.core.database.BlossomDatabase
 import io.github.velosako3.blossom.core.database.LibraryProjector
 import io.github.velosako3.blossom.core.database.SqlOpLog
@@ -15,8 +16,6 @@ import io.github.velosako3.blossom.feature.sync.lan.PeerDiscovery
 import io.github.velosako3.blossom.feature.sync.lan.PeerServer
 import io.github.velosako3.blossom.feature.sync.lan.PeerSync
 import kotlinx.coroutines.launch
-import java.net.Inet4Address
-import java.net.NetworkInterface
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -49,13 +48,13 @@ class SyncController(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val lock = Mutex()
-    @Volatile private var engine: SyncEngine? = null
+    @kotlin.concurrent.Volatile private var engine: SyncEngine? = null
 
     /** LAN pairing and peers share the device name and the op log. */
     val peers = PeerSync(db, opLog, projector, secure, deviceId, defaultName).also { it.deviceName = deviceName() }
 
     /** The LAN server, once [startLan] ran. */
-    @Volatile var server: PeerServer? = null
+    @kotlin.concurrent.Volatile var server: PeerServer? = null
         private set
 
     fun config(): BackendConfig? = prefs.get(BACKEND)?.let { runCatching { json.decodeFromString(BackendConfig.serializer(), it) }.getOrNull() }
@@ -95,7 +94,9 @@ class SyncController(
     suspend fun syncNow(): SyncReport? = engine()?.syncOnce()
 
     /** Starts listening for LAN peers: on the fixed port if it's free (so six-word codes work), otherwise any. */
-    fun startLan(): PeerServer = server ?: synchronized(this) {
+    private val lanLock = io.github.velosako3.blossom.feature.sync.lan.SpinLock()
+
+    fun startLan(): PeerServer = server ?: lanLock.withLock {
         server ?: (runCatching { PeerServer(peers, scope, PairCode.PORT) }.getOrElse { PeerServer(peers, scope, 0) }).also {
             it.start(); server = it
             // Starting mDNS can block for seconds: never on the caller's (possibly UI) thread.
@@ -118,7 +119,7 @@ class SyncController(
         val hosts = lanAddresses()
         val ipv4 = hosts.firstOrNull { it.count { c -> c == '.' } == 3 }
         val words = if (server.port == PairCode.PORT && ipv4 != null) PairCode.encode(ipv4, wordSecret) else null
-        server.openPairingBytes(listOfNotNull(java.util.Base64.getUrlDecoder().decode(qrSecret), wordSecret.takeIf { words != null }))
+        server.openPairingBytes(listOfNotNull(kotlin.io.encoding.Base64.UrlSafe.withPadding(kotlin.io.encoding.Base64.PaddingOption.ABSENT_OPTIONAL).decode(qrSecret), wordSecret.takeIf { words != null }))
         val payload = PairingPayload(deviceId = deviceId, deviceName = deviceName(), hosts = hosts.ifEmpty { listOf("127.0.0.1") }, port = server.port, secret = qrSecret)
         return PairUi(payload, words)
     }
@@ -129,7 +130,7 @@ class SyncController(
     suspend fun pair(code: String): String {
         val payload = PairingPayload.parse(code) ?: PairCode.decode(code)?.let {
             PairingPayload(deviceId = "?", deviceName = it.host, hosts = listOf(it.host), port = PairCode.PORT,
-                secret = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(it.secret))
+                secret = kotlin.io.encoding.Base64.UrlSafe.withPadding(kotlin.io.encoding.Base64.PaddingOption.ABSENT).encode(it.secret))
         } ?: throw IllegalArgumentException("that isn't a blossom pairing code")
         startLan() // so the other side can reach this one back
         val paired = PeerClient(peers).pair(payload)
@@ -166,11 +167,4 @@ class SyncController(
 }
 
 /** This device's LAN addresses, IPv4 first; no loopback, no link-local. */
-fun lanAddresses(): List<String> = runCatching {
-    NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback && !it.isVirtual }
-        .flatMap { it.inetAddresses.toList() }
-        .filter { !it.isLoopbackAddress && !it.isLinkLocalAddress && !it.isMulticastAddress }
-        .sortedBy { if (it is Inet4Address) 0 else 1 }
-        .map { it.hostAddress.substringBefore('%') }
-        .distinct()
-}.getOrDefault(emptyList())
+fun lanAddresses(): List<String> = io.github.velosako3.blossom.core.platform.localAddresses()

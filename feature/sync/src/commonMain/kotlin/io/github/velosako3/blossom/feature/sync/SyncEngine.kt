@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom.feature.sync
 
+import kotlinx.coroutines.IO
 import io.github.velosako3.blossom.core.database.BlossomDatabase
 import io.github.velosako3.blossom.core.database.LibraryProjector
 import io.github.velosako3.blossom.core.database.SqlOpLog
@@ -42,7 +43,7 @@ class SyncEngine(
     } }
 
     private suspend fun ownManifest(): DeviceManifest? =
-        runCatching { DeviceManifest.decode(String(backend.read(SyncLayout.manifest(deviceId)))) }.getOrNull()
+        runCatching { DeviceManifest.decode(backend.read(SyncLayout.manifest(deviceId)).decodeToString()) }.getOrNull()
 
     /** Appends this device's new operations to its newest segment (rolling over at the size limit), then the manifest. */
     private suspend fun push(): Int {
@@ -51,7 +52,7 @@ class SyncEngine(
         if (fresh.isEmpty() && manifest.deviceName == deviceName && manifest.segments.isNotEmpty()) return 0
         val segments = manifest.segments.toMutableList()
         var current = segments.lastOrNull()
-        var buffer = StringBuilder(current?.let { String(backend.read(SyncLayout.segment(deviceId, it.index))) } ?: "")
+        var buffer = StringBuilder(current?.let { backend.read(SyncLayout.segment(deviceId, it.index)).decodeToString() } ?: "")
         var first = current?.firstSeq ?: fresh.firstOrNull()?.seq ?: 0
         var index = current?.index ?: 0
         val dirty = mutableSetOf<Int>()
@@ -73,9 +74,9 @@ class SyncEngine(
         }
         close(); contents[index] = buffer.toString()
         // Older segments never change: only the ones that got new lines are written, then the manifest.
-        for (i in dirty) backend.write(SyncLayout.segment(deviceId, i), contents.getValue(i).toByteArray())
+        for (i in dirty) backend.write(SyncLayout.segment(deviceId, i), contents.getValue(i).encodeToByteArray())
         val lastSeq = fresh.lastOrNull()?.seq ?: manifest.lastSeq
-        backend.write(SyncLayout.manifest(deviceId), DeviceManifest(deviceId, deviceName, segments, lastSeq, clock.now()).encode().toByteArray())
+        backend.write(SyncLayout.manifest(deviceId), DeviceManifest(deviceId, deviceName, segments, lastSeq, clock.now()).encode().encodeToByteArray())
         current = null
         return fresh.size
     }
@@ -87,7 +88,7 @@ class SyncEngine(
     private suspend fun pull(errors: MutableList<String>): Pair<Int, List<DeviceManifest>> {
         val known = opLog.knownDevices()
         val manifests = backend.list(SyncLayout.DEVICES).filter { it.path.endsWith("/manifest.json") }.mapNotNull { f ->
-            try { DeviceManifest.decode(String(backend.read(f.path))) } catch (e: CancellationException) { throw e } catch (e: Exception) { errors += "${f.path}: unreadable manifest"; null }
+            try { DeviceManifest.decode(backend.read(f.path).decodeToString()) } catch (e: CancellationException) { throw e } catch (e: Exception) { errors += "${f.path}: unreadable manifest"; null }
         }
         var pulled = 0
         for (m in manifests) {
@@ -98,7 +99,7 @@ class SyncEngine(
             for (seg in m.segments.filter { it.lastSeq > have }) {
                 val path = SyncLayout.segment(m.deviceId, seg.index)
                 // Unreadable: stop here; the op log only takes the unbroken run, so the rest comes on a later sync.
-                val text = try { String(backend.read(path)) } catch (e: CancellationException) { throw e } catch (e: Exception) { errors += "$path: unreadable"; break }
+                val text = try { backend.read(path).decodeToString() } catch (e: CancellationException) { throw e } catch (e: Exception) { errors += "$path: unreadable"; break }
                 text.lineSequence().filter { it.isNotBlank() }.forEachIndexed { n, line ->
                     when (val d = OpLogCodec.decode(line)) {
                         is DecodedLine.Known -> if (d.op.seq > have && d.op.deviceId == m.deviceId) ops += d.op
