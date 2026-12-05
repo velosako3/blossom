@@ -178,9 +178,18 @@ private fun debugPlay(graph: AppGraph) {
             platform.Foundation.NSLog("blossom-debug resolve: ${r.map { it.url.take(60) }.getOrElse { "${it::class.simpleName}: ${it.message}" }}")
         }
         graph.player.play()
-        repeat(12) {
+        suspend fun watch() = repeat(6) {
             kotlinx.coroutines.delay(5_000)
             platform.Foundation.NSLog("blossom-debug position ${graph.player.progress.value.positionMs} ms, playing=${graph.player.state.value.isPlaying}, buffering=${graph.player.state.value.isBuffering}, error=${graph.player.state.value.error}; ${AvPlayerEngine.debugState()}")
         }
+        watch()
+        // YouTube asks datacenter IPs (CI) to sign in; SoundCloud doesn't, so AVPlayer itself is checked there too.
+        val sc = graph.sources[io.github.velosako3.blossom.core.model.SourceKind.SOUNDCLOUD] ?: return@launch
+        val scSongs = runCatching { sc.search(query, io.github.velosako3.blossom.source.api.SearchFilter.SONGS).songs }.getOrDefault(emptyList())
+        platform.Foundation.NSLog("blossom-debug soundcloud playing ${scSongs.firstOrNull()?.title}")
+        if (scSongs.isEmpty()) return@launch
+        graph.player.setQueue(scSongs.take(3), 0)
+        graph.player.play()
+        watch()
     }
 }

@@ -41,8 +41,10 @@ jobs:
           # Again, playing a song: the app logs its position (IosGraph.debugPlay).
           gtimeout 60 xcrun simctl terminate "$DEVICE" io.github.velosako3.blossom || true
           gtimeout 60 xcrun simctl launch "$DEVICE" io.github.velosako3.blossom -debugPlay "daft punk around the world" || true
-          sleep 45
+          sleep 40
           gtimeout 60 xcrun simctl io "$DEVICE" screenshot out/2-playing.png || true
+          sleep 40
+          gtimeout 60 xcrun simctl io "$DEVICE" screenshot out/3-soundcloud.png || true
           sleep 2
           grep "blossom-debug" out/log.txt | tee out/playback.txt
           # The app must still be running (a crash would have ended it).

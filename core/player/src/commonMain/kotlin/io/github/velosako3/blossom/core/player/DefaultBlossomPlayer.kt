@@ -55,6 +55,8 @@ class DefaultBlossomPlayer(
     private var fadeJob: Job? = null
     private var fadingOut: PlaybackEngine? = null
     private var preloadedFor: Int = -1
+    /** The track the engine holds, null when the last load found nothing playable. */
+    private var loaded: TrackId? = null
     private val _stopAfterCurrent = MutableStateFlow(false)
     override val stopAfterCurrent: StateFlow<Boolean> = _stopAfterCurrent.asStateFlow()
 
@@ -95,8 +97,10 @@ class DefaultBlossomPlayer(
     }
 
     override fun play() = command {
-        if (queue.current == null) return@command
+        val current = queue.current ?: return@command
         wantPlaying = true
+        // The current track never loaded (offline, or the source refused it): try again instead of claiming to play.
+        if (loaded != current.id) { loadCurrent(lastPositionMs); return@command }
         _state.update { it.copy(isPlaying = true, error = null) }
         engine.play()
     }
@@ -253,6 +257,7 @@ class DefaultBlossomPlayer(
         val outgoing = engine
         engine = incoming
         _activeEngine.value = incoming
+        loaded = next.id
         fadingOut = outgoing
         lastPositionMs = 0
         _state.update { it.copy(durationMs = next.durationMs, error = null) }
@@ -300,12 +305,14 @@ class DefaultBlossomPlayer(
                 publish()
                 engine.onTrackChanged(track)
                 engine.load(input, startMs)
+                loaded = track.id
                 if (wantPlaying) engine.play()
                 return
             }
             if (queue.next(userInitiated = true) !is QueueMove.Moved || queue.currentIndex == 0 && queue.repeat == RepeatMode.OFF) break
         }
         wantPlaying = false
+        loaded = null
         engine.pause()
         _state.update { it.copy(isPlaying = false) }
         publish()
