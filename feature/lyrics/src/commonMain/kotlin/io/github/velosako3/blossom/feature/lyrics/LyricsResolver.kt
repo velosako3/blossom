@@ -42,7 +42,10 @@ class LyricsResolver(
     private val cache: LyricsCache,
     private val clock: Clock,
 ) {
-    suspend fun resolve(track: Track): Lyrics? {
+    /** Lyrics as sung: masked swears are restored (see [uncensored]), cached ones included. */
+    suspend fun resolve(track: Track): Lyrics? = resolveRaw(track)?.uncensored()
+
+    private suspend fun resolveRaw(track: Track): Lyrics? {
         // Local files: sidecar/tag first, every time, so a newly added .lrc shows up at once.
         if (track.id.kind == SourceKind.LOCAL) {
             val local = try { local.lyrics(track) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }

@@ -79,7 +79,7 @@ fun createIosGraph(): AppGraph {
     )
     val db = iosDatabase()
     val resolver = StreamResolver(
-        mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled), Clock.System,
+        mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled), Clock.System, io.github.velosako3.blossom.source.youtubemusic.ExplicitVersions(ytm)::of,
     )
     // Application Support, not Caches: iOS may purge caches, and saved songs must stay.
     val offlineSettings = OfflineSettingsStore(prefs, defaultWifiOnly = true)
@@ -172,6 +172,11 @@ private fun debugPlay(graph: AppGraph) {
             .getOrElse { platform.Foundation.NSLog("blossom-debug search failed: $it"); return@launch }
         platform.Foundation.NSLog("blossom-debug playing ${songs.firstOrNull()?.title}")
         graph.player.setQueue(songs.take(3), 0)
+        platform.Foundation.NSLog("blossom-debug after load: online=${graph.network.status.value} error=${graph.player.state.value.error}")
+        songs.firstOrNull()?.let { t ->
+            val r = runCatching { graph.ytm.resolveStream(t.id, io.github.velosako3.blossom.source.api.AudioQuality.HIGH) }
+            platform.Foundation.NSLog("blossom-debug resolve: ${r.map { it.url.take(60) }.getOrElse { "${it::class.simpleName}: ${it.message}" }}")
+        }
         graph.player.play()
         repeat(12) {
             kotlinx.coroutines.delay(5_000)
