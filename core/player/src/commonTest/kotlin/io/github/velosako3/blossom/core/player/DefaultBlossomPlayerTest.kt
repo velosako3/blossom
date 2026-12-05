@@ -66,6 +66,24 @@ class DefaultBlossomPlayerTest {
         assertEquals(null, p.state.value.error)
     }
 
+    @Test fun playRetriesATrackThatNeverLoaded() = runTest {
+        val engine = FakeEngine()
+        val network = FakeNetwork(online = false)
+        val p = player(engine, network)
+        p.setQueue(tracks(1), 0)
+        p.play()
+        runCurrent()
+        // Nothing could load: the player must not claim to be playing.
+        assertEquals(0, engine.loads.size)
+        assertEquals(false, p.state.value.isPlaying)
+        network.status.value = network.status.value.copy(online = true)
+        p.play()
+        runCurrent()
+        assertEquals(1, engine.loads.size)
+        assertTrue(engine.playing)
+        assertTrue(p.state.value.isPlaying)
+    }
+
     @Test fun positionTicksMoveProgressNotState() = runTest {
         val engine = FakeEngine()
         val p = player(engine)
