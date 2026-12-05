@@ -23,6 +23,6 @@ fun offlineStore(
     settings: StateFlow<OfflineSettings>,
     scope: CoroutineScope,
 ): SqlOfflineStore {
-    val manager = DownloadManager(db, dir, KeyVault(secure), { t, fresh -> if (fresh) resolver.invalidate(t.id); resolver.resolve(t.id, settings.value.quality) }, io.github.velosako3.blossom.source.api.blossomHttpClient(), network, settings, scope)
+    val manager = DownloadManager(db, dir, KeyVault(secure), { t, fresh -> if (fresh) resolver.invalidate(t); resolver.resolve(t, settings.value.quality) }, io.github.velosako3.blossom.source.api.blossomHttpClient(), network, settings, scope)
     return SqlOfflineStore(db, manager, SqlLibraryRepository(db), scope)
 }

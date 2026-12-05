@@ -79,7 +79,7 @@ fun createIosGraph(): AppGraph {
     )
     val db = iosDatabase()
     val resolver = StreamResolver(
-        mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled), Clock.System,
+        mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled), Clock.System, io.github.velosako3.blossom.source.youtubemusic.ExplicitVersions(ytm)::of,
     )
     // Application Support, not Caches: iOS may purge caches, and saved songs must stay.
     val offlineSettings = OfflineSettingsStore(prefs, defaultWifiOnly = true)

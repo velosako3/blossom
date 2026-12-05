@@ -63,7 +63,7 @@ fun createDesktopGraph(): AppGraph {
         removeFolder = { f -> prefs.setFolderList("local.folders", folders.value - f, folders) },
     )
     val db = fileDatabase(File(dataDir, "blossom.db"))
-    val resolver = StreamResolver(mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled), Clock.System)
+    val resolver = StreamResolver(mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled), Clock.System, io.github.velosako3.blossom.source.youtubemusic.ExplicitVersions(ytm)::of)
     val offlineSettings = OfflineSettingsStore(prefs, defaultWifiOnly = false)
     val offline = offlineStore(db, okio.Path.Companion.run { File(dataDir, "offline").toOkioPath() }, secure, resolver, network, offlineSettings.settings, scope)
     val engine = DesktopPlaybackEngine(offlineReader = offline::openReader)

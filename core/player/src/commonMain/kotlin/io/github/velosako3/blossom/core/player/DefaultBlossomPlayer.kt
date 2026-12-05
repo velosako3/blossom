@@ -182,7 +182,7 @@ class DefaultBlossomPlayer(
         val track = queue.current ?: return
         if (reResolves < MAX_RERESOLVES && track.id.kind != SourceKind.LOCAL && !isSavedOffline(track.id)) {
             reResolves++
-            resolver.invalidate(track.id)
+            resolver.invalidate(track)
             loadCurrent(lastPositionMs)
             return
         }
@@ -245,7 +245,7 @@ class DefaultBlossomPlayer(
         // Resolved as soon as this track plays, not near its end: a skip then starts the next song at once.
         if (preloadedFor != queue.currentIndex && next.id.kind != SourceKind.LOCAL && !isSavedOffline(next.id) && network.status.value.online) {
             preloadedFor = queue.currentIndex
-            scope.launch { runCatching { resolver.resolve(next.id, quality()) } }
+            scope.launch { runCatching { resolver.resolve(next, quality()) } }
         }
     }
 
@@ -316,7 +316,7 @@ class DefaultBlossomPlayer(
         if (isSavedOffline(track.id)) return MediaInput.Offline(track.id)
         if (!network.status.value.online) return null
         return try {
-            MediaInput.Remote(resolver.resolve(track.id, quality()))
+            MediaInput.Remote(resolver.resolve(track, quality()))
         } catch (e: TrackUnavailableException) {
             _state.update { it.copy(error = PlaybackError.Unavailable(track.id, e.message)) }
             null
