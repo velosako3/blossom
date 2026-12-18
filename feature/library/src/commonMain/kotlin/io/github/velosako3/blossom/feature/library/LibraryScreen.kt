@@ -17,6 +17,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FolderSpecial
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Settings
@@ -62,6 +65,8 @@ fun LibraryScreen(
     filterChips: (@Composable () -> Unit)? = null,
     /** Songs saved for offline; adds the "Saved" chip. */
     saved: (@Composable () -> Unit)? = null,
+    /** The ready-made unreleased catalogues; adds their row at the top of Playlists. */
+    onOpenUnreleased: (() -> Unit)? = null,
 ) {
     var segment by rememberSaveable { mutableStateOf(LibrarySegment.PLAYLISTS) }
     var menu by remember { mutableStateOf(false) }
@@ -83,20 +88,7 @@ fun LibraryScreen(
                 filterChips?.invoke()
             }
             when (segment) {
-                LibrarySegment.PLAYLISTS -> {
-                    val list = playlists
-                    if (list != null && list.isEmpty()) EmptyLibrary({ creating = true }, onImport)
-                    else ScrollbarLazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 24.dp + io.github.velosako3.blossom.core.designsystem.glass.LocalBarsPadding.current)) {
-                        items(list.orEmpty(), key = { it.id.value }) { p ->
-                            GlassListItem(
-                                headline = p.name,
-                                supporting = pluralStringResource(Res.plurals.lib_songs, p.entryCount, p.entryCount),
-                                leading = { PlaylistArtwork(p.artworkUrls) },
-                                onClick = { onOpenPlaylist(p.id) },
-                            )
-                        }
-                    }
-                }
+                LibrarySegment.PLAYLISTS -> PlaylistsPane(vm, playlists, onOpenPlaylist, onPlay, { creating = true }, onImport, onOpenUnreleased)
                 LibrarySegment.LIKED -> LikedList(liked.orEmpty(), onPlay)
                 LibrarySegment.LOCAL -> localFiles?.invoke()
                 LibrarySegment.SAVED -> saved?.invoke()
@@ -111,7 +103,7 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun EmptyLibrary(onCreate: () -> Unit, onImport: () -> Unit) {
+internal fun EmptyLibrary(onCreate: () -> Unit, onImport: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
         GlassButton(onCreate, prominent = true) { Icon(Icons.Rounded.Add, null); Text(stringResource(Res.string.lib_empty_title)) }
         GlassButton(onImport) { Icon(Icons.Rounded.Link, null); Text(stringResource(Res.string.lib_empty_import)) }

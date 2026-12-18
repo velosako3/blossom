@@ -50,6 +50,7 @@ fun Destination.titleRes(): StringResource = when (this) {
     Destination.NowPlaying -> Res.string.dest_now_playing
     is Destination.Wrapped -> Res.string.dest_wrapped
     Destination.Liked -> Res.string.dest_liked
+    Destination.Unreleased, is Destination.UnreleasedArtist -> Res.string.dest_unreleased
     Destination.LocalFiles -> Res.string.dest_local_files
     Destination.Sync, Destination.PairDevice -> Res.string.settings_sync
     Destination.Equalizer -> Res.string.settings_equalizer

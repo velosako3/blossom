@@ -51,6 +51,9 @@
     <string name="settings_crossfade_off">Off (gapless)</string>
     <string name="settings_crossfade_seconds">%1$d s</string>
     <string name="settings_autoplay">Keep playing similar songs</string>
+    <string name="settings_unreleased">Unreleased</string>
+    <string name="settings_unreleased_all">Show snippets and partial songs</string>
+    <string name="settings_unreleased_all_hint">Off: the unreleased lists show full songs only (OG files, full leaks). On: every tracker entry, including snippets, partials and songs with no audio.</string>
     <string name="settings_autoplay_hint">When the queue ends, blossom continues with a radio of the last song.</string>
     <string name="settings_equalizer">Equalizer</string>
     <string name="settings_lyrics">Lyrics</string>

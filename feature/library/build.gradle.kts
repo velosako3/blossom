@@ -2,6 +2,7 @@
 plugins {
     id("blossom.compose")
     id("blossom.ios")
+    id("blossom.serialization")
 }
 
 kotlin {

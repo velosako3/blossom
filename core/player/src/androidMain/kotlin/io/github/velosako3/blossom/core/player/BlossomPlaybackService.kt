@@ -35,6 +35,13 @@ class BlossomPlaybackService : MediaSessionService() {
     private lateinit var audioManager: AudioManager
     private var focusRequest: AudioFocusRequest? = null
     private var ducked = false
+    /**
+     * Held while blossom means to play, not only while ExoPlayer is playing: between two songs ExoPlayer has ended and
+     * dropped its own locks while the next stream is still being looked up, and a phone that sleeps right then never
+     * starts the next song. Time-limited so a stuck state can't drain the battery.
+     */
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
 
     private val noisy = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -63,6 +70,25 @@ class BlossomPlaybackService : MediaSessionService() {
         scope.launch {
             player.state.map { it.isPlaying }.distinctUntilChanged().collect { playing -> if (playing) { focusPolicy.onUserPlay(); requestFocus() } }
         }
+        wakeLock = getSystemService(android.os.PowerManager::class.java)
+            ?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "blossom:playback")?.apply { setReferenceCounted(false) }
+        @Suppress("DEPRECATION")
+        wifiLock = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+            ?.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "blossom:playback")?.apply { setReferenceCounted(false) }
+        scope.launch {
+            // Each new song (or buffering change) renews the time limit while playing.
+            player.state.map { Triple(it.isPlaying || it.isBuffering, it.currentIndex, it.current?.id) }.distinctUntilChanged().collect { (active, _, _) ->
+                if (active) {
+                    runCatching { wakeLock?.acquire(WAKE_LIMIT_MS) }
+                    runCatching { if (wifiLock?.isHeld == false) wifiLock?.acquire() }
+                } else releaseLocks()
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
     }
 
     /** The engine's ExoPlayer as the session sees it, with transport commands routed to blossom's player. */
@@ -106,9 +132,14 @@ class BlossomPlaybackService : MediaSessionService() {
         }
     }
 
+    private companion object {
+        const val WAKE_LIMIT_MS = 30 * 60 * 1000L
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
+        releaseLocks()
         runCatching { unregisterReceiver(noisy) }
         focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
         session?.release()

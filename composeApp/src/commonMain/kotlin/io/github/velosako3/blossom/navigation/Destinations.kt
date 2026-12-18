@@ -23,6 +23,10 @@ sealed interface Destination {
     /** [period] is a period key such as `week:2026-W47`, parsed by the stats feature. */
     data class Wrapped(val period: String) : Destination
     data object Liked : Destination
+    /** The unreleased catalogues: every artist on the trackers. */
+    data object Unreleased : Destination
+    /** One artist's unreleased songs, by album or as one list. */
+    data class UnreleasedArtist(val name: String) : Destination
     data object LocalFiles : Destination
     data object Sync : Destination
     data object Equalizer : Destination

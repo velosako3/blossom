@@ -44,6 +44,10 @@ fun createAndroidGraph(context: Context): AppGraph {
     val soundcloud = io.github.velosako3.blossom.source.soundcloud.SoundCloudSource(soundcloudClient)
     val untitledClient = io.github.velosako3.blossom.source.untitled.UntitledClient()
     val untitled = io.github.velosako3.blossom.source.untitled.UntitledSource(untitledClient)
+    // Unreleased songs from the community trackers (ArtistGrid, yetracker.cc, archive.org).
+    val trackerHttp = io.github.velosako3.blossom.source.api.blossomHttpClient(timeoutMs = 120_000)
+    val trackerSource = io.github.velosako3.blossom.source.trackers.TrackerSource(io.github.velosako3.blossom.source.trackers.TrackerHosts(trackerHttp))
+    val trackerCatalog = io.github.velosako3.blossom.source.trackers.TrackerCatalog(trackerHttp, okio.Path.Companion.run { java.io.File(context.cacheDir, "trackers").toOkioPath() })
     val trees = prefs.folderList("local.trees")
     val permission = MutableStateFlow(!AndroidLocalBridge.hasAudioPermission(context))
     val localLibrary = MediaStoreLibrary(context, trees, scope) { AndroidLocalBridge.hasAudioPermission(context) }
@@ -58,7 +62,7 @@ fun createAndroidGraph(context: Context): AppGraph {
     AndroidLocalBridge.onFolderPicked = { uri -> prefs.setFolderList("local.trees", (trees.value + uri).distinct(), trees) }
     AndroidLocalBridge.onPermissionResult = { permission.value = !it; scope.launch { localLibrary.rescan() } }
     val db = androidDatabase(context)
-    val resolver = StreamResolver(mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled), Clock.System, io.github.velosako3.blossom.source.youtubemusic.ExplicitVersions(ytm)::of)
+    val resolver = StreamResolver(mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled, SourceKind.TRACKER to trackerSource), Clock.System, io.github.velosako3.blossom.source.youtubemusic.ExplicitVersions(ytm)::of)
     // filesDir, not cacheDir: Android may purge the cache folder, and saved songs must stay.
     val offlineSettings = OfflineSettingsStore(prefs, defaultWifiOnly = true)
     val offline = offlineStore(db, okio.Path.Companion.run { java.io.File(context.filesDir, "offline").toOkioPath() }, secure, resolver, network, offlineSettings.settings, scope)
@@ -84,7 +88,8 @@ fun createAndroidGraph(context: Context): AppGraph {
     val graph = AppGraph(player, db, prefs.deviceId(), ytm, prefs, network, scope, local, offline = offline, offlineSettings = offlineSettings,
         syncSetup = androidSyncSetup(context, secure),
         secure = secure,
-        sources = mapOf(SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled),
+        sources = mapOf(SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled, SourceKind.TRACKER to trackerSource),
+        trackers = trackerCatalog,
         importers = mapOf(
             io.github.velosako3.blossom.feature.importer.ImportService.SPOTIFY to io.github.velosako3.blossom.source.spotify.SpotifyImporter(auth = io.github.velosako3.blossom.source.spotify.SpotifyCookieAuth({ secure.get(SPOTIFY_COOKIE_KEY) })),
             io.github.velosako3.blossom.feature.importer.ImportService.YOUTUBE_MUSIC to io.github.velosako3.blossom.source.youtubemusic.YtmImporter(ytm),

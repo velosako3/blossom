@@ -61,6 +61,8 @@ data class SettingsUi(
     val crossfadeSeconds: Int = 0,
     val autoplay: Boolean = true,
     val untitledAutoSave: Boolean = true,
+    /** Unreleased catalogues: false shows full songs only. */
+    val unreleasedShowAll: Boolean = false,
     val ytmSignedIn: Boolean = false,
     /** Null where Spotify sign-in isn't available (desktop). */
     val spotifySignedIn: Boolean? = null,
@@ -85,6 +87,7 @@ interface SettingsActions {
     fun crossfade(seconds: Int)
     fun autoplay(on: Boolean)
     fun untitledAutoSave(on: Boolean)
+    fun unreleasedShowAll(on: Boolean) {}
     fun clearLyrics()
     fun open(page: SettingsPage)
     fun signIn(account: SettingsAccount)
@@ -161,6 +164,10 @@ fun SettingsScreen(state: SettingsUi, actions: SettingsActions, modifier: Modifi
                 }
                 SwitchRow(Res.string.settings_autoplay, Res.string.settings_autoplay_hint, state.autoplay, actions::autoplay)
                 LinkRow(Res.string.settings_equalizer) { actions.open(SettingsPage.EQUALIZER) }
+            }
+
+            Section(Res.string.settings_unreleased) {
+                SwitchRow(Res.string.settings_unreleased_all, Res.string.settings_unreleased_all_hint, state.unreleasedShowAll, actions::unreleasedShowAll)
             }
 
             Section(Res.string.settings_lyrics) {

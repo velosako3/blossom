@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import io.github.takahirom.roborazzi.captureRoboImage
 import io.github.velosako3.blossom.core.database.LibraryCommands
@@ -58,6 +60,32 @@ class LibrarySnapshotTest {
             NewEntry(if (status == EntryStatus.UNAVAILABLE) null else Track(TrackId.of(SourceKind.YOUTUBE_MUSIC, "v$i"), t, listOf(ArtistRef(null, a)), null, 200_000L + i * 13_000, null), status, t, a, null)
         })
         id
+    }
+
+    /** Five playlists: "Gym" pinned, "Focus" and "Sunday" in the folder "Moods". */
+    private fun organized(grid: Boolean): LibraryViewModel = runBlocking {
+        val ids = listOf("Late night drive", "Gym", "Focus", "Road trip", "Sunday").map { commands.createPlaylist(it) }
+        commands.addEntries(ids[0], List(3) { i -> NewEntry(Track(TrackId.of(SourceKind.YOUTUBE_MUSIC, "o$i"), "Song $i", listOf(ArtistRef(null, "A")), null, 200_000, null), EntryStatus.MATCHED, "Song $i", "A", null) })
+        LibraryViewModel(repo, commands, scope).also { vm ->
+            vm.organize { it.togglePin(ids[1]).newFolder("f1", "Moods").moveTo(ids[2], "f1").moveTo(ids[4], "f1").copy(grid = grid) }
+        }
+    }
+
+    @Test fun library_organized() { val vm = organized(grid = false); shot("library_organized", 412, 915) { LibraryScreen(vm, {}, { _, _, _ -> }, {}, onSettings = {}) } }
+
+    @Test fun library_grid() { val vm = organized(grid = true); shot("library_grid", 412, 915) { LibraryScreen(vm, {}, { _, _, _ -> }, {}, onSettings = {}) } }
+
+    @Test fun openingAFolderShowsItsPlaylists() {
+        val vm = organized(grid = false)
+        runDesktopComposeUiTest(412, 915) {
+            setContent { BlossomTheme(true, ArtworkPalette.Default, glassQuality = GlassQuality.FULL, reduceMotion = true) { LibraryScreen(vm, {}, { _, _, _ -> }, {}, onSettings = {}) } }
+            Thread.sleep(600); waitForIdle()
+            onNodeWithText("Focus").assertDoesNotExist()
+            onNodeWithText("Moods").performClick(); waitForIdle()
+            onNodeWithText("Focus").assertExists()
+            onNodeWithText("Sunday").assertExists()
+            onNodeWithText("Gym").assertDoesNotExist()
+        }
     }
 
     @Test fun library_empty() = shot("library_empty", 412, 915) {

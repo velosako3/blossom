@@ -33,10 +33,17 @@ class AppPreferences(prefs: PreferenceStore) {
     val crossfade = PrefFlow(prefs, CROSSFADE_KEY, 0, { it.toIntOrNull()?.coerceIn(0, 12) })
     val autoplay = PrefFlow(prefs, AUTOPLAY_KEY, true, { it.toBooleanStrictOrNull() })
     val untitledAutoSave = PrefFlow(prefs, io.github.velosako3.blossom.feature.importer.UntitledAutoSave.SETTING, true, { it.toBooleanStrictOrNull() })
+    /** Unreleased catalogues show snippets, partials and songs without audio too (off: full songs only). */
+    val unreleasedShowAll = PrefFlow(prefs, "unreleased.showAll", false, { it.toBooleanStrictOrNull() })
+    /** Library → Playlists: pins, folders, sort and grid/list (synced, so folders follow you). */
+    val playlistOrganization = PrefFlow(
+        prefs, "library.organize", io.github.velosako3.blossom.feature.library.PlaylistOrganization(),
+        { io.github.velosako3.blossom.feature.library.PlaylistOrganization.parse(it) }, { it.encode() },
+    )
     val updateCheck = PrefFlow(prefs, io.github.velosako3.blossom.feature.integrations.update.UpdateChecker.ENABLED_KEY, true, { it.toBooleanStrictOrNull() })
     /** First run shows the welcome; tests skip it with `-Dblossom.skipOnboarding=true`. */
     /** The ones that follow you between devices (the sync allowlist; see SyncedSettings). */
-    val synced: List<PrefFlow<*>> get() = listOf(theme, reduceMotion, crossfade, autoplay, untitledAutoSave)
+    val synced: List<PrefFlow<*>> get() = listOf(theme, reduceMotion, crossfade, autoplay, untitledAutoSave, playlistOrganization)
     val onboarded = PrefFlow(prefs, "ui.onboarded", skipOnboarding, { it.toBooleanStrictOrNull() })
 }
 

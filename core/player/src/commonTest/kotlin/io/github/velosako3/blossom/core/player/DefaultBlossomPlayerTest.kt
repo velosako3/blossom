@@ -8,6 +8,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -36,9 +37,14 @@ class FakeNetwork(online: Boolean = true) : NetworkMonitor {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DefaultBlossomPlayerTest {
-    private fun TestScope.player(engine: FakeEngine, network: FakeNetwork = FakeNetwork(), saved: Set<String> = emptySet()): DefaultBlossomPlayer {
+    private fun TestScope.player(
+        engine: FakeEngine,
+        network: FakeNetwork = FakeNetwork(),
+        saved: Set<String> = emptySet(),
+        source: CountingSource = CountingSource(FakeClock()),
+    ): DefaultBlossomPlayer {
         val clock = FakeClock()
-        val resolver = StreamResolver(mapOf(SourceKind.YOUTUBE_MUSIC to CountingSource(clock)), clock)
+        val resolver = StreamResolver(mapOf(SourceKind.YOUTUBE_MUSIC to source), clock)
         return DefaultBlossomPlayer(
             engine = engine,
             resolver = resolver,
@@ -168,6 +174,96 @@ class DefaultBlossomPlayerTest {
         }
         assertEquals(0, p.state.value.currentIndex)
         assertEquals(null, p.state.value.error)
+    }
+
+    // A dropped connection while the next song's stream is looked up: the player waits and tries that song again
+    // instead of sitting "playing" in silence (the phone "just stops" after a while).
+    @Test fun networkBlipBetweenSongsRetriesTheSameSong() = runTest {
+        val engine = FakeEngine()
+        val source = CountingSource(FakeClock())
+        val p = player(engine, source = source)
+        p.setQueue(tracks(3), 0)
+        p.play()
+        runCurrent()
+        source.failNext = 1
+        engine.events.emit(EngineEvent.Ended())
+        runCurrent()
+        assertEquals(1, p.state.value.currentIndex)
+        assertTrue(p.state.value.isPlaying, "still means to play while it waits")
+        advanceTimeBy(10_000); runCurrent()
+        val (input, _) = engine.loads.last()
+        assertIs<MediaInput.Remote>(input)
+        assertTrue(input.stream.url.contains("/t1?"), input.stream.url)
+        assertTrue(engine.playing)
+        assertEquals(null, p.state.value.error)
+    }
+
+    @Test fun lookupFailureOnNextDoesNotCrash() = runTest {
+        val engine = FakeEngine()
+        val source = CountingSource(FakeClock())
+        val p = player(engine, source = source)
+        p.setQueue(tracks(3), 0)
+        p.play()
+        runCurrent()
+        source.failNext = 1
+        p.next()
+        runCurrent()
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals(1, p.state.value.currentIndex)
+        assertTrue(engine.playing)
+    }
+
+    @Test fun aSongThatKeepsFailingIsSkippedWithAnError() = runTest {
+        val engine = FakeEngine()
+        val source = CountingSource(FakeClock())
+        val p = player(engine, source = source)
+        p.setQueue(tracks(3), 0)
+        p.play()
+        runCurrent()
+        source.failNext = 4 // every retry of t1 fails; t2 then loads
+        engine.events.emit(EngineEvent.Ended())
+        runCurrent()
+        advanceTimeBy(120_000); runCurrent()
+        assertEquals(2, p.state.value.currentIndex)
+        assertIs<PlaybackError.StreamFailed>(p.state.value.error)
+        assertTrue(engine.playing)
+    }
+
+    @Test fun pauseCancelsAPendingRetry() = runTest {
+        val engine = FakeEngine()
+        val source = CountingSource(FakeClock())
+        val p = player(engine, source = source)
+        p.setQueue(tracks(3), 0)
+        p.play()
+        runCurrent()
+        val loads = engine.loads.size
+        source.failNext = 1
+        engine.events.emit(EngineEvent.Ended())
+        runCurrent()
+        p.pause()
+        runCurrent()
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(loads, engine.loads.size)
+        assertEquals(false, engine.playing)
+    }
+
+    @Test fun losingTheNetworkMidQueueResumesWhenItComesBack() = runTest {
+        val engine = FakeEngine()
+        val network = FakeNetwork()
+        val p = player(engine, network)
+        p.setQueue(tracks(3), 0)
+        p.play()
+        runCurrent()
+        network.status.value = network.status.value.copy(online = false)
+        engine.events.emit(EngineEvent.Ended())
+        runCurrent()
+        assertEquals(false, p.state.value.isPlaying)
+        assertEquals(1, p.state.value.currentIndex, "waits on the song that was up next")
+        network.status.value = network.status.value.copy(online = true)
+        runCurrent()
+        assertTrue(engine.playing)
+        assertTrue(p.state.value.isPlaying)
+        assertTrue((engine.loads.last().first as MediaInput.Remote).stream.url.contains("/t1?"))
     }
 
     @Test fun offlineSkipsUnsavedTracks() = runTest {

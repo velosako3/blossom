@@ -34,7 +34,7 @@ fun tidyLyricsQuery(q: LyricsQuery, uploaded: Boolean): LyricsQuery {
         }
     }
     repeat(3) { title = title.replace(NOISE_GROUP, " ") } // nested or repeated groups
-    title = title.replace(TRAILING_NOISE, "").replace(Regex("""\s+"""), " ").trim(' ', '-', '–', '—', '|', ':', '.')
+    title = title.replace(TRAILING_NOISE, "").replace(Regex("""\s+"""), " ").trim(' ', '-', '–', '—', '|', ':', '.', '*')
     return q.copy(title = title.ifEmpty { q.title }, artists = artists)
 }
 
@@ -42,8 +42,8 @@ private val SYMBOLS = Regex("""[✦★☆♪♫🔥💯🎵🎶✨⭐]""")
 private val ARTIST_TITLE = Regex("""^\s*(.+?)\s+[-–—]\s+(.+)$""")
 private val ARTIST_JOIN = Regex("""(?i)\s*(?:,|&|\bx\b|\band\b|\bfeat\.?|\bft\.?)\s*""")
 private const val NOISE_WORDS =
-    """prod|produced|feat|ft|with|v\s*\d+|version|snippet|leak(?:ed)?|cdq|hq|lq|og|demo|unreleased|yedit|edit|official|video|audio|lyrics?|visuali[sz]er|music\s*video|mv|hd|4k|remaster(?:ed)?|explicit|clean|extended|full|session|reference|ref|mastered|unmastered|mixed|unmixed|alt(?:ernate)?|early|final|solo|mono|stereo|filtered|instrumental\s*version"""
+    """prod|produced|feat|ft|with|v\s*\d+|version|snippet|leak(?:ed)?|cdq|hq|lq|og|demo|unreleased|yedit|edit|official|video|audio|lyrics?|visuali[sz]er|music\s*video|mv|hd|4k|remaster(?:ed)?|explicit|clean|extended|full|session|reference|ref|mastered|unmastered|sequenced|mixed|unmixed|alt(?:ernate)?|early|final|solo|mono|stereo|filtered|instrumental\s*version"""
 /** A bracketed group that holds one of [NOISE_WORDS]: `(prod. X)`, `[v2]`, `(Official Video)`, `【Leak】`. */
 private val NOISE_GROUP = Regex("""(?i)\s*[(\[{【][^)\]}】]*\b(?:$NOISE_WORDS)\b[^)\]}】]*[)\]}】]""")
 /** Unbracketed tails: ` prod. X`, ` ft. X`, ` | Kanye West`, ` - Remastered 2011`. */
-private val TRAILING_NOISE = Regex("""(?i)(?:\s+(?:prod\.?|produced by|feat\.?|ft\.?)\s+.*$|\s+\|.*$|\s+[-–—]\s+(?:remaster(?:ed)?|official|lyrics?|audio|video|snippet|leak(?:ed)?|cdq|v\s*\d+)\b.*$)""")
+private val TRAILING_NOISE = Regex("""(?i)(?:\s+(?:prod\.?|produced by|feat\.?|ft\.?)\s+.*$|\s+\|.*$|\s+[-–—]\s+(?:remaster(?:ed)?|official|lyrics?|audio|video|snippet|leak(?:ed)?|cdq|v\s*\d+)\b.*$|_v?\d+$)""")

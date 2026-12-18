@@ -47,6 +47,10 @@ fun createDesktopGraph(): AppGraph {
     val soundcloud = io.github.velosako3.blossom.source.soundcloud.SoundCloudSource(soundcloudClient)
     val untitledClient = io.github.velosako3.blossom.source.untitled.UntitledClient()
     val untitled = io.github.velosako3.blossom.source.untitled.UntitledSource(untitledClient)
+    // Unreleased songs from the community trackers (ArtistGrid, yetracker.cc, archive.org).
+    val trackerHttp = io.github.velosako3.blossom.source.api.blossomHttpClient(timeoutMs = 120_000)
+    val trackerSource = io.github.velosako3.blossom.source.trackers.TrackerSource(io.github.velosako3.blossom.source.trackers.TrackerHosts(trackerHttp))
+    val trackerCatalog = io.github.velosako3.blossom.source.trackers.TrackerCatalog(trackerHttp, okio.Path.Companion.run { File(cacheDir, "trackers").toOkioPath() })
     val folders = prefs.folderList("local.folders")
     val localLibrary = FolderLocalLibrary(folders.map { l -> l.map(::File) }.stateIn(scope, SharingStarted.Eagerly, folders.value.map(::File)), File(cacheDir, "artwork"), scope)
     val local = LocalFilesHost(
@@ -63,7 +67,7 @@ fun createDesktopGraph(): AppGraph {
         removeFolder = { f -> prefs.setFolderList("local.folders", folders.value - f, folders) },
     )
     val db = fileDatabase(File(dataDir, "blossom.db"))
-    val resolver = StreamResolver(mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled), Clock.System, io.github.velosako3.blossom.source.youtubemusic.ExplicitVersions(ytm)::of)
+    val resolver = StreamResolver(mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled, SourceKind.TRACKER to trackerSource), Clock.System, io.github.velosako3.blossom.source.youtubemusic.ExplicitVersions(ytm)::of)
     val offlineSettings = OfflineSettingsStore(prefs, defaultWifiOnly = false)
     val offline = offlineStore(db, okio.Path.Companion.run { File(dataDir, "offline").toOkioPath() }, secure, resolver, network, offlineSettings.settings, scope)
     val engine = DesktopPlaybackEngine(offlineReader = offline::openReader)
@@ -97,7 +101,8 @@ fun createDesktopGraph(): AppGraph {
         desktop = true,
         offline = offline,
         offlineSettings = offlineSettings,
-        sources = mapOf(SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled),
+        sources = mapOf(SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled, SourceKind.TRACKER to trackerSource),
+        trackers = trackerCatalog,
         importers = mapOf(
             io.github.velosako3.blossom.feature.importer.ImportService.SPOTIFY to io.github.velosako3.blossom.source.spotify.SpotifyImporter(auth = io.github.velosako3.blossom.source.spotify.SpotifyCookieAuth({ secure.get(SPOTIFY_COOKIE_KEY) })),
             io.github.velosako3.blossom.feature.importer.ImportService.YOUTUBE_MUSIC to io.github.velosako3.blossom.source.youtubemusic.YtmImporter(ytm),

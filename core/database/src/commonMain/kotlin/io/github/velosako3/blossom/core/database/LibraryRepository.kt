@@ -28,6 +28,10 @@ data class LibraryPlaylistSummary(
     val entryCount: Int,
     val artworkUrls: List<String>,
     val origin: PlaylistOrigin?,
+    /** Epoch ms. */
+    val createdAt: Long = 0,
+    /** Epoch ms of the last change to the name, description or songs. */
+    val updatedAt: Long = 0,
 )
 
 interface LibraryRepository {
@@ -38,6 +42,8 @@ interface LibraryRepository {
     fun playEvents(from: Instant, to: Instant): Flow<List<PlayEvent>>
     /** Each track's first counted play, all time (for "new artists"). */
     fun firstPlays(): Flow<List<Pair<Track, Instant>>>
+    /** Remembers the real length of a song whose source gave none; lists show it from then on (this device). */
+    suspend fun rememberLength(id: TrackId, durationMs: Long)
 }
 
 class SqlLibraryRepository(private val db: BlossomDatabase) : LibraryRepository {
@@ -51,12 +57,24 @@ class SqlLibraryRepository(private val db: BlossomDatabase) : LibraryRepository 
                     PlaylistId(r.id), r.name, r.entry_count.toInt(),
                     q.firstArtworkJson(r.id).executeAsList().mapNotNull { it?.let(::decodeTrack)?.artworkUrl },
                     r.origin_json?.let { OperationJson.decodeFromString(PlaylistOrigin.serializer(), it) },
+                    createdAt = r.created_at, updatedAt = r.updated_at,
                 )
             } }
         }
 
+    private val lengths: Flow<Map<String, Long>> =
+        q.trackLengths().asFlow().mapToList(io).map { rows -> rows.associate { it.track_id to it.duration_ms } }
+
+    /** Fills in a length the source didn't give, from [rememberLength]. */
+    private fun Track.withLength(lengths: Map<String, Long>): Track =
+        if (durationMs > 0) this else lengths[id.value]?.let { copy(durationMs = it) } ?: this
+
+    override suspend fun rememberLength(id: TrackId, durationMs: Long) {
+        if (durationMs > 0) withContext(io) { q.putTrackLength(id.value, durationMs) }
+    }
+
     override fun playlist(id: PlaylistId): Flow<Playlist?> =
-        combine(q.livePlaylist(id.value).asFlow().mapToOneOrNull(io), q.liveEntries(id.value).asFlow().mapToList(io)) { p, entries ->
+        combine(q.livePlaylist(id.value).asFlow().mapToOneOrNull(io), q.liveEntries(id.value).asFlow().mapToList(io), lengths) { p, entries, lengths ->
             p ?: return@combine null
             Playlist(
                 id = id,
@@ -65,7 +83,7 @@ class SqlLibraryRepository(private val db: BlossomDatabase) : LibraryRepository 
                 entries = entries.map { e ->
                     PlaylistEntry(
                         entryId = e.entry_id,
-                        track = e.track_json?.let(::decodeTrack),
+                        track = e.track_json?.let(::decodeTrack)?.withLength(lengths),
                         status = EntryStatus.valueOf(e.status),
                         sourceTitle = e.source_title,
                         sourceArtist = e.source_artist,
@@ -81,7 +99,9 @@ class SqlLibraryRepository(private val db: BlossomDatabase) : LibraryRepository 
             )
         }
 
-    override fun liked(): Flow<List<Track>> = q.likedTracks().asFlow().mapToList(io).map { rows -> rows.mapNotNull { decodeTrackOrNull(it.track_json) } }
+    override fun liked(): Flow<List<Track>> = combine(q.likedTracks().asFlow().mapToList(io), lengths) { rows, lengths ->
+        rows.mapNotNull { decodeTrackOrNull(it.track_json)?.withLength(lengths) }
+    }
 
     override fun isLiked(id: TrackId): Flow<Boolean> = q.isLiked(id.value).asFlow().mapToOneOrNull(io).map { it == 1L }
 

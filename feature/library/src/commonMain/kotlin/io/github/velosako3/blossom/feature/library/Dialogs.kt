@@ -83,6 +83,28 @@ fun CreatePlaylistDialog(onDismiss: () -> Unit, onCreate: (String) -> Unit) {
     )
 }
 
+/** Asks for a name ([initial] pre-filled): new folder, rename, duplicate. */
+@Composable
+internal fun NameDialog(title: String, initial: String, confirm: String, onDismiss: () -> Unit, onDone: (String) -> Unit) {
+    var name by remember { mutableStateOf(initial) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    GlassDialog(
+        onDismissRequest = onDismiss,
+        title = title,
+        content = {
+            GlassTextField(
+                name, { name = it }, placeholder = stringResource(Res.string.create_hint),
+                modifier = Modifier.focusRequester(focus),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { onDone(name.trim()) }),
+            )
+        },
+        confirmButton = { GlassButton({ onDone(name.trim()) }, prominent = true) { Text(confirm) } },
+        dismissButton = { GlassButton(onDismiss) { Text(stringResource(Res.string.pl_cancel)) } },
+    )
+}
+
 /** Picks a playlist to add songs to (or makes a new one). */
 @Composable
 fun AddToPlaylistSheet(

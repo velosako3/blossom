@@ -86,6 +86,8 @@ class AppGraph(
     syncSetup: SyncSetup? = null,
     /** Tokens for scrobbling (null in UI tests: no scrobbling). */
     secure: io.github.velosako3.blossom.core.platform.SecureStore? = null,
+    /** The unreleased catalogues (null in UI tests that don't need them). */
+    trackers: io.github.velosako3.blossom.source.trackers.TrackerCatalog? = null,
 ) {
     val search = SearchViewModel(ytm, RecentSearchStore(prefs), scope, network, offlineSearch = ::searchOffline)
     val hlc = HybridLogicalClock(deviceId, Clock.System)
@@ -93,7 +95,8 @@ class AppGraph(
     val projector = LibraryProjector(db)
     val commands = LibraryCommands(opLog, projector, db)
     val repo = SqlLibraryRepository(db)
-    val library = LibraryViewModel(repo, commands, scope)
+    val preferences = AppPreferences(prefs)
+    val library = LibraryViewModel(repo, commands, scope, preferences.playlistOrganization.state, preferences.playlistOrganization::set)
     val home by lazy { HomeViewModel(ytm, scope, network, offlineHome()) }
 
     /** Local files and saved songs whose title, artist or album contains [query]. */
@@ -163,6 +166,17 @@ class AppGraph(
         scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { importRunner.resumePending() } }
     }
 
+    init {
+        // A song whose source gave no length (untitled, unreleased) gets the one the player measured, so lists show it.
+        scope.launch {
+            player.state.map { it.current to it.durationMs }
+                .distinctUntilChanged()
+                .collect { (track, ms) ->
+                    if (track != null && track.durationMs <= 0 && ms > 0) runCatching { repo.rememberLength(track.id, ms) }
+                }
+        }
+    }
+
     /** Can [track] play right now? Local files need their file; offline, streamed songs need to be saved. */
     fun isAvailable(track: Track, online: Boolean): Boolean = when {
         track.id.kind == SourceKind.LOCAL -> local.isAvailable(track)
@@ -202,7 +216,7 @@ class AppGraph(
         YouTubeLyricsApi.transcript = ytm.client::transcript
     }
     val sleepTimer = io.github.velosako3.blossom.core.player.SleepTimer(player, scope)
-    val preferences = AppPreferences(prefs)
+    val unreleased = trackers?.let { io.github.velosako3.blossom.feature.unreleased.UnreleasedViewModel(it, preferences.unreleasedShowAll.state, scope) }
     /** Desktop: the window's "use the system title bar" switch (applies at the next start); null elsewhere. */
     var systemTitleBar: PrefFlow<Boolean>? = null
 
@@ -317,5 +331,6 @@ fun PreferenceStore.setFolderList(key: String, folders: List<String>, flow: Stat
 fun Track.shareUrl(): String? = when (id.kind) {
     SourceKind.YOUTUBE_MUSIC -> "https://music.youtube.com/watch?v=${id.sourceId}"
     SourceKind.YOUTUBE -> "https://www.youtube.com/watch?v=${id.sourceId}"
+    SourceKind.TRACKER -> id.sourceId // the file host's own page
     SourceKind.SOUNDCLOUD, SourceKind.UNTITLED, SourceKind.LOCAL -> null
 }
