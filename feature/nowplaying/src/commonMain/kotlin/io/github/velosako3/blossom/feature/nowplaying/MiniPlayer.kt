@@ -28,6 +28,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.github.velosako3.blossom.core.designsystem.components.Artwork
+import io.github.velosako3.blossom.core.designsystem.components.formatDuration
 import io.github.velosako3.blossom.core.designsystem.components.GlassIconButton
 import io.github.velosako3.blossom.core.designsystem.glass.GlassSurface
 import io.github.velosako3.blossom.core.designsystem.theme.BlossomTheme
@@ -66,6 +67,7 @@ fun MiniPlayer(player: BlossomPlayer, onOpen: () -> Unit, modifier: Modifier = M
                 Text(track.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.basicMarquee())
                 Text(track.artistNames, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, modifier = Modifier.basicMarquee())
             }
+            MiniTimes(player, state.durationMs)
             GlassIconButton(
                 { if (state.isPlaying) player.pause() else player.play() },
                 if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -77,3 +79,17 @@ fun MiniPlayer(player: BlossomPlayer, onOpen: () -> Unit, modifier: Modifier = M
     }
 }
 
+/** "1:23 / 3:45". Reads the playhead itself, so a tick redraws these two numbers only. */
+@Composable
+private fun MiniTimes(player: BlossomPlayer, fallbackDurationMs: Long) {
+    val p by player.progress.collectAsState()
+    val duration = p.durationMs.takeIf { it > 0 } ?: fallbackDurationMs
+    val text = if (duration > 0) formatDuration(p.positionMs.coerceAtMost(duration)) + " / " + formatDuration(duration) else formatDuration(p.positionMs)
+    Text(
+        text,
+        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+        color = BlossomTheme.colors.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier.padding(end = 4.dp),
+    )
+}

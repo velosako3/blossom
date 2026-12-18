@@ -1,0 +1,6 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Version 2 -> 3: song lengths learnt on first play (device-only).
+CREATE TABLE track_length (
+    track_id TEXT NOT NULL PRIMARY KEY,
+    duration_ms INTEGER NOT NULL
+);

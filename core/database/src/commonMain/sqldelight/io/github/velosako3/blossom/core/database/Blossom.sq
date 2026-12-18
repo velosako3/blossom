@@ -17,6 +17,12 @@ CREATE TABLE track (
 );
 
 -- hlc columns hold Hlc.encode() strings, which sort in HLC order.
+-- Device-only: the real length of a song whose source gave none (untitled, unreleased), learnt the first time it plays.
+CREATE TABLE track_length (
+    track_id TEXT NOT NULL PRIMARY KEY,
+    duration_ms INTEGER NOT NULL
+);
+
 CREATE TABLE playlist (
     id TEXT NOT NULL PRIMARY KEY,
     name TEXT NOT NULL,
@@ -388,3 +394,10 @@ DELETE FROM lyrics_cache;
 
 pruneLyrics:
 DELETE FROM lyrics_cache WHERE track_id NOT LIKE ?;
+
+-- track lengths (device-only)
+trackLengths:
+SELECT track_id, duration_ms FROM track_length;
+
+putTrackLength:
+INSERT OR REPLACE INTO track_length(track_id, duration_ms) VALUES (?, ?);

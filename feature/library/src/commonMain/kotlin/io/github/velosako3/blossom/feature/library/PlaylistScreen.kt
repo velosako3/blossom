@@ -143,7 +143,12 @@ fun PlaylistScreen(
                             modifier = Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused) vm.onDescription(description) }.typingFocus(),
                         )
                     }
-                    Text(pluralStringResource(Res.plurals.lib_songs, items.size, items.size), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+                    val totalMs = items.sumOf { it.track?.durationMs?.coerceAtLeast(0) ?: 0 }
+                    Text(
+                        pluralStringResource(Res.plurals.lib_songs, items.size, items.size) +
+                            (if (totalMs > 0) " · " + totalLength(totalMs) else ""),
+                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp),
+                    )
                     Row(Modifier.padding(vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         GlassButton({ playFrom(null, false) }, prominent = true, enabled = playable.isNotEmpty()) { Icon(Icons.Rounded.PlayArrow, null); Text(stringResource(Res.string.pl_play)) }
                         GlassButton({ playFrom(null, true) }, enabled = playable.isNotEmpty()) { Icon(Icons.Rounded.Shuffle, null); Text(stringResource(Res.string.pl_shuffle)) }
@@ -238,3 +243,11 @@ fun PlaylistScreen(
  */
 fun playableTracks(entries: List<PlaylistEntry>, isAvailable: (Track) -> Boolean, isSaved: (Track) -> Boolean): List<Track> =
     entries.mapNotNull { e -> e.track?.takeIf { t -> (e.status != EntryStatus.UNAVAILABLE || isSaved(t)) && isAvailable(t) } }
+
+/** A playlist's running time: "2 hr 31 min", "42 min". */
+@Composable
+internal fun totalLength(ms: Long): String {
+    val minutes = ((ms + 30_000) / 60_000).toInt()
+    return if (minutes >= 60) stringResource(Res.string.pl_total_hours, minutes / 60, minutes % 60)
+    else stringResource(Res.string.pl_total_minutes, minutes.coerceAtLeast(1))
+}

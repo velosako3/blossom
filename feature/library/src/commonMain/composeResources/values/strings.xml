@@ -12,6 +12,8 @@
     <string name="lib_empty_import">Or import one from a link</string>
     <string name="lib_liked_empty">Songs you like show up here.</string>
     <string name="pl_play">Play</string>
+    <string name="pl_total_hours">%1$d hr %2$d min</string>
+    <string name="pl_total_minutes">%1$d min</string>
     <string name="pl_shuffle">Shuffle</string>
     <string name="pl_more">More</string>
     <string name="pl_empty">Search for songs to add</string>

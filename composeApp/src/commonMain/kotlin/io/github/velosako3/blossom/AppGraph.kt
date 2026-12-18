@@ -163,6 +163,17 @@ class AppGraph(
         scope.launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { importRunner.resumePending() } }
     }
 
+    init {
+        // A song whose source gave no length (untitled, unreleased) gets the one the player measured, so lists show it.
+        scope.launch {
+            player.state.map { it.current to it.durationMs }
+                .distinctUntilChanged()
+                .collect { (track, ms) ->
+                    if (track != null && track.durationMs <= 0 && ms > 0) runCatching { repo.rememberLength(track.id, ms) }
+                }
+        }
+    }
+
     /** Can [track] play right now? Local files need their file; offline, streamed songs need to be saved. */
     fun isAvailable(track: Track, online: Boolean): Boolean = when {
         track.id.kind == SourceKind.LOCAL -> local.isAvailable(track)
