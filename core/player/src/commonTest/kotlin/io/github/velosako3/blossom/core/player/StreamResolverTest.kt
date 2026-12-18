@@ -25,10 +25,13 @@ class FakeClock(var now: Instant = Instant.fromEpochSeconds(1_800_000_000)) : Cl
 
 class CountingSource(private val clock: Clock, private val lifetime: Duration = 6.hours) : MusicSource {
     var calls = 0
+    /** The next this many lookups fail the way a dropped connection does. */
+    var failNext = 0
     override val kind = SourceKind.YOUTUBE_MUSIC
     override suspend fun search(query: String, filter: SearchFilter) = SearchResults.Empty
     override suspend fun track(id: TrackId): Track? = null
     override suspend fun resolveStream(id: TrackId, quality: AudioQuality): StreamInfo {
+        if (failNext > 0) { failNext--; throw IllegalStateException("connection reset") }
         calls++
         return StreamInfo("https://cdn/${id.sourceId}?n=$calls", emptyMap(), "audio/webm", 160, clock.now() + lifetime)
     }
