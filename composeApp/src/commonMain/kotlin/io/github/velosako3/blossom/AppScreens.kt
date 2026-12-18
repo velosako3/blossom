@@ -200,6 +200,7 @@ fun appSlots(graph: AppGraph, navigator: Navigator, searchFocus: FocusRequester,
                 Destination.Library -> {
                     LibraryScreen(
                         graph.library, openPlaylistLocal, play, onImport = { navigator.navigate(Destination.Import()) },
+                        onOpenUnreleased = graph.unreleased?.let { { navigator.navigate(Destination.Unreleased) } },
                         onSettings = if (compact) ({ navigator.navigate(Destination.Settings) }) else null,
                         saved = offline?.let { { LikedList(savedTracks, play, badge = savedBadge, emptyText = stringResource(Res.string.saved_empty)) } },
                         localFiles = {
@@ -259,6 +260,27 @@ fun appSlots(graph: AppGraph, navigator: Navigator, searchFocus: FocusRequester,
                         replaceFor = null
                     }
                     true
+                }
+                Destination.Unreleased -> {
+                    val vm = graph.unreleased
+                    if (vm == null) false else {
+                        io.github.velosako3.blossom.feature.unreleased.UnreleasedScreen(vm, onOpenArtist = { navigator.navigate(Destination.UnreleasedArtist(it)) }, topBar = { ScreenTopBar("", navigator) })
+                        true
+                    }
+                }
+                is Destination.UnreleasedArtist -> {
+                    val vm = graph.unreleased
+                    if (vm == null) false else {
+                        io.github.velosako3.blossom.feature.unreleased.UnreleasedArtistScreen(
+                            vm, destination.name, play,
+                            onAddToPlaylist = { addTracks = it },
+                            onSaveAsPlaylist = { name, tracks -> graph.library.createPlaylist(name) { id -> graph.library.addTo(id, tracks); openPlaylistLocal(id) } },
+                            onPlayNext = { graph.player.addNext(it) },
+                            onAddToQueue = { graph.player.addToQueue(it) },
+                            topBar = { ScreenTopBar("", navigator) },
+                        )
+                        true
+                    }
                 }
                 Destination.Liked -> {
                     val likedTracks by graph.library.liked.collectAsState()

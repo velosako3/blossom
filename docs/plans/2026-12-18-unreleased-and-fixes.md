@@ -31,7 +31,7 @@ Research (2026-12-18, this machine):
 - [x] 2. Song times: mini player elapsed/total; first play stores a missing length; playlist total length.
 - [x] 3. `source/trackers`: tracker parsing, host resolvers, `SourceKind.TRACKER`, catalogue per artist merged
       across trackers, archive.org search; Settings switch for non-full songs.
-- [ ] 4. Unreleased UI: "Unreleased" in Library → Playlists; per-artist catalogue by era or as a list, search,
+- [x] 4. Unreleased UI: "Unreleased" in Library → Playlists; per-artist catalogue by era or as a list, search,
       play/shuffle, add to playlist; browse every ArtistGrid artist and add it.
 - [ ] 5. Lyrics: tracker songs ask with the real artist and a clean title; uploads (untitled, SoundCloud, YouTube)
       find the artist from a table of known artists and aliases, not only Ye.

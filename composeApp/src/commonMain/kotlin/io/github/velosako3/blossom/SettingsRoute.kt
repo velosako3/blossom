@@ -37,6 +37,7 @@ fun SettingsRoute(graph: AppGraph, navigator: Navigator, topBar: @Composable () 
         crossfadeSeconds = p.crossfade.state.collectAsState().value,
         autoplay = p.autoplay.state.collectAsState().value,
         untitledAutoSave = p.untitledAutoSave.state.collectAsState().value,
+        unreleasedShowAll = p.unreleasedShowAll.state.collectAsState().value,
         ytmSignedIn = Account.YOUTUBE_MUSIC in accounts,
         spotifySignedIn = if (spotifySignInSupported) Account.SPOTIFY in accounts else null,
         lastFmUser = lastFmUser,
@@ -55,6 +56,7 @@ fun SettingsRoute(graph: AppGraph, navigator: Navigator, topBar: @Composable () 
         override fun crossfade(seconds: Int) = p.crossfade.set(seconds)
         override fun autoplay(on: Boolean) = p.autoplay.set(on)
         override fun untitledAutoSave(on: Boolean) = p.untitledAutoSave.set(on)
+        override fun unreleasedShowAll(on: Boolean) = p.unreleasedShowAll.set(on)
         override fun clearLyrics() { graph.scope.launch { graph.clearLyrics() } }
         override fun open(page: SettingsPage) = navigator.navigate(
             when (page) {

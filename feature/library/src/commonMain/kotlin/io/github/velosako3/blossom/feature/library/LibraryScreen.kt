@@ -17,6 +17,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FolderSpecial
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Settings
@@ -62,6 +65,8 @@ fun LibraryScreen(
     filterChips: (@Composable () -> Unit)? = null,
     /** Songs saved for offline; adds the "Saved" chip. */
     saved: (@Composable () -> Unit)? = null,
+    /** The ready-made unreleased catalogues; adds their row at the top of Playlists. */
+    onOpenUnreleased: (() -> Unit)? = null,
 ) {
     var segment by rememberSaveable { mutableStateOf(LibrarySegment.PLAYLISTS) }
     var menu by remember { mutableStateOf(false) }
@@ -85,8 +90,17 @@ fun LibraryScreen(
             when (segment) {
                 LibrarySegment.PLAYLISTS -> {
                     val list = playlists
-                    if (list != null && list.isEmpty()) EmptyLibrary({ creating = true }, onImport)
+                    if (list != null && list.isEmpty() && onOpenUnreleased == null) EmptyLibrary({ creating = true }, onImport)
                     else ScrollbarLazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 24.dp + io.github.velosako3.blossom.core.designsystem.glass.LocalBarsPadding.current)) {
+                        if (onOpenUnreleased != null) item(key = "unreleased") {
+                            GlassListItem(
+                                headline = stringResource(Res.string.lib_unreleased),
+                                supporting = stringResource(Res.string.lib_unreleased_hint),
+                                leading = { UnreleasedIcon() },
+                                onClick = onOpenUnreleased,
+                            )
+                        }
+                        if (list != null && list.isEmpty()) item { EmptyLibrary({ creating = true }, onImport) }
                         items(list.orEmpty(), key = { it.id.value }) { p ->
                             GlassListItem(
                                 headline = p.name,
@@ -150,4 +164,13 @@ fun LikedList(
             )
         }
     }
+}
+
+/** The ready-made unreleased catalogues' mark: a folder in the accent colour. */
+@Composable
+private fun UnreleasedIcon() {
+    androidx.compose.foundation.layout.Box(
+        Modifier.size(48.dp).background(BlossomTheme.colors.accent.copy(alpha = 0.18f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
+        contentAlignment = Alignment.Center,
+    ) { Icon(Icons.Rounded.FolderSpecial, null, tint = BlossomTheme.colors.accent) }
 }

@@ -69,6 +69,10 @@ fun createIosGraph(): AppGraph {
     val soundcloud = SoundCloudSource(soundcloudClient, noOpus = true)
     val untitledClient = UntitledClient()
     val untitled = UntitledSource(untitledClient)
+    // Unreleased songs from the community trackers (ArtistGrid, yetracker.cc, archive.org).
+    val trackerHttp = io.github.velosako3.blossom.source.api.blossomHttpClient(timeoutMs = 120_000)
+    val trackerSource = io.github.velosako3.blossom.source.trackers.TrackerSource(io.github.velosako3.blossom.source.trackers.TrackerHosts(trackerHttp))
+    val trackerCatalog = io.github.velosako3.blossom.source.trackers.TrackerCatalog(trackerHttp, "$caches/trackers".toPath())
     val localLibrary = DocumentsLocalLibrary(documentsDir, "$caches/artwork", scope)
     val local = LocalFilesHost(
         library = localLibrary,
@@ -79,7 +83,7 @@ fun createIosGraph(): AppGraph {
     )
     val db = iosDatabase()
     val resolver = StreamResolver(
-        mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled), Clock.System, io.github.velosako3.blossom.source.youtubemusic.ExplicitVersions(ytm)::of,
+        mapOf(SourceKind.YOUTUBE_MUSIC to ytm, SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled, SourceKind.TRACKER to trackerSource), Clock.System, io.github.velosako3.blossom.source.youtubemusic.ExplicitVersions(ytm)::of,
     )
     // Application Support, not Caches: iOS may purge caches, and saved songs must stay.
     val offlineSettings = OfflineSettingsStore(prefs, defaultWifiOnly = true)
@@ -114,7 +118,8 @@ fun createIosGraph(): AppGraph {
         shareLink = ::shareText,
         offline = offline,
         offlineSettings = offlineSettings,
-        sources = mapOf(SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled),
+        sources = mapOf(SourceKind.YOUTUBE to youtube, SourceKind.SOUNDCLOUD to soundcloud, SourceKind.UNTITLED to untitled, SourceKind.TRACKER to trackerSource),
+        trackers = trackerCatalog,
         importers = mapOf(
             ImportService.SPOTIFY to SpotifyImporter(auth = SpotifyCookieAuth({ secure.get(SPOTIFY_COOKIE_KEY) })),
             ImportService.YOUTUBE_MUSIC to YtmImporter(ytm),

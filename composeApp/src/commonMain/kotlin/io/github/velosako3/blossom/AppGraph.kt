@@ -86,6 +86,8 @@ class AppGraph(
     syncSetup: SyncSetup? = null,
     /** Tokens for scrobbling (null in UI tests: no scrobbling). */
     secure: io.github.velosako3.blossom.core.platform.SecureStore? = null,
+    /** The unreleased catalogues (null in UI tests that don't need them). */
+    trackers: io.github.velosako3.blossom.source.trackers.TrackerCatalog? = null,
 ) {
     val search = SearchViewModel(ytm, RecentSearchStore(prefs), scope, network, offlineSearch = ::searchOffline)
     val hlc = HybridLogicalClock(deviceId, Clock.System)
@@ -214,6 +216,7 @@ class AppGraph(
     }
     val sleepTimer = io.github.velosako3.blossom.core.player.SleepTimer(player, scope)
     val preferences = AppPreferences(prefs)
+    val unreleased = trackers?.let { io.github.velosako3.blossom.feature.unreleased.UnreleasedViewModel(it, preferences.unreleasedShowAll.state, scope) }
     /** Desktop: the window's "use the system title bar" switch (applies at the next start); null elsewhere. */
     var systemTitleBar: PrefFlow<Boolean>? = null
 

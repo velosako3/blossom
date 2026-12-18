@@ -108,6 +108,7 @@ kotlin {
                 implementation(projects.source.spotify)
                 implementation(projects.source.soundcloud)
                 implementation(projects.source.untitled)
+                implementation(projects.feature.unreleased)
                 implementation(libs.okio)
             }
         }

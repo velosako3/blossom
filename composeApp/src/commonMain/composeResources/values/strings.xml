@@ -20,6 +20,7 @@
     <string name="dest_album">Album</string>
     <string name="dest_artist">Artist</string>
     <string name="dest_playlist">Playlist</string>
+    <string name="dest_unreleased">Unreleased</string>
     <string name="dest_import">Import</string>
     <string name="dest_now_playing">Now playing</string>
     <string name="dest_wrapped">Wrapped</string>
