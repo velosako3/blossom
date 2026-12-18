@@ -59,26 +59,49 @@ class LyricsResolver(
             cached.lyrics.isSynced || age!! < PLAIN_RETRY -> return cached.lyrics
         }
         val kind = track.id.kind
-        val q = tidyLyricsQuery(
+        val uploaded = kind == SourceKind.UNTITLED || kind == SourceKind.SOUNDCLOUD || kind == SourceKind.YOUTUBE
+        val tracker = kind == SourceKind.TRACKER
+        val tidy = tidyLyricsQuery(
             LyricsQuery(
                 title = track.title,
                 artists = track.artists.map { it.name },
-                album = track.album?.title,
+                // A tracker's "album" is an era ("DONDA [V1]"), not something the sites file songs under.
+                album = track.album?.title.takeUnless { tracker },
                 durationMs = track.durationMs,
                 videoId = track.id.sourceId.takeIf { kind == SourceKind.YOUTUBE_MUSIC || kind == SourceKind.YOUTUBE },
             ),
-            uploaded = kind == SourceKind.UNTITLED || kind == SourceKind.SOUNDCLOUD || kind == SourceKind.YOUTUBE,
+            // Tracker titles "John Legend - Flashlights" name whose song it is, like uploads do.
+            uploaded = uploaded || tracker,
         )
+        // Uploaders named after the artist ("cartileaks") ask as the artist.
+        val q = if (uploaded) tidy.copy(artists = tidy.artists.map { uploaderArtist(it) ?: it }) else tidy
         val found = try {
-            // untitled is where unreleased Ye lives, under fans' names: what no one knows by its uploader is tried as Ye's.
-            online.lyrics(q) ?: if (kind == SourceKind.UNTITLED && q.artists.none { lyricsArtist(it) == "Ye" }) online.lyrics(q.copy(artists = listOf("Ye"))) else null
+            online.lyrics(q) ?: if (uploaded || tracker) retries(q, track, kind).firstNotNullOfOrNull { online.lyrics(it) } else null
         } catch (e: CancellationException) { throw e } catch (_: Exception) { return cached?.lyrics }
         val keep = found ?: cached?.lyrics
         cache.put(track.id, keep, clock.now())
         return keep
     }
 
+    /**
+     * Unreleased songs, asked again when the first try misses: by the song's other names, then as the artist the title
+     * names (or, for untitled, where unreleased Ye lives under fans' names, as Ye). At most [MAX_RETRIES] more asks.
+     */
+    private fun retries(q: LyricsQuery, track: Track, kind: SourceKind): List<LyricsQuery> = buildList {
+        val titles = alternateTitles(q.title)
+        titles.forEach { add(q.copy(title = it)) }
+        if (kind != SourceKind.TRACKER) {
+            val named = (listOf(track.title) + listOfNotNull(track.album?.title) + track.artists.map { it.name }).firstNotNullOfOrNull(::artistNamedIn)
+            val who = named ?: "Ye".takeIf { kind == SourceKind.UNTITLED }
+            if (who != null && q.artists.none { lyricsArtist(it) == lyricsArtist(who) }) {
+                add(q.copy(artists = listOf(who)))
+                titles.firstOrNull()?.let { add(q.copy(title = it, artists = listOf(who))) }
+            }
+        }
+    }.distinct().take(MAX_RETRIES)
+
     private companion object {
+        const val MAX_RETRIES = 3
         val NEGATIVE_TTL = 1.days
         val PLAIN_RETRY = 1.days
     }

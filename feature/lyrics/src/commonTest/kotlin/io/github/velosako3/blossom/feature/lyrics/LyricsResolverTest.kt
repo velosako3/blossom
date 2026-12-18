@@ -132,6 +132,36 @@ class LyricsResolverTest {
         assertEquals(listOf("MOON ROCK" to listOf("some_uploader"), "MOON ROCK" to listOf("Ye")), asked.map { it.title to it.artists })
     }
 
+    @Test fun trackerSongsAskWithTheArtistACleanTitleThenItsOtherNames() = runTest {
+        val song = Track(TrackId.of(SourceKind.TRACKER, "https://pillows.su/f/abc"), "Nitrous (Feel The Love) [V2] [Yedit]", listOf(ArtistRef(null, "Kanye West")), io.github.velosako3.blossom.core.model.AlbumRef(null, "DONDA [V1]"), 201_000, null)
+        val asked = mutableListOf<LyricsQuery>()
+        LyricsResolver({ q -> asked += q; null }, FakeLocal(null), MemoryCache(), TestClock()).resolve(song)
+        assertEquals(listOf("Nitrous (Feel The Love)", "Nitrous", "Feel The Love"), asked.map { it.title })
+        assertEquals(setOf(listOf("Kanye West")), asked.map { it.artists }.toSet())
+        assertEquals(setOf<String?>(null), asked.map { it.album }.toSet(), "an era is not an album the sites know")
+    }
+
+    @Test fun aTrackerSongFiledUnderAnotherArtistAsksAsThem() = runTest {
+        val song = Track(TrackId.of(SourceKind.TRACKER, "https://pillows.su/f/def"), "John Legend - Flashlights [V2]", listOf(ArtistRef(null, "Kanye West")), null, 201_000, null)
+        val online = FakeOnline(wordSynced)
+        LyricsResolver(online, FakeLocal(null), MemoryCache(), TestClock()).resolve(song)
+        assertEquals("Flashlights" to listOf("John Legend"), online.queries.single().let { it.title to it.artists })
+    }
+
+    @Test fun anUploadNamingAnotherArtistIsTriedAsThemNotYe() = runTest {
+        val upload = Track(TrackId.of(SourceKind.UNTITLED, "u2"), "XO Tour Llif3 (Lil Uzi Vert unreleased)", listOf(ArtistRef(null, "someone")), null, 180_000, null)
+        val asked = mutableListOf<LyricsQuery>()
+        LyricsResolver({ q -> asked += q; null }, FakeLocal(null), MemoryCache(), TestClock()).resolve(upload)
+        assertEquals(listOf("XO Tour Llif3" to listOf("someone"), "XO Tour Llif3" to listOf("Lil Uzi Vert")), asked.map { it.title to it.artists })
+    }
+
+    @Test fun uploaderNamesForAnArtistAskAsThatArtist() = runTest {
+        val upload = Track(TrackId.of(SourceKind.SOUNDCLOUD, "s1"), "Sky 2 [v1]", listOf(ArtistRef(null, "cartileaks")), null, 180_000, null)
+        val online = FakeOnline(wordSynced)
+        LyricsResolver(online, FakeLocal(null), MemoryCache(), TestClock()).resolve(upload)
+        assertEquals("Sky 2" to listOf("Playboi Carti"), online.queries.single().let { it.title to it.artists })
+    }
+
     @Test fun otherSourcesAreNotRetriedAsYe() = runTest {
         val online = FakeOnline(null)
         LyricsResolver(online, FakeLocal(null), MemoryCache(), TestClock()).resolve(track)
@@ -155,6 +185,24 @@ class LyricsArtistTest {
     @Test fun yeUploadersAreYe() {
         for (a in listOf("YeBreak", "YEBREAK", "Ye Leaks", "yeleaks", "Ye Archive", "KanyeLeaks", "Kanye West", "kanye", "Ye", "YE"))
             assertEquals("Ye", lyricsArtist(a), a)
+    }
+
+    @Test fun uploaderNamesForOtherArtists() {
+        val expect = mapOf(
+            "cartileaks" to "Playboi Carti", "Carti" to "Playboi Carti", "Uzi Vault" to "Lil Uzi Vert", "sosa archive" to "Chief Keef",
+            "Juice WRLD" to "Juice WRLD", "juicewrld unreleased" to "Juice WRLD", "Kendrick" to "Kendrick Lamar", "travis leaks" to "Travis Scott",
+        )
+        for ((uploader, artist) in expect) assertEquals(artist, uploaderArtist(uploader), uploader)
+        // Short names alone could be someone else (Travis the band, Uzi the Turkish rapper).
+        for (a in listOf("Travis", "Uzi", "Frank", "The Beatles", "some_uploader", "Kanye West")) assertNull(uploaderArtist(a), a)
+    }
+
+    @Test fun anArtistNamedInAnUploadTitle() {
+        assertEquals("Lil Uzi Vert", artistNamedIn("XO Tour Llif3 (Lil Uzi Vert unreleased)"))
+        assertEquals("Ye", artistNamedIn("Kanye - Bye Bye Baby"))
+        assertEquals("Playboi Carti", artistNamedIn("carti x uzi - Pissy Pamper"))
+        assertNull(artistNamedIn("Self Control"))
+        assertNull(artistNamedIn("Frank's Track"), "a bare first name is not enough")
     }
 
     @Test fun othersAreLeftAlone() {
@@ -185,5 +233,18 @@ class TidyLyricsQueryTest {
         // A dash inside a song title is not "artist – title" unless the left side is an artist.
         assertEquals("Ain't No Mountain High Enough - Live" to listOf("Marvin Gaye"), tidy("Ain't No Mountain High Enough - Live", "Marvin Gaye", uploaded = false))
         assertEquals("Love Lockdown (Remix)" to listOf("Kanye West"), tidy("Love Lockdown (Remix)", "Kanye West", uploaded = false))
+    }
+
+    @Test fun otherNamesOfASong() {
+        assertEquals(listOf("Nitrous", "Feel The Love"), alternateTitles("Nitrous (Feel The Love)"))
+        assertEquals(listOf("Can't Tell Me Nothing", "Hold On"), alternateTitles("Can't Tell Me Nothing / Hold On"))
+        assertEquals(emptyList(), alternateTitles("Self Control"))
+        assertEquals(listOf("Bankroll", "Song 1"), alternateTitles("Bankroll {Song 1}"))
+    }
+
+    @Test fun trackerTitleMarks() {
+        assertEquals("123" to listOf("Carti"), tidy("Carti - 123_v2", "Playboi Carti"))
+        assertEquals("Too Much Cabbage" to listOf("Lil Uzi Vert"), tidy("Too Much Cabbage*", "Lil Uzi Vert", uploaded = false))
+        assertEquals("Location" to listOf("Playboi Carti"), tidy("Location [SEQUENCED]", "Playboi Carti", uploaded = false))
     }
 }

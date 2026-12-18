@@ -33,6 +33,6 @@ Research (2026-12-18, this machine):
       across trackers, archive.org search; Settings switch for non-full songs.
 - [x] 4. Unreleased UI: "Unreleased" in Library → Playlists; per-artist catalogue by era or as a list, search,
       play/shuffle, add to playlist; browse every ArtistGrid artist and add it.
-- [ ] 5. Lyrics: tracker songs ask with the real artist and a clean title; uploads (untitled, SoundCloud, YouTube)
+- [x] 5. Lyrics: tracker songs ask with the real artist and a clean title; uploads (untitled, SoundCloud, YouTube)
       find the artist from a table of known artists and aliases, not only Ye.
 - [ ] 6. Playlist organizing: sort, pin, folders, grid/list, search, duplicate, play-all for a folder.
