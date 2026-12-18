@@ -1,6 +1,14 @@
 # blossom progress
 
 ## Current position
+**Unreleased + fixes (2026-12-18):** `docs/plans/2026-12-18-unreleased-and-fixes.md`, all six steps done.
+- Playback no longer stops for good on a network blip. The player retries a song 3 times and resumes when the network comes back. Android holds wake and Wi-Fi locks while playing.
+- Times on the mini player. Lengths learnt from playback fill songs whose source gave none. Playlists show their running time.
+- New `source:trackers` and `feature:unreleased`: ready-made unreleased catalogues for 26 artists, plus every ArtistGrid artist. Sources are ArtistGrid sheets and their Remixes tabs, yetracker.cc and archive.org. Each catalogue shows by album or as one list. Full songs only by default; Settings → Unreleased shows everything. Fan edits are tagged `[Yedit]` (Ye) or `[Fan Edit]`.
+- Lyrics: tracker songs ask with the real artist and clean titles, then try the songs' other names. Uploads know fan uploader names for 26 artists. Live: 18/23 sampled tracker songs found, 18/19 untitled samples.
+- Library → Playlists: search, sort (oldest, newest, recently changed, name, most songs), grid/list, pin to top and folders (play or shuffle a whole folder). Each playlist has a ⋮ menu: play, shuffle, pin, move, duplicate, delete. The arrangement is the synced setting `library.organize`.
+- Not reachable when built: unreleasedeverything (DNS), exoshare (503) and froste (no answers). Older app versions can't play `tk:` songs that arrive by sync.
+
 **iOS parity (2026-11-30):** every step of `docs/plans/2026-11-30-ios-parity.md` is done. iOS runs the shared `App()` and `AppGraph`, with the same features as Android except where the owner chose otherwise (sync: Dropbox, WebDAV and LAN only; updates come through the AltStore/SideStore source). Known platform limits: Ogg/Opus files don't play (AVPlayer), and the equalizer can't reach streams AVPlayer plays as HLS. The iOS build is checked by the `ios-smoke` workflow (simulator build plus real playback); `release.yml` ships the `.ipa` and `apps.json`.
 
 All milestones (0–9) are done and every checkbox in the plan is ticked. The final whole-branch review is fixed (below). `./gradlew check` is green. The installers workflow built Android, Windows and Linux on CI, and every artifact checked out against its SHA256SUMS: run 45050433114, plus the run for the final `[build]` commit. What's left needs the owner: the items under "Open questions for owner".

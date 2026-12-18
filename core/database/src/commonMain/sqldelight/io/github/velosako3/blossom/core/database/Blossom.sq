@@ -183,7 +183,7 @@ livePlaylist:
 SELECT * FROM playlist WHERE id = ? AND deleted_hlc IS NULL AND created_hlc != '';
 
 playlistSummaries:
-SELECT p.id, p.name, p.origin_json, p.created_at,
+SELECT p.id, p.name, p.origin_json, p.created_at, p.updated_at,
   (SELECT count(*) FROM playlist_entry e WHERE e.playlist_id = p.id AND e.added_hlc != '' AND e.removed_hlc IS NULL) AS entry_count
 FROM playlist p WHERE p.deleted_hlc IS NULL AND p.created_hlc != '' ORDER BY p.created_at, p.id;
 

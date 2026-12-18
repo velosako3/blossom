@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -21,8 +22,48 @@ import kotlinx.coroutines.launch
 /** A track as a new playlist entry (matched, title/artist from the track itself). */
 fun Track.asNewEntry() = NewEntry(this, EntryStatus.MATCHED, title, artistNames, null)
 
-class LibraryViewModel(private val repo: LibraryRepository, private val commands: LibraryCommands, private val scope: CoroutineScope) {
+class LibraryViewModel(
+    private val repo: LibraryRepository,
+    private val commands: LibraryCommands,
+    private val scope: CoroutineScope,
+    /** Pins, folders, sort and view (a synced preference in the app; kept in memory when null). */
+    organization: StateFlow<PlaylistOrganization>? = null,
+    private val saveOrganization: ((PlaylistOrganization) -> Unit)? = null,
+) {
     val playlists: StateFlow<List<LibraryPlaylistSummary>?> = repo.playlists().stateIn(scope, SharingStarted.Eagerly, null)
+    private val localOrganization = MutableStateFlow(PlaylistOrganization())
+    val organization: StateFlow<PlaylistOrganization> = organization ?: localOrganization
+
+    fun organize(change: (PlaylistOrganization) -> PlaylistOrganization) {
+        val next = change(organization.value)
+        if (next == organization.value) return
+        val save = saveOrganization
+        if (save != null) save(next) else localOrganization.value = next
+    }
+
+    /** A new, empty folder; returns its id. */
+    fun newFolder(name: String): String {
+        val id = "f" + kotlin.random.Random.nextLong().toULong().toString(36)
+        organize { it.newFolder(id, name) }
+        return id
+    }
+
+    /** Every playable song of [ids], in order (a folder's "Play all"). */
+    suspend fun tracksOf(ids: List<PlaylistId>): List<Track> = ids.flatMap { id -> repo.playlist(id).first()?.entries?.mapNotNull { it.track }.orEmpty() }
+
+    /** A copy of [id] named [name], filed in the same folder. */
+    fun duplicate(id: PlaylistId, name: String) = scope.launch {
+        val p = repo.playlist(id).first() ?: return@launch
+        val copy = commands.createPlaylist(name.trim(), p.description)
+        commands.addEntries(copy, p.entries.map { NewEntry(it.track, it.status, it.sourceTitle, it.sourceArtist, it.matchConfidence) })
+        organization.value.folderOf(id)?.let { f -> organize { it.moveTo(copy, f.id) } }
+    }
+
+    fun delete(id: PlaylistId) {
+        organize { it.forget(id) }
+        scope.launch { commands.deletePlaylist(id) }
+    }
+
     val liked: StateFlow<List<Track>?> = repo.liked().stateIn(scope, SharingStarted.Eagerly, null)
 
     fun createPlaylist(name: String, then: (PlaylistId) -> Unit = {}) = scope.launch { then(commands.createPlaylist(name.trim())) }

@@ -88,29 +88,7 @@ fun LibraryScreen(
                 filterChips?.invoke()
             }
             when (segment) {
-                LibrarySegment.PLAYLISTS -> {
-                    val list = playlists
-                    if (list != null && list.isEmpty() && onOpenUnreleased == null) EmptyLibrary({ creating = true }, onImport)
-                    else ScrollbarLazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 24.dp + io.github.velosako3.blossom.core.designsystem.glass.LocalBarsPadding.current)) {
-                        if (onOpenUnreleased != null) item(key = "unreleased") {
-                            GlassListItem(
-                                headline = stringResource(Res.string.lib_unreleased),
-                                supporting = stringResource(Res.string.lib_unreleased_hint),
-                                leading = { UnreleasedIcon() },
-                                onClick = onOpenUnreleased,
-                            )
-                        }
-                        if (list != null && list.isEmpty()) item { EmptyLibrary({ creating = true }, onImport) }
-                        items(list.orEmpty(), key = { it.id.value }) { p ->
-                            GlassListItem(
-                                headline = p.name,
-                                supporting = pluralStringResource(Res.plurals.lib_songs, p.entryCount, p.entryCount),
-                                leading = { PlaylistArtwork(p.artworkUrls) },
-                                onClick = { onOpenPlaylist(p.id) },
-                            )
-                        }
-                    }
-                }
+                LibrarySegment.PLAYLISTS -> PlaylistsPane(vm, playlists, onOpenPlaylist, onPlay, { creating = true }, onImport, onOpenUnreleased)
                 LibrarySegment.LIKED -> LikedList(liked.orEmpty(), onPlay)
                 LibrarySegment.LOCAL -> localFiles?.invoke()
                 LibrarySegment.SAVED -> saved?.invoke()
@@ -125,7 +103,7 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun EmptyLibrary(onCreate: () -> Unit, onImport: () -> Unit) {
+internal fun EmptyLibrary(onCreate: () -> Unit, onImport: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
         GlassButton(onCreate, prominent = true) { Icon(Icons.Rounded.Add, null); Text(stringResource(Res.string.lib_empty_title)) }
         GlassButton(onImport) { Icon(Icons.Rounded.Link, null); Text(stringResource(Res.string.lib_empty_import)) }
@@ -164,13 +142,4 @@ fun LikedList(
             )
         }
     }
-}
-
-/** The ready-made unreleased catalogues' mark: a folder in the accent colour. */
-@Composable
-private fun UnreleasedIcon() {
-    androidx.compose.foundation.layout.Box(
-        Modifier.size(48.dp).background(BlossomTheme.colors.accent.copy(alpha = 0.18f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp)),
-        contentAlignment = Alignment.Center,
-    ) { Icon(Icons.Rounded.FolderSpecial, null, tint = BlossomTheme.colors.accent) }
 }

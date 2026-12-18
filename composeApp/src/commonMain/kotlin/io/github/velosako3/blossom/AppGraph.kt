@@ -95,7 +95,8 @@ class AppGraph(
     val projector = LibraryProjector(db)
     val commands = LibraryCommands(opLog, projector, db)
     val repo = SqlLibraryRepository(db)
-    val library = LibraryViewModel(repo, commands, scope)
+    val preferences = AppPreferences(prefs)
+    val library = LibraryViewModel(repo, commands, scope, preferences.playlistOrganization.state, preferences.playlistOrganization::set)
     val home by lazy { HomeViewModel(ytm, scope, network, offlineHome()) }
 
     /** Local files and saved songs whose title, artist or album contains [query]. */
@@ -215,7 +216,6 @@ class AppGraph(
         YouTubeLyricsApi.transcript = ytm.client::transcript
     }
     val sleepTimer = io.github.velosako3.blossom.core.player.SleepTimer(player, scope)
-    val preferences = AppPreferences(prefs)
     val unreleased = trackers?.let { io.github.velosako3.blossom.feature.unreleased.UnreleasedViewModel(it, preferences.unreleasedShowAll.state, scope) }
     /** Desktop: the window's "use the system title bar" switch (applies at the next start); null elsewhere. */
     var systemTitleBar: PrefFlow<Boolean>? = null

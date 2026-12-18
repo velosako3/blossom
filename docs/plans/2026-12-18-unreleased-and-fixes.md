@@ -35,4 +35,4 @@ Research (2026-12-18, this machine):
       play/shuffle, add to playlist; browse every ArtistGrid artist and add it.
 - [x] 5. Lyrics: tracker songs ask with the real artist and a clean title; uploads (untitled, SoundCloud, YouTube)
       find the artist from a table of known artists and aliases, not only Ye.
-- [ ] 6. Playlist organizing: sort, pin, folders, grid/list, search, duplicate, play-all for a folder.
+- [x] 6. Playlist organizing: sort, pin, folders, grid/list, search, duplicate, play-all for a folder.

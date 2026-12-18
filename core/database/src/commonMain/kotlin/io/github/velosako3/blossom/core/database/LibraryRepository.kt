@@ -28,6 +28,10 @@ data class LibraryPlaylistSummary(
     val entryCount: Int,
     val artworkUrls: List<String>,
     val origin: PlaylistOrigin?,
+    /** Epoch ms. */
+    val createdAt: Long = 0,
+    /** Epoch ms of the last change to the name, description or songs. */
+    val updatedAt: Long = 0,
 )
 
 interface LibraryRepository {
@@ -53,6 +57,7 @@ class SqlLibraryRepository(private val db: BlossomDatabase) : LibraryRepository 
                     PlaylistId(r.id), r.name, r.entry_count.toInt(),
                     q.firstArtworkJson(r.id).executeAsList().mapNotNull { it?.let(::decodeTrack)?.artworkUrl },
                     r.origin_json?.let { OperationJson.decodeFromString(PlaylistOrigin.serializer(), it) },
+                    createdAt = r.created_at, updatedAt = r.updated_at,
                 )
             } }
         }
