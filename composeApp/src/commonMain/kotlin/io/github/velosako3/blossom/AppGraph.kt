@@ -328,5 +328,6 @@ fun PreferenceStore.setFolderList(key: String, folders: List<String>, flow: Stat
 fun Track.shareUrl(): String? = when (id.kind) {
     SourceKind.YOUTUBE_MUSIC -> "https://music.youtube.com/watch?v=${id.sourceId}"
     SourceKind.YOUTUBE -> "https://www.youtube.com/watch?v=${id.sourceId}"
+    SourceKind.TRACKER -> id.sourceId // the file host's own page
     SourceKind.SOUNDCLOUD, SourceKind.UNTITLED, SourceKind.LOCAL -> null
 }

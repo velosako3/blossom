@@ -29,7 +29,7 @@ Research (2026-12-18, this machine):
       or crashes the app; offline/transient failures wait for the network and retry the same song; Android holds a
       wake lock while blossom means to play (the gap between songs had none).
 - [x] 2. Song times: mini player elapsed/total; first play stores a missing length; playlist total length.
-- [ ] 3. `source/trackers`: tracker parsing, host resolvers, `SourceKind.TRACKER`, catalogue per artist merged
+- [x] 3. `source/trackers`: tracker parsing, host resolvers, `SourceKind.TRACKER`, catalogue per artist merged
       across trackers, archive.org search; Settings switch for non-full songs.
 - [ ] 4. Unreleased UI: "Unreleased" in Library → Playlists; per-artist catalogue by era or as a list, search,
       play/shuffle, add to playlist; browse every ArtistGrid artist and add it.

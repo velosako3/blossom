@@ -7,7 +7,9 @@ import kotlin.jvm.JvmInline
 /** Where a track comes from; the prefix is the first segment of every [TrackId]. */
 @Serializable
 enum class SourceKind(val prefix: String) {
-    YOUTUBE_MUSIC("ytm"), YOUTUBE("yt"), SOUNDCLOUD("sc"), UNTITLED("untitled"), LOCAL("local");
+    YOUTUBE_MUSIC("ytm"), YOUTUBE("yt"), SOUNDCLOUD("sc"), UNTITLED("untitled"), LOCAL("local"),
+    /** Unreleased songs from the community trackers; the source ID is the audio link (pillows.su, imgur.gg, …). */
+    TRACKER("tk");
 
     companion object {
         fun fromPrefix(prefix: String): SourceKind? = entries.firstOrNull { it.prefix == prefix }
