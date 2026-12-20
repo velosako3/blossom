@@ -236,7 +236,7 @@ fun appSlots(graph: AppGraph, navigator: Navigator, searchFocus: FocusRequester,
                         ),
                         headerExtras = {
                             if (isSavedPlaylist && entries.isNotEmpty()) {
-                                androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                androidx.compose.foundation.layout.Row(Modifier.padding(bottom = 16.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                     SavedIcon()
                                     Text(
                                         if (savedCount == entries.size) stringResource(Res.string.pl_saved_badge) else stringResource(Res.string.pl_saving_badge, savedCount, entries.size),
