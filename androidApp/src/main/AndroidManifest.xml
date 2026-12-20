@@ -28,6 +28,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Marks blossom as a music app, so widgets (KWGT) and launchers list it as a music player. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.APP_MUSIC" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- "Share to blossom" from Spotify, YouTube, SoundCloud or a browser. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
