@@ -15,5 +15,13 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+        <!-- Media-button receiver: how widget apps (KWGT) recognise blossom as a music player. -->
+        <receiver
+            android:name="io.github.velosako3.blossom.core.player.MediaButtonForwarder"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>
