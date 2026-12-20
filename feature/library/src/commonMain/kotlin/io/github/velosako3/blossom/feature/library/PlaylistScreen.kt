@@ -152,9 +152,10 @@ fun PlaylistScreen(
                     Row(Modifier.padding(vertical = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         GlassButton({ playFrom(null, false) }, prominent = true, enabled = playable.isNotEmpty()) { Icon(Icons.Rounded.PlayArrow, null); Text(stringResource(Res.string.pl_play)) }
                         GlassButton({ playFrom(null, true) }, enabled = playable.isNotEmpty()) { Icon(Icons.Rounded.Shuffle, null); Text(stringResource(Res.string.pl_shuffle)) }
-                        headerExtras()
                         GlassIconButton({ showMenu = true }, Icons.Rounded.MoreHoriz, stringResource(Res.string.pl_more))
                     }
+                    // On its own line: beside the buttons, a long badge ("Saving 1234 of 9000") pushed ⋮ off a phone screen.
+                    headerExtras()
                     if (items.isEmpty()) Text(stringResource(Res.string.pl_empty), color = colors.onSurfaceVariant, modifier = Modifier.padding(24.dp))
                 }
             }
