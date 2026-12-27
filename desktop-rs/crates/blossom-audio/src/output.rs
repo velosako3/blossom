@@ -21,6 +21,7 @@ struct Shared {
     started: AtomicBool,
     frames: AtomicU64,
     underruns: AtomicU64,
+    device_underruns: AtomicU64,
     device_errors: AtomicU64,
 }
 
@@ -30,6 +31,8 @@ pub struct Stats {
     pub frames: u64,
     /// Callbacks that found less audio than they needed after playback began.
     pub underruns: u64,
+    /// Times the device itself ran dry because the audio thread was scheduled too late: an audible gap.
+    pub device_underruns: u64,
     pub device_errors: u64,
 }
 
@@ -48,8 +51,9 @@ impl Player {
         let (producer, consumer) = RingBuffer::new(rate as usize * 2 * AHEAD_MS / 1000);
         let config = StreamConfig { channels: 2, sample_rate: rate, buffer_size: BufferSize::Default };
         let errors = shared.clone();
-        let on_error = move |_| {
-            errors.device_errors.fetch_add(1, Ordering::Relaxed);
+        let on_error = move |e: cpal::Error| {
+            let counter = if e.kind() == cpal::ErrorKind::Xrun { &errors.device_underruns } else { &errors.device_errors };
+            counter.fetch_add(1, Ordering::Relaxed);
         };
         let stream = device.build_output_stream(config, fill(consumer, shared.clone()), on_error, None)?;
         let state = shared.clone();
@@ -62,6 +66,7 @@ impl Player {
         Stats {
             frames: self.shared.frames.load(Ordering::Relaxed),
             underruns: self.shared.underruns.load(Ordering::Relaxed),
+            device_underruns: self.shared.device_underruns.load(Ordering::Relaxed),
             device_errors: self.shared.device_errors.load(Ordering::Relaxed),
         }
     }

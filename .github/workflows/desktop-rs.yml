@@ -49,6 +49,8 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    env:
+      GALLIUM_DRIVER: llvmpipe
     defaults:
       run:
         shell: pwsh
@@ -80,13 +82,17 @@ jobs:
           7z x mesa.7z -omesa x64\opengl32.dll x64\libgallium_wgl.dll | Out-Null
           Copy-Item -Recurse pack mesa-run
           Copy-Item mesa\x64\*.dll mesa-run\bin
-          $env:GALLIUM_DRIVER = 'llvmpipe'
           $server = Start-Process mesa-run\bin\m0-server.exe out\covers, mesa-run\loop.webm, 8790 -PassThru -WindowStyle Hidden
-          $app = Start-Process mesa-run\bin\blossom-m0.exe '--base', 'http://127.0.0.1:8790', '--scale', '1', '--play', '--still', '--size', '1000x700', '--screenshot', 'window.png' -PassThru -RedirectStandardOutput log -RedirectStandardError err
+          $app = Start-Process mesa-run\bin\blossom-m0.exe '--base', 'http://127.0.0.1:8790', '--scale', '1', '--play', '--still', '--scroll', '130', '--screenshot', 'window.png' -PassThru -RedirectStandardOutput log -RedirectStandardError err
           if (-not $app.WaitForExit(60000)) { Stop-Process $app; Get-Content log, err; throw 'the window never finished loading' }
           Get-Content log, err
           Stop-Process $server
           if ($app.ExitCode -or -not (Test-Path window.png)) { throw "exit code $($app.ExitCode)" }
+          # For information: the reference is from Linux, and Windows draws text its own way.
+          New-Item -ItemType Directory window | Out-Null
+          Copy-Item window.png window\m0_full_dark_scroll130.png
+          target\release\m0-diff.exe reference\compose-gl window
+          exit 0
       - name: Try the measuring script (software OpenGL, so over the limit is expected)
         run: |
           mesa-run\scripts\measure.ps1

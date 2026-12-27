@@ -88,7 +88,9 @@ function Measure-State([string]$label, [int]$wait, [bool]$limited, [string[]]$mo
 function Measure-FirstFrame {
     $p = Start-App @('--exit-after', '1')
     $p.WaitForExit()
-    (Get-Content "$work\log" | Select-String '^first_frame_ms=(.*)').Matches.Groups[1].Value
+    $line = Get-Content "$work\log" | Where-Object { $_ -like 'first_frame_ms=*' } | Select-Object -First 1
+    if (-not $line) { throw "the app drew nothing (exit code $($p.ExitCode)): $(Get-Content "$work\err" -Raw)" }
+    $line.Substring('first_frame_ms='.Length)
 }
 
 $server = $null
@@ -113,7 +115,7 @@ try {
     Measure-State '(d) after scrolling 1,000 covers, playing' 25 $true @('--play', '--covers', '1000', '--sweep')
     if ($Long) { Measure-State '(e) after 30 minutes of playback' 1800 $true @('--play') }
     if ($FourK) {
-        $size = @('--size', '3840x2160')
+        $size = @('--size', '3840x2160', '--scale', '2')
         Measure-State '4K: idle' 15 $false $size
         Measure-State '4K: playing' 15 $false ($size + '--play')
         Measure-State '4K: after 1,000 covers' 25 $false ($size + @('--play', '--covers', '1000', '--sweep'))
