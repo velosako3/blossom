@@ -148,6 +148,7 @@ pub enum Role {
     Button,
     Tab,
     Slider,
+    Switch,
     Text,
 }
 
@@ -227,6 +228,8 @@ pub enum Kind<M> {
     Icon { icon: Icon, size: f32, tint: Rgba },
     Artwork { url: Option<Rc<str>>, icon_size: f32 },
     Slider(Slider<M>),
+    /// Material's switch, which the control around it toggles.
+    Switch { on: bool },
     Lazy(Lazy<M>),
 }
 

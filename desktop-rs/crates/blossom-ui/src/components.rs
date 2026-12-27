@@ -7,6 +7,7 @@ use crate::color::Rgba;
 use crate::icons::Icon;
 use crate::text::{BODY_LARGE, BODY_MEDIUM, BODY_SMALL, LABEL_LARGE, LABEL_MEDIUM, TITLE_LARGE, TITLE_SMALL};
 use crate::motion::Spec;
+use crate::painter::SWITCH;
 use crate::theme::{Colors, RADIUS_FULL, RADIUS_LARGE, RADIUS_SMALL};
 use crate::view::{Align, Fill, How, Input, Kind, Overlay, Role, Shadow, Slider, View, artwork, column, icon, lines, row, text};
 
@@ -104,6 +105,11 @@ pub fn sidebar_entry<M>(label: impl Into<Rc<str>>, leading: Option<View<M>>, sel
 /// `GlassSlider`, 32 dp high.
 pub fn slider<M>(name: impl Into<Rc<str>>, value: f32, on_change: impl Fn(f32) -> M + 'static, on_done: Option<M>) -> View<M> {
     View::new(Kind::Slider(Slider { value: value.clamp(0.0, 1.0), on_change: Rc::new(on_change), on_done })).fill_width().height(32.0).role(Role::Slider, name)
+}
+
+/// Material's `Switch` in blossom's colours, for a row that toggles it.
+pub fn switch<M>(on: bool) -> View<M> {
+    View::new(Kind::Switch { on }).size(SWITCH.0, SWITCH.1)
 }
 
 /// `MediaCard`: a square cover with up to three lines of text below, `width` dp wide.

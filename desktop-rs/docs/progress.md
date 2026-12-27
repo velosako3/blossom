@@ -28,12 +28,15 @@ keyboard shortcuts and the colours of the cover. YouTube Music plays as a guest.
 - Library page (playlists with search, sort, grid, folders, pins, menus; Liked Songs), playlist page (typing a name and
   description, dragging, multi-select, removing), the sheets and dialogs, playlists in the sidebar, the heart.
 - The full player, without lyrics. Its menu is where songs are added to playlists, as in the Kotlin app.
+- Settings: theme (also following the system), glass, reduced motion, the system's title bar, autoplay, about. Only what
+  does something is shown; the other rows come with what they set. The hint under "Glass effects" says Auto steps down
+  when the device can't keep up; that needs the frame budget monitor, which is missing, so Auto is FULL.
 - What was listened to is recorded for Stats, also after a crash (`library/src/plays.rs`).
 
 **The real app takes too much memory: the user read 110 MB idle and 120 MB playing in Task Manager** (0.3.1, before the fix
 below). The limit is 80. See "Memory of the real app".
 
-Not in it yet: Stats, Settings, Local files, Saved, Import, Unreleased (their pages say they are on their way), lyrics,
+Not in it yet: Stats, the rest of Settings, Local files, Saved, Import, Unreleased (their pages say they are on their way), lyrics,
 sign-in, offline songs, sync, Discord, scrobbling, updates. Also missing in what is there: the fade between pages and of
 the error message, the sliding panel, swiping playlist rows away, long titles that scroll in the full player, narrow
 windows (MediumShell), the frame budget monitor, screen readers, crossfade, gapless, the equalizer, and media keys. When
@@ -46,7 +49,8 @@ It keeps its data in `blossom-preview` instead of `blossom` until it can take ov
 there. `BLOSSOM_DATA_DIR` sets another folder (nothing is copied into it unless `BLOSSOM_IMPORT_DIR` names a Kotlin
 app's folder), `BLOSSOM_LOG=1` prints a line of state every second.
 
-Next step: the user's reading for 0.4.0 and the `memory=` lines of their log, then Settings, Stats and lyrics.
+Next step: the user's reading for 0.4.0 and the `memory=` lines of their log, then lyrics (about 7,000 lines of Kotlin: providers, clock, panel), Stats, crossfade
+and the equalizer with their settings.
 
 ## Memory of the real app
 

@@ -358,6 +358,25 @@ fn a_long_press_is_not_a_click() {
     assert_eq!(tree.take_messages(), [Sent::Click(7)]);
 }
 
+#[test]
+fn a_switch_slides_and_its_row_toggles_it() {
+    let line = |on: bool| row(vec![crate::components::switch(on)]).fill_width().height(56.0).on_click(Sent::Click(usize::from(!on)));
+    let mut tree = tree((300.0, 56.0), line(false));
+    let place = |tree: &Tree<Sent>| tree.states.values().find_map(|s| s.switch.as_ref()).map(|[at, size]| (at.value(), size.value()));
+    tree.frame(0);
+    assert_eq!(place(&tree), Some((8.0, 16.0)));
+    tree.pointer_moved(250.0, 20.0);
+    tree.pointer_down();
+    tree.pointer_up();
+    assert_eq!(tree.take_messages(), [Sent::Click(1)]);
+    tree.show(row(vec![line(true)]).fill());
+    (1..4).for_each(|i| _ = tree.frame(i * 16 * NANOS_PER_MS));
+    let (at, size) = place(&tree).unwrap();
+    assert!(8.0 < at && at < 24.0 && 16.0 < size && size < 24.0, "{at} {size}");
+    (4..100).for_each(|i| _ = tree.frame(i * 16 * NANOS_PER_MS));
+    assert_eq!(place(&tree), Some((24.0, 24.0)));
+}
+
 fn wrapping_field(value: &str) -> View<Sent> {
     let input = crate::view::Input {
         value: value.into(),

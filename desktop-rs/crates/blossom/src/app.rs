@@ -13,10 +13,12 @@ use std::time::{Duration, Instant};
 
 use blossom_audio::HttpRangeReader;
 use blossom_player::{Command, Player, State};
-use blossom_shell::model::{self, Collection, Destination, Load, Message, Navigator, Page, Panel, OwnPlaylist, Playback, Results, Search, SearchTab, Sheet};
+use blossom_shell::model::{
+    self, Collection, Destination, GlassPreference, Load, Message, Navigator, OwnPlaylist, Page, Panel, Playback, Results, Search, SearchTab, Setting, Settings, Sheet, ThemeMode,
+};
 use blossom_shell::strings::app as strings;
 use blossom_shell::shell::{Sidebar, shell};
-use blossom_shell::{library as pages, player, screens, sheets};
+use blossom_shell::{library as pages, player, screens, settings, sheets};
 use blossom_sources::ytm::{ArtistPage, HomeSection};
 use blossom_sources::{Error, SearchResults, Track, TrackId, names};
 use blossom_ui::glass::Quality;
@@ -32,6 +34,11 @@ use crate::online::{self, Address, Online, ask};
 const PAUSE: Duration = Duration::from_millis(300);
 const ERROR_SHOWN: Duration = Duration::from_secs(4);
 const SEEK_STEP_MS: i64 = 5_000;
+
+const THEME: &str = "ui.theme";
+const GLASS: &str = "ui.glass";
+const REDUCE_MOTION: &str = "ui.reduceMotion";
+const AUTOPLAY: &str = "player.autoplay";
 
 /// What other threads have to say.
 pub enum Event {
@@ -53,6 +60,10 @@ pub enum Wish {
     FocusSearch,
     /// Put this on the clipboard.
     Copy(String),
+    /// Show a page in the browser.
+    OpenUrl(&'static str),
+    /// Whether the next window gets the system's title bar.
+    SystemTitleBar(bool),
 }
 
 type ReadyArtist = (Rc<ArtistPage>, Arc<[Track]>);
@@ -98,7 +109,11 @@ pub struct App {
     /// The colours of what plays, once they are known.
     pub palette: Option<Palette>,
     pub maximized: bool,
+    /// Whether the system says it is dark, for the theme that follows it.
+    pub system_dark: bool,
+    /// What this window has, and what the next one gets.
     system_title_bar: bool,
+    next_title_bar: bool,
     /// Lists lay out their rows anew when this changes.
     version: u64,
     queue_version: u64,
@@ -132,7 +147,9 @@ impl App {
             palette_of: None,
             palette: None,
             maximized: false,
+            system_dark: false,
             system_title_bar,
+            next_title_bar: system_title_bar,
             version: 0,
             queue_version: 0,
             wishes: Vec::new(),
@@ -145,7 +162,7 @@ impl App {
         }
         let http = blossom_sources::http_client()?;
         let online = Arc::new(Online::new(http.clone()));
-        online.autoplay.store(self.preferences.get("player.autoplay") != Some("false"), Ordering::Relaxed);
+        online.autoplay.store(self.autoplay(), Ordering::Relaxed);
         let send = self.send.clone();
         let covers = Covers::new(http, data.map(|folder| folder.join("covers")), move |loaded| send(Event::Cover(loaded)));
         let send = self.send.clone();
@@ -160,19 +177,82 @@ impl App {
     }
 
     pub fn colors(&self) -> Colors {
-        if self.preferences.get("ui.theme") == Some("LIGHT") { LIGHT } else { DARK }
+        let light = match self.theme_mode() {
+            ThemeMode::System => !self.system_dark,
+            mode => mode == ThemeMode::Light,
+        };
+        if light { LIGHT } else { DARK }
+    }
+
+    fn theme_mode(&self) -> ThemeMode {
+        match self.preferences.get(THEME) {
+            Some("SYSTEM") => ThemeMode::System,
+            Some("LIGHT") => ThemeMode::Light,
+            _ => ThemeMode::Dark,
+        }
+    }
+
+    fn glass(&self) -> GlassPreference {
+        match self.preferences.get(GLASS) {
+            Some("OFF") => GlassPreference::Off,
+            Some("REDUCED") => GlassPreference::Reduced,
+            Some("FULL") => GlassPreference::Full,
+            _ => GlassPreference::Auto,
+        }
     }
 
     pub fn quality(&self) -> Quality {
-        match self.preferences.get("ui.glass") {
-            Some("OFF") => Quality::Off,
-            Some("REDUCED") => Quality::Reduced,
-            _ => Quality::Full,
+        match self.glass() {
+            GlassPreference::Off => Quality::Off,
+            GlassPreference::Reduced => Quality::Reduced,
+            GlassPreference::Full | GlassPreference::Auto => Quality::Full,
         }
     }
 
     pub fn reduce_motion(&self) -> bool {
-        self.preferences.get("ui.reduceMotion") == Some("true")
+        self.preferences.get(REDUCE_MOTION) == Some("true")
+    }
+
+    fn autoplay(&self) -> bool {
+        self.preferences.get(AUTOPLAY) != Some("false")
+    }
+
+    fn settings(&self) -> Settings {
+        Settings { theme: self.theme_mode(), glass: self.glass(), reduce_motion: self.reduce_motion(), system_title_bar: self.next_title_bar, autoplay: self.autoplay() }
+    }
+
+    fn set(&mut self, setting: Setting) {
+        // Those that follow you to other devices are also written to the library.
+        let (key, value, synced) = match setting {
+            Setting::Theme(mode) => (THEME, match mode {
+                ThemeMode::System => "SYSTEM",
+                ThemeMode::Light => "LIGHT",
+                ThemeMode::Dark => "DARK",
+            }, true),
+            Setting::Glass(quality) => (GLASS, match quality {
+                GlassPreference::Auto => "AUTO",
+                GlassPreference::Full => "FULL",
+                GlassPreference::Reduced => "REDUCED",
+                GlassPreference::Off => "OFF",
+            }, false),
+            Setting::ReduceMotion(on) => (REDUCE_MOTION, if on { "true" } else { "false" }, true),
+            Setting::Autoplay(on) => {
+                if let Some(services) = &self.services {
+                    services.online.autoplay.store(on, Ordering::Relaxed);
+                }
+                (AUTOPLAY, if on { "true" } else { "false" }, true)
+            }
+            Setting::SystemTitleBar(on) => {
+                self.next_title_bar = on;
+                self.version += 1;
+                return self.wishes.push(Wish::SystemTitleBar(on));
+            }
+        };
+        self.preferences.set(key, value);
+        self.save_preferences();
+        if synced {
+            self.publish(key, value);
+        }
     }
 
     fn command(&self, command: Command) {
@@ -447,6 +527,8 @@ impl App {
                 self.preferences.remove_recent_search(&query);
                 self.save_preferences();
             }
+            Message::Set(setting) => self.set(setting),
+            Message::OpenUrl(url) => self.wishes.push(Wish::OpenUrl(url)),
             Message::Minimize => self.wishes.push(Wish::Minimize),
             Message::ToggleMaximize => self.wishes.push(Wish::ToggleMaximize),
             Message::Close => self.wishes.push(Wish::Close),
@@ -565,7 +647,7 @@ impl App {
             (_, Some(Content::Own(page))) => pages::own_playlist(page, version, colors),
             (Destination::Top(Page::Library), _) => pages::library(&self.shelves.shown, version, colors),
             (Destination::Top(Page::Stats), _) => screens::placeholder(strings::NAV_STATS, false, colors),
-            (Destination::Top(Page::Settings), _) => screens::placeholder(strings::NAV_SETTINGS, false, colors),
+            (Destination::Top(Page::Settings), _) => settings::settings(&self.settings(), version, colors),
             (Destination::NowPlaying, _) => {
                 let artist = self.state.current().and_then(|track| track.artists.first()?.id.as_deref());
                 player::full_player(&self.playback(), artist, colors)

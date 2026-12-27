@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Icons, artwork and the slider: small pieces several screens share.
+//! Icons, artwork, the slider and the switch: small pieces several screens share.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 use skia_safe::canvas::SrcRectConstraint;
-use skia_safe::{BlendMode, Canvas, ColorType, FilterMode, Image, ImageInfo, MipmapMode, Paint, Path, PathFillType, Point, RRect, Rect, SamplingOptions, color_filters, surfaces};
+use skia_safe::{BlendMode, Canvas, ColorType, FilterMode, Image, ImageInfo, MipmapMode, Paint, Path, PathFillType, Point, RRect, Rect, SamplingOptions, color_filters, paint, surfaces};
 
 use skia_safe::gradient::shaders;
 
@@ -102,4 +102,32 @@ pub fn draw_slider(canvas: &Canvas, rect: Rect, fraction: f32, thumb: f32, scale
     };
     disc(Rgba::BLACK.with_alpha(0.25), thumb + 2.0 * scale, cy + 1.5 * scale);
     disc(Rgba::WHITE, thumb, cy);
+}
+
+/// Material's `Switch`, width and height in dp.
+pub const SWITCH: (f32, f32) = (52.0, 32.0);
+
+/// Where the switch's thumb rests, and how large it is, in dp.
+pub fn switch_thumb(on: bool) -> (f32, f32) {
+    if on { (24.0, 24.0) } else { (8.0, 16.0) }
+}
+
+/// The switch with its thumb `at` dp from the left. Compose lays the thumb out in whole pixels, rounded down.
+pub fn draw_switch(canvas: &Canvas, rect: Rect, on: bool, (at, size): (f32, f32), scale: f32, colors: &Colors) {
+    let off = if colors.is_dark { Rgba::argb(0xFF36343B) } else { Rgba::argb(0xFFE6E0E9) };
+    let (track, thumb) = if on { (colors.accent, colors.on_accent) } else { (off, colors.outline) };
+    let mut paint = Paint::default();
+    let half = rect.height() / 2.0;
+    paint.set_anti_alias(true).set_color(track.skia());
+    canvas.draw_rrect(RRect::new_rect_xy(rect, half, half), &paint);
+    let size = (size * scale).floor();
+    let place = Rect::from_xywh(rect.left + (at * scale).floor(), rect.top + ((rect.height() - size) / 2.0).round(), size, size);
+    paint.set_color(thumb.skia());
+    canvas.draw_rrect(RRect::new_rect_xy(place, size / 2.0, size / 2.0), &paint);
+    if !on {
+        let width = (2.0 * scale).ceil();
+        let inset = width / 2.0;
+        paint.set_color(colors.outline.skia()).set_style(paint::Style::Stroke).set_stroke_width(width);
+        canvas.draw_rrect(RRect::new_rect_xy(rect.with_inset((inset, inset)), half - inset, half - inset), &paint);
+    }
 }

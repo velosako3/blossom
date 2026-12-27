@@ -19,7 +19,7 @@ use skia_safe::{Image, Point, Rect};
 use crate::color::Rgba;
 use crate::glass::{Glass, Quality};
 use crate::motion::{Animated, BLOSSOM_SPRING, NANOS_PER_MS, Spec};
-use crate::painter::Icons;
+use crate::painter::{Icons, switch_thumb};
 use crate::text::{Fonts, Label};
 use crate::theme::{Colors, Palette};
 use crate::view::{Fill, How, Kind, View};
@@ -68,6 +68,8 @@ struct State<M> {
     press: Option<Animated<f32>>,
     fill: Option<Animated<Rgba>>,
     thumb: Option<Animated<f32>>,
+    /// Where a switch's thumb is, and its size, in dp.
+    switch: Option<[Animated<f32>; 2]>,
     list: Option<List<M>>,
     strip: Option<Strip>,
     typed: Option<edit::Typed>,
@@ -81,7 +83,7 @@ struct State<M> {
 
 impl<M> Default for State<M> {
     fn default() -> Self {
-        Self { press: None, fill: None, thumb: None, list: None, strip: None, typed: None, appear: None, slide: None, since: None }
+        Self { press: None, fill: None, thumb: None, switch: None, list: None, strip: None, typed: None, appear: None, slide: None, since: None }
     }
 }
 
@@ -428,7 +430,7 @@ impl<M: Clone> Tree<M> {
             if let Some(fill) = &mut state.fill {
                 fill.frame(now);
             }
-            for value in [&mut state.thumb, &mut state.appear, &mut state.slide].into_iter().flatten() {
+            for value in [&mut state.thumb, &mut state.appear, &mut state.slide].into_iter().flatten().chain(state.switch.iter_mut().flatten()) {
                 value.frame(now);
             }
             self.dirty |= was;
@@ -505,6 +507,12 @@ impl<M: Clone> Tree<M> {
                 self.states.entry(id).or_default().thumb.get_or_insert_with(|| Animated::new(THUMB)).animate_to(target, spring);
             }
         }
+        if let Kind::Switch { on } = element.view.kind {
+            let (at, size) = switch_thumb(on);
+            let parts = self.states.entry(id).or_default().switch.get_or_insert_with(|| [Animated::new(at), Animated::new(size)]);
+            parts[0].animate_to(at, SWITCH_SPRING);
+            parts[1].animate_to(size, SWITCH_SPRING);
+        }
         if let Kind::Spinner { .. } = element.view.kind {
             self.states.entry(id).or_default().since.get_or_insert(self.now);
             self.dirty = true;
@@ -540,6 +548,7 @@ impl<M: Clone> Tree<M> {
 impl<M> State<M> {
     fn running(&self) -> bool {
         self.press.as_ref().is_some_and(Animated::running) || self.fill.as_ref().is_some_and(Animated::running) || self.thumb.as_ref().is_some_and(Animated::running)
+            || self.switch.as_ref().is_some_and(|parts| parts.iter().any(Animated::running))
             || self.appear.as_ref().is_some_and(Animated::running)
             || self.slide.as_ref().is_some_and(Animated::running)
             || self.since.is_some()
@@ -579,6 +588,9 @@ fn appearing<M>(view: &View<M>, id: Id, found: &mut HashSet<Id>) {
 
 /// Compose's `spring()` with `StiffnessMediumLow`, which moves list rows to their new places.
 const PLACEMENT: Spec = Spec::Spring { damping: 1.0, stiffness: 400.0 };
+
+/// Material's `MotionSchemeKeyTokens.FastSpatial`. Reduced motion doesn't change it in the Kotlin app either.
+const SWITCH_SPRING: Spec = Spec::Spring { damping: 0.9, stiffness: 1_400.0 };
 
 /// The slider's thumb in dp, and while dragged or focused.
 const THUMB: f32 = 12.0;

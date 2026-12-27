@@ -61,3 +61,26 @@ pub fn show_error(title: &str, text: &str) {
     // SAFETY: both strings end in a zero and outlive the call.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
 }
+
+/// Shows a page in the browser.
+#[cfg(windows)]
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (open, url) = (wide("open"), wide(url));
+    let none = std::ptr::null();
+    // SAFETY: both strings end in a zero and outlive the call; the others may be null.
+    let result = unsafe { ShellExecuteW(std::ptr::null_mut(), open.as_ptr(), url.as_ptr(), none, none, SW_SHOWNORMAL) };
+    // Up to 32 it is an error, as the documentation has it.
+    if result as usize > 32 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(target_os = "linux")]
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("xdg-open").arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    // Someone has to wait for it, or it stays behind as a zombie.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}

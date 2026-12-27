@@ -190,9 +190,13 @@ impl App {
         self.shelves.shown.organization = Rc::new(next);
         self.preferences.set(ORGANIZATION, &text);
         self.save_preferences();
-        // This is one of the settings that follow you to other devices.
-        self.with_library(|library| library.change_setting(ORGANIZATION, serde_json::json!(text).to_string()));
+        self.publish(ORGANIZATION, &text);
         self.version += 1;
+    }
+
+    /// Writes down the change of a setting that follows you to other devices.
+    pub(super) fn publish(&mut self, key: &str, value: &str) {
+        self.with_library(|library| library.change_setting(key, serde_json::json!(value).to_string()));
     }
 
     fn add_to(&mut self, playlist: &str, tracks: &[Track]) {

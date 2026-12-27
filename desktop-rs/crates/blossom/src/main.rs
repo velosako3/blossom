@@ -122,6 +122,8 @@ struct Main {
     data: Option<PathBuf>,
     window_file: Properties,
     saved: SavedWindow,
+    /// What the settings say about the next window; `saved` is about this one.
+    next_title_bar: bool,
     save_at: Option<Instant>,
     shown: Option<Shown>,
     pointer: Pointer,
@@ -189,6 +191,7 @@ impl Main {
         let rate = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000).max(1_000);
         // The graphics driver waits for the screen. Should it not, this keeps it from drawing without a pause.
         let pace = Duration::from_secs_f64(1_000.0 / rate as f64) / if matches!(renderer, Renderer::Gl(_)) { 2 } else { 1 };
+        self.app.system_dark = window.theme() == Some(winit::window::Theme::Dark);
         let theme = Theme {
             colors: self.app.colors(),
             palette: DEFAULT_PALETTE,
@@ -258,6 +261,15 @@ impl Main {
                     Wish::ToggleMaximize => window.set_maximized(!window.is_maximized()),
                     Wish::Close => return self.close(event_loop),
                     Wish::Copy(text) => keys::Clipboard::copy(&mut self.clipboard, &text),
+                    Wish::OpenUrl(url) => {
+                        if let Err(e) = process::open_url(url) {
+                            log::line(&format!("could not open {url}: {e}"));
+                        }
+                    }
+                    Wish::SystemTitleBar(on) => {
+                        self.next_title_bar = on;
+                        self.save_at = Some(Instant::now());
+                    }
                     Wish::FocusSearch => {
                         shown.tree.show(self.app.view());
                         shown.tree.focus_input();
@@ -267,10 +279,15 @@ impl Main {
             if !std::mem::take(&mut self.changed) {
                 break;
             }
-            let theme = *shown.tree.theme();
-            let palette = self.app.palette.unwrap_or(DEFAULT_PALETTE);
-            if theme.palette != palette {
-                shown.tree.set_theme(Theme { palette, ..theme });
+            let theme = Theme {
+                colors: self.app.colors(),
+                palette: self.app.palette.unwrap_or(DEFAULT_PALETTE),
+                quality: self.app.quality(),
+                reduce_motion: self.app.reduce_motion(),
+                scale: shown.tree.theme().scale,
+            };
+            if theme != *shown.tree.theme() {
+                shown.tree.set_theme(theme);
             }
             shown.tree.show(self.app.view());
         }
@@ -310,7 +327,7 @@ impl Main {
             // Wayland doesn't tell.
             self.saved.at = window.outer_position().ok().map(|at| at.to_logical::<i32>(scale)).map(|at| (at.x, at.y));
         }
-        self.saved.store(&mut self.window_file);
+        SavedWindow { system_title_bar: self.next_title_bar, ..self.saved }.store(&mut self.window_file);
         if let Err(e) = self.window_file.save() {
             log::line(&format!("could not save the window's place: {e}"));
         }
@@ -434,6 +451,10 @@ impl Main {
                     shown.tree.set_theme(Theme { scale: scale_factor as f32, ..theme });
                     self.changed = true;
                 }
+            }
+            WindowEvent::ThemeChanged(theme) => {
+                self.app.system_dark = theme == winit::window::Theme::Dark;
+                self.changed = true;
             }
             WindowEvent::Occluded(hidden) => {
                 if let Some(shown) = &mut self.shown {
@@ -577,6 +598,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         data,
         window_file,
         saved,
+        next_title_bar: saved.system_title_bar,
         save_at: None,
         shown: None,
         pointer: Pointer { at: PhysicalPosition::new(-1.0, -1.0), on_title_bar: None, clicks: 0, last_click: None },

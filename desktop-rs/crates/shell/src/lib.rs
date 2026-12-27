@@ -5,6 +5,7 @@ pub mod library;
 pub mod model;
 pub mod player;
 pub mod screens;
+pub mod settings;
 pub mod sheets;
 pub mod shell;
 /// The app's texts by the names they have in `strings.xml`.

@@ -209,6 +209,46 @@ pub enum Arrange {
     DeleteFolder(Rc<str>),
 }
 
+/// `ThemeMode`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ThemeMode {
+    System,
+    Light,
+    #[default]
+    Dark,
+}
+
+/// `GlassPreference`. Auto is FULL on a computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlassPreference {
+    #[default]
+    Auto,
+    Full,
+    Reduced,
+    Off,
+}
+
+/// What the page of the settings shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub theme: ThemeMode,
+    pub glass: GlassPreference,
+    pub reduce_motion: bool,
+    /// From the next start on.
+    pub system_title_bar: bool,
+    pub autoplay: bool,
+}
+
+/// One of them, changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Theme(ThemeMode),
+    Glass(GlassPreference),
+    ReduceMotion(bool),
+    SystemTitleBar(bool),
+    Autoplay(bool),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Queue,
@@ -319,6 +359,9 @@ pub enum Message {
     EntryMoved,
     /// Copy the link of what plays.
     Share,
+    Set(Setting),
+    /// Shows a page in the browser.
+    OpenUrl(&'static str),
     PlayAll { tracks: Arc<[sources::Track]>, index: usize, shuffle: bool },
     Open(Destination),
     Back,
