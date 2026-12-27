@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `m0-server COVERS_DIR AUDIO_FILE PORT`: stands in for the internet. `/cover/N` is a cover, `/audio` the stream; both
-//! honour ranges. A process of its own, so its memory isn't counted as the app's.
+//! honour ranges. A process of its own, so its memory isn't counted as the app's. With port 0 it picks a free port,
+//! prints it, and quits when its standard input closes, that is, when whoever started it is gone.
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -17,6 +18,13 @@ fn main() -> io::Result<()> {
     };
     let port: u16 = port.to_str().and_then(|p| p.parse().ok()).expect("a port number");
     let listener = TcpListener::bind(("127.0.0.1", port))?;
+    if port == 0 {
+        println!("{}", listener.local_addr()?.port());
+        std::thread::spawn(|| {
+            let _ = io::copy(&mut io::stdin(), &mut io::sink());
+            std::process::exit(0);
+        });
+    }
     let files = Arc::new((covers.clone(), audio.clone()));
     for stream in listener.incoming().flatten() {
         let files = files.clone();

@@ -39,6 +39,14 @@ pub struct Gl {
     window: Rc<Window>,
 }
 
+impl Drop for Gl {
+    fn drop(&mut self) {
+        // Every uploaded cover keeps Skia's context alive. Left to the last of them, Skia would tidy up after the OpenGL
+        // context is gone, and wait forever for a driver such as NVIDIA's to stop reporting that as an error.
+        self.skia.release_resources_and_abandon();
+    }
+}
+
 pub struct Raster {
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
     window: Rc<Window>,

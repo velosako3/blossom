@@ -89,7 +89,7 @@ function Measure-State([string]$label, [int]$wait, [bool]$limited, [string[]]$mo
 
 function Measure-FirstFrame {
     $p = Start-App @('--exit-after', '1')
-    $p.WaitForExit()
+    if (-not $p.WaitForExit(60000)) { Stop-Process $p; throw 'the app did not close within a minute' }
     $line = Get-Content "$work\log" | Where-Object { $_ -like 'first_frame_ms=*' } | Select-Object -First 1
     if (-not $line) { throw "the app drew nothing (exit code $($p.ExitCode)): $(Get-Content "$work\err" -Raw)" }
     $line.Substring('first_frame_ms='.Length)

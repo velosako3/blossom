@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod demo;
 mod loader;
 mod options;
 mod process;
@@ -13,6 +14,7 @@ use std::time::{Duration, Instant};
 use blossom_audio::{Decoder, HttpRangeReader, Player};
 use blossom_m0::scene::{CARD, Look, Scene};
 use blossom_ui::background::{STILL_PHASE, phase_at};
+use demo::Server;
 use loader::{Loader, Request};
 use options::{Backend, Options, USAGE};
 use renderer::Renderer;
@@ -95,6 +97,7 @@ struct App {
     proxy: EventLoopProxy<Event>,
     running: Option<Running>,
     loader: Option<Loader>,
+    server: Option<Server>,
     player: Option<Player>,
     covers: Covers,
     times: FrameTimes,
@@ -135,12 +138,16 @@ impl App {
 
         // The window is up; only now touch the network and the sound card.
         let client = HttpRangeReader::client()?;
+        let base = match &self.options.base {
+            Some(base) => base.clone(),
+            None => self.server.insert(Server::start()?).base.clone(),
+        };
         let proxy = self.proxy.clone();
-        self.loader = Some(Loader::new(client.clone(), self.options.base.clone(), move |request, image| {
+        self.loader = Some(Loader::new(client.clone(), base.clone(), move |request, image| {
             let _ = proxy.send_event(Event::Cover(request, image));
         }));
         if self.options.play {
-            let (proxy, url) = (self.proxy.clone(), format!("{}/audio", self.options.base));
+            let (proxy, url) = (self.proxy.clone(), format!("{base}/audio"));
             std::thread::Builder::new().name("audio-open".into()).spawn(move || {
                 let player = || -> Result<Player, Box<dyn Error>> { Player::repeat(Decoder::new(Box::new(HttpRangeReader::open(client, url, Vec::new())?))?) };
                 let _ = proxy.send_event(Event::Audio(player().map_err(|e| e.to_string())));
@@ -237,6 +244,10 @@ impl App {
 fn check(event_loop: &ActiveEventLoop, result: Result<(), Box<dyn Error>>) {
     if let Err(e) = result {
         eprintln!("{e}");
+        #[cfg(windows)]
+        if std::env::args_os().len() == 1 {
+            process::show_error(&e.to_string());
+        }
         event_loop.exit();
     }
 }
@@ -353,6 +364,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         options,
         running: None,
         loader: None,
+        server: None,
         player: None,
         covers: Covers::default(),
         times: FrameTimes::default(),

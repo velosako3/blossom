@@ -7,8 +7,9 @@ use std::time::Duration;
 use blossom_ui::glass::Quality;
 
 pub const USAGE: &str = "\
-blossom-m0 --base URL [options]
-  --base URL          where /cover/N and /audio come from (see m0-server)
+blossom-m0 [--base URL] [options]
+  --base URL          where /cover/N and /audio come from (see m0-server); without it, the covers and the track
+                      next to this program are used
   --play              play the stream
   --covers N          cards in the grid (default 200)
   --sweep             scroll through the whole grid once
@@ -33,7 +34,7 @@ pub enum Backend {
 
 #[derive(Debug)]
 pub struct Options {
-    pub base: String,
+    pub base: Option<String>,
     pub play: bool,
     pub covers: usize,
     pub sweep: bool,
@@ -55,7 +56,7 @@ impl Options {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         const MB: usize = 1024 * 1024;
         let mut options = Self {
-            base: String::new(),
+            base: None,
             play: false,
             covers: 200,
             sweep: false,
@@ -72,11 +73,16 @@ impl Options {
             screenshot: None,
             exit_after: None,
         };
-        let mut args = args.into_iter();
+        let mut args = args.into_iter().peekable();
+        if args.peek().is_none() {
+            // Started by double click: everything the scene can do.
+            options.play = true;
+            options.covers = 1_000;
+        }
         while let Some(flag) = args.next() {
             let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
             match flag.as_str() {
-                "--base" => options.base = value()?,
+                "--base" => options.base = Some(value()?),
                 "--play" => options.play = true,
                 "--covers" => options.covers = number(&value()?)?,
                 "--sweep" => options.sweep = true,
@@ -111,9 +117,6 @@ impl Options {
                 "--exit-after" => options.exit_after = Some(Duration::from_secs(number(&value()?)?)),
                 other => return Err(format!("unknown option {other}")),
             }
-        }
-        if options.base.is_empty() {
-            return Err("--base is required".into());
         }
         Ok(options)
     }
