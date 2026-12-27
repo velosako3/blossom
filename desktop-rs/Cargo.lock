@@ -224,6 +224,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "blossom-player"
+version = "0.3.1"
+dependencies = [
+ "blossom-audio",
+ "blossom-sources",
+ "reqwest",
+]
+
+[[package]]
 name = "blossom-shell"
 version = "0.3.1"
 dependencies = [

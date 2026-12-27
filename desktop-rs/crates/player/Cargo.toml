@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "blossom-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+blossom-audio = { path = "../blossom-audio" }
+blossom-sources = { path = "../sources" }
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking"] }
