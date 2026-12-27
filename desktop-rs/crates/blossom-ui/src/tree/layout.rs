@@ -8,14 +8,14 @@ use skia_safe::Rect;
 use taffy::compute_leaf_layout;
 use taffy::prelude::*;
 
-use super::{Element, Id, List, Theme, Tree, child_id};
+use super::{Element, Id, List, Strip, Theme, Tree, child_id};
 use crate::color::Rgba;
 use crate::glass::{Glass, tint_alpha};
 use crate::text::Type;
 use crate::view::{self, Direction, Kind, Length, View};
 
-/// Text, size and weight in bits, colour, width in bits, lines.
-pub(super) type LabelKey = (Rc<str>, [u32; 4], Rgba, u32, usize);
+/// Text, size and weight in bits, colour, width in bits, lines, whether centred.
+pub(super) type LabelKey = (Rc<str>, [u32; 4], Rgba, u32, usize, bool);
 
 /// Text taffy asks the size of.
 struct Text {
@@ -23,6 +23,7 @@ struct Text {
     kind: Type,
     color: Rgba,
     max_lines: usize,
+    center: bool,
 }
 
 /// Half up, as Kotlin's `roundToInt`, forgiving what taffy's additions lose.
@@ -61,8 +62,13 @@ impl<M: Clone> Tree<M> {
 
     fn build(&self, taffy: &mut TaffyTree<Text>, view: &View<M>, parent: Option<Direction>) -> NodeId {
         let style = style(&self.theme, &view.layout, parent);
-        if let Kind::Text { text, kind, color, max_lines } = &view.kind {
-            let text = Text { text: text.clone(), kind: *kind, color: *color, max_lines: *max_lines };
+        if let Kind::Input(input) = &view.kind {
+            // As high as its line, however long the text is.
+            let text = Text { text: "".into(), kind: input.kind, color: input.color, max_lines: 1, center: false };
+            return taffy.new_leaf_with_context(style, text).expect("node");
+        }
+        if let Kind::Text { text, kind, color, max_lines, center } = &view.kind {
+            let text = Text { text: text.clone(), kind: *kind, color: *color, max_lines: *max_lines, center: *center };
             return taffy.new_leaf_with_context(style, text).expect("node");
         }
         let children: Vec<NodeId> = view.children.iter().map(|child| self.build(taffy, child, Some(view.layout.direction))).collect();
@@ -70,11 +76,11 @@ impl<M: Clone> Tree<M> {
     }
 
     fn label(&mut self, text: &Text, max_width: f32) -> Rc<crate::text::Label> {
-        let Text { text, kind, color, max_lines } = text;
+        let Text { text, kind, color, max_lines, center } = text;
         let style = [kind.weight as u32, kind.size.to_bits(), kind.line.to_bits(), kind.tracking.to_bits()];
-        let key = (text.clone(), style, *color, max_width.to_bits(), *max_lines);
+        let key = (text.clone(), style, *color, max_width.to_bits(), *max_lines, *center);
         let (fonts, scale) = (&self.fonts, self.theme.scale);
-        self.labels.entry(key).or_insert_with(|| Rc::new(fonts.lay_out(text, *kind, *color, scale, max_width, *max_lines))).clone()
+        self.labels.entry(key).or_insert_with(|| Rc::new(fonts.lay_out(text, *kind, *color, scale, max_width, *max_lines, *center))).clone()
     }
 
     fn element(&mut self, taffy: &TaffyTree<Text>, node: NodeId, mut view: View<M>, id: Id) -> Element<M> {
@@ -90,8 +96,11 @@ impl<M: Clone> Tree<M> {
         });
         let children = children.collect();
         let element = Element { id, rect, view, label, glass, children };
-        if let Kind::Lazy(_) = element.view.kind {
-            self.open_list(&element);
+        match &element.view.kind {
+            Kind::Lazy(_) => self.open_list(&element),
+            Kind::Strip => self.open_strip(&element),
+            Kind::Input(input) => self.open_input(element.id, input, element.rect.width()),
+            _ => {}
         }
         element
     }
@@ -105,6 +114,17 @@ impl<M: Clone> Tree<M> {
             Some(old) => self.glasses.swap_remove(old),
             None => Glass::new(size, radius * scale, scale, quality, tint),
         }
+    }
+
+    fn open_strip(&mut self, element: &Element<M>) {
+        let layout = &element.view.layout;
+        let (gap, right) = (self.theme.px(layout.gap), self.theme.px(layout.padding.right));
+        let content = element.children.last().map_or(0.0, |last| last.rect.right + right);
+        let item = element.children.first().map_or(0.0, |first| first.rect.width());
+        let list = self.row_of;
+        let strip = self.states.entry(element.id).or_default().strip.get_or_insert_with(Strip::default);
+        *strip = Strip { list, item, gap, count: element.children.len(), view: element.rect.width(), content, ..*strip };
+        strip.offset = strip.offset.min(strip.most()).max(0.0);
     }
 
     fn open_list(&mut self, element: &Element<M>) {
@@ -173,8 +193,10 @@ impl<M: Clone> Tree<M> {
     fn row(&mut self, id: Id, lazy: &view::Lazy<M>, list: &mut List<M>, row: usize) -> i32 {
         if !list.rows.contains_key(&row) {
             let view = (lazy.row)(list.size.0 / self.theme.scale, row);
-            let id = child_id(id, view.key.unwrap_or(row as u64));
+            let (list_id, id) = (id, child_id(id, view.key.unwrap_or(row as u64)));
+            let outer = self.row_of.replace(list_id);
             let element = self.lay_out(view, id, (list.size.0, f32::INFINITY));
+            self.row_of = outer;
             list.rows.insert(row, element);
         }
         list.rows[&row].rect.height() as i32

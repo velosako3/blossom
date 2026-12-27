@@ -58,19 +58,29 @@ struct Hit {
     over: Vec<Id>,
     /// The control a press would reach.
     control: Option<Id>,
+    /// What scrolls there, outermost first.
     lists: Vec<Id>,
+    strips: Vec<Id>,
+    /// A press moves the window.
+    moves_window: bool,
 }
 
 impl<M: Clone> Element<M> {
     /// Takes presses, also while disabled, so that they don't fall through to what is behind.
     fn is_control(&self) -> bool {
-        self.view.on_click.is_some() || matches!(self.view.kind, Kind::Slider(_))
+        self.view.on_click.is_some() || matches!(self.view.kind, Kind::Slider(_) | Kind::Input(_))
     }
 }
 
 impl<M: Clone> Tree<M> {
     pub fn pointer_moved(&mut self, x: f32, y: f32) {
         self.pointer = Some(Point::new(x, y));
+        if self.bar.is_some() {
+            return self.pull_bar();
+        }
+        if self.selecting.is_some() {
+            return self.select_to(x);
+        }
         self.hover();
         if let Some(pressed) = self.pressed.filter(|id| !self.contains(*id, Point::new(x, y))) {
             // Leaving a control lets go of it for good.
@@ -95,14 +105,27 @@ impl<M: Clone> Tree<M> {
     }
 
     pub fn pointer_down(&mut self) {
+        self.pointer_down_again(1);
+    }
+
+    /// `clicks` is 2 for the second press of a double click, and so on.
+    pub fn pointer_down_again(&mut self, clicks: u32) {
         let Some(point) = self.pointer else { return };
-        let Some(control) = self.hit(point).control else { return };
+        let hit = self.hit(point);
+        // A scrollbar takes the press before what is under it.
+        if self.grab_bar(&hit.lists, &hit.strips) {
+            return;
+        }
+        let Some(control) = hit.control else { return };
         let Some((element, _)) = self.find(control) else { return };
         if !element.view.enabled {
             return;
         }
         if let Kind::Slider(_) = element.view.kind {
             self.drag = Some(Drag { id: control, from: point, moving: false });
+        } else if let Kind::Input(_) = element.view.kind {
+            self.focused = Some(control);
+            self.start_selection(control, clicks);
         } else {
             self.pressed = Some(control);
             // Clicking gives the keyboard to the control, as `clickable` does; a slider only takes it from Tab.
@@ -112,6 +135,11 @@ impl<M: Clone> Tree<M> {
     }
 
     pub fn pointer_up(&mut self) {
+        self.selecting = None;
+        if self.bar.take().is_some() {
+            self.dirty = true;
+            return self.hover();
+        }
         if let Some(drag) = self.drag.take() {
             if !drag.moving {
                 self.slide_to(drag.id, drag.from.x);
@@ -129,6 +157,8 @@ impl<M: Clone> Tree<M> {
     pub fn release_all(&mut self) {
         self.pressed = None;
         self.pressed_by_key = None;
+        self.bar = None;
+        self.selecting = None;
         if let Some(drag) = self.drag.take().filter(|drag| drag.moving) {
             self.slider_done(drag.id);
         }
@@ -154,6 +184,11 @@ impl<M: Clone> Tree<M> {
                 self.slider_done(id);
                 true
             }
+            (Kind::Input(input), Key::Enter) => {
+                let message = input.on_submit.clone();
+                self.messages.extend(message);
+                true
+            }
             (_, Key::Enter | Key::Space) if element.view.on_click.is_some() => {
                 self.pressed_by_key.get_or_insert((id, key));
                 self.dirty = true;
@@ -172,16 +207,29 @@ impl<M: Clone> Tree<M> {
     }
 
     pub fn wheel(&mut self, wheel: Wheel) {
+        self.turn(wheel, false);
+    }
+
+    /// The same for a wheel turned with Shift, or a touchpad swiped to the side; left is positive.
+    pub fn wheel_sideways(&mut self, wheel: Wheel) {
+        self.turn(wheel, true);
+    }
+
+    fn turn(&mut self, wheel: Wheel, sideways: bool) {
         let Some(point) = self.pointer else { return };
         let up = match wheel {
             Wheel::Notches(v) | Wheel::Pixels(v) => v > 0.0,
         };
         let moving = self.wheel.list;
-        let lists = self.hit(point).lists;
-        let can = |id: &Id| self.list(*id).is_some_and(|list| if up { list.first > 0 || list.offset > 0 } else { !list.at_end });
+        let hit = self.hit(point);
+        let lists = if sideways { hit.strips } else { hit.lists };
+        let can = |id: &Id| {
+            let list = self.list(*id).is_some_and(|list| if up { list.first > 0 || list.offset > 0 } else { !list.at_end });
+            list || self.strip(*id).is_some_and(|strip| if up { strip.offset > 0.0 } else { strip.offset < strip.most() })
+        };
         // A list that is scrolling keeps the wheel even when it has reached its end.
         let Some(id) = lists.iter().rev().copied().find(|id| moving == Some(*id) || can(id)) else { return };
-        let height = self.list(id).map_or(0.0, |list| list.size.1);
+        let height = self.list(id).map_or_else(|| self.strip(id).map_or(0.0, |strip| strip.view), |list| list.size.1);
         let delta = match wheel {
             Wheel::Pixels(v) => {
                 self.scroll(id, -v);
@@ -221,8 +269,16 @@ impl<M: Clone> Tree<M> {
         !done
     }
 
-    /// Scrolls a list by pixels, down positive.
+    /// Scrolls a list or a strip by pixels, down or right positive.
     fn scroll(&mut self, id: Id, by: f32) {
+        if let Some(strip) = self.states.get_mut(&id).and_then(|state| state.strip.as_mut()) {
+            strip.rest += by;
+            let whole = if strip.rest.abs() > 0.5 { strip.rest.round() } else { 0.0 };
+            strip.rest -= whole;
+            strip.offset = (strip.offset + whole).clamp(0.0, strip.most());
+            self.dirty |= whole != 0.0;
+            return self.hover();
+        }
         let Some(mut list) = self.states.get_mut(&id).and_then(|state| state.list.take()) else { return };
         list.rest += by;
         let whole = if list.rest.abs() > 0.5 { list.rest.round() } else { 0.0 };
@@ -231,15 +287,20 @@ impl<M: Clone> Tree<M> {
             && let Some(root) = self.root.take()
         {
             list.offset += whole as i32;
-            if let Some(Kind::Lazy(lazy)) = find_view(&root, id).map(|element| &element.view.kind) {
-                self.fill_list(id, lazy, &mut list);
-            }
+            self.refill(&root, id, &mut list);
             self.root = Some(root);
-            self.labels.retain(|_, label| std::rc::Rc::strong_count(label) > 1);
-            self.dirty = true;
         }
         self.states.entry(id).or_default().list = Some(list);
         self.hover();
+    }
+
+    /// Lays out the rows a list shows after it moved.
+    pub(super) fn refill(&mut self, root: &Element<M>, id: Id, list: &mut super::List<M>) {
+        if let Some(Kind::Lazy(lazy)) = find_view(root, id).map(|element| &element.view.kind) {
+            self.fill_list(id, lazy, list);
+        }
+        self.labels.retain(|_, label| std::rc::Rc::strong_count(label) > 1);
+        self.dirty = true;
     }
 
     fn first_list(&self) -> Option<Id> {
@@ -322,13 +383,19 @@ impl<M: Clone> Tree<M> {
         }
     }
 
-    /// Whether the pointer is over something to click.
-    pub fn over_control(&self) -> bool {
-        self.pointer.is_some_and(|point| self.hit(point).control.is_some())
+    /// Whether the pointer is over text to type in, and not over a button in it.
+    pub fn over_text(&self) -> bool {
+        let control = self.pointer.and_then(|point| self.hit(point).control);
+        control.and_then(|id| self.find(id)).is_some_and(|(element, _)| matches!(element.view.kind, Kind::Input(_)))
+    }
+
+    /// Whether a press here moves the window.
+    pub fn over_title_bar(&self) -> bool {
+        self.pointer.map(|point| self.hit(point)).is_some_and(|hit| hit.moves_window && hit.control.is_none())
     }
 
     fn hit(&self, point: Point) -> Hit {
-        let mut hit = Hit { over: Vec::new(), control: None, lists: Vec::new() };
+        let mut hit = Hit { over: Vec::new(), control: None, lists: Vec::new(), strips: Vec::new(), moves_window: false };
         if let Some(root) = &self.root {
             self.hit_from(root, Place::default(), point, &mut hit);
         }
@@ -340,7 +407,7 @@ impl<M: Clone> Tree<M> {
         let place = self.place(element, parent);
         let inside = is_inside(element, place, point);
         let look = &element.view.look;
-        let list = matches!(element.view.kind, Kind::Lazy(_));
+        let list = matches!(element.view.kind, Kind::Lazy(_) | Kind::Strip);
         if !inside && (list || look.radius.is_some() || look.alpha < 1.0) {
             return false;
         }
@@ -350,12 +417,17 @@ impl<M: Clone> Tree<M> {
             hit.over.push(element.id);
         }
         if list {
-            hit.lists.push(element.id);
+            if let Kind::Strip = element.view.kind { &mut hit.strips } else { &mut hit.lists }.push(element.id);
         }
-        let deeper = self.children(element).rev().any(|child| self.hit_from(child, place, point, hit));
-        if !deeper && inside && element.is_control() {
-            hit.control = Some(element.id);
+        hit.moves_window |= inside && element.view.moves_window;
+        let within = self.inside(element, place);
+        let deeper = self.children(element).rev().any(|child| self.hit_from(child, within, point, hit));
+        if !deeper && inside {
+            // What surrounds an input belongs to it: a press on the padding or the icon goes to the text.
+            let input = || element.children.iter().find(|child| matches!(child.view.kind, Kind::Input(_))).map(|input| input.id);
+            hit.control = if element.is_control() { Some(element.id) } else { input() };
         }
+        let taker = taker || (inside && hit.control.is_some());
         debug_assert!(hit.over.len() >= before);
         deeper || taker || list
     }
@@ -364,7 +436,7 @@ impl<M: Clone> Tree<M> {
         self.find(id).is_some_and(|(element, place)| is_inside(element, place, point))
     }
 
-    fn find(&self, id: Id) -> Option<(&Element<M>, Place)> {
+    pub(super) fn find(&self, id: Id) -> Option<(&Element<M>, Place)> {
         let mut found = None;
         self.visit(&mut |element, place| {
             if element.id == id {
@@ -381,6 +453,6 @@ fn is_inside<M>(element: &Element<M>, place: Place, point: Point) -> bool {
 }
 
 /// Lists inside the rows of another list aren't found; blossom's rows that scroll sideways come with the screens.
-fn find_view<M>(element: &Element<M>, id: Id) -> Option<&Element<M>> {
+pub(super) fn find_view<M>(element: &Element<M>, id: Id) -> Option<&Element<M>> {
     if element.id == id { Some(element) } else { element.children.iter().find_map(|child| find_view(child, id)) }
 }

@@ -125,6 +125,7 @@ pub enum Role {
     Button,
     Tab,
     Slider,
+    Text,
 }
 
 /// A list that lays out only the rows in view.
@@ -134,6 +135,8 @@ pub struct Lazy<M> {
     pub gap: f32,
     /// Empty space after the last row.
     pub end: f32,
+    /// A scrollbar along the right edge that ends this much above the bottom. None for no scrollbar.
+    pub bar: Option<f32>,
     /// How many rows there are at a width.
     pub count: Rc<dyn Fn(f32) -> usize>,
     /// The row with a number, for a width.
@@ -148,9 +151,31 @@ pub struct Slider<M> {
     pub on_done: Option<M>,
 }
 
+/// One line of text to type in.
+pub struct Input<M> {
+    pub value: Rc<str>,
+    /// Shown while there is no text, in `quiet`.
+    pub placeholder: Rc<str>,
+    pub kind: Type,
+    pub color: Rgba,
+    pub quiet: Rgba,
+    /// The cursor's colour, and thinner the selection's.
+    pub accent: Rgba,
+    pub on_change: Rc<dyn Fn(String) -> M>,
+    /// Enter.
+    pub on_submit: Option<M>,
+}
+
 pub enum Kind<M> {
     Box,
-    Text { text: Rc<str>, kind: Type, color: Rgba, max_lines: usize },
+    /// `center` is for texts of several lines; a single one is as wide as its letters and is placed by its parent.
+    Text { text: Rc<str>, kind: Type, color: Rgba, max_lines: usize, center: bool },
+    Input(Input<M>),
+    /// A row that scrolls sideways, with a scrollbar below when it is longer than the view. The children are equally
+    /// wide.
+    Strip,
+    /// `CircularProgressIndicator`, turning.
+    Spinner { color: Rgba },
     Icon { icon: Icon, size: f32, tint: Rgba },
     Artwork { url: Option<Rc<str>>, icon_size: f32 },
     Slider(Slider<M>),
@@ -168,6 +193,8 @@ pub struct View<M> {
     pub role: Role,
     pub name: Option<Rc<str>>,
     pub selected: bool,
+    /// Pressing here, where nothing else takes it, moves the window.
+    pub moves_window: bool,
     pub children: Vec<View<M>>,
 }
 
@@ -183,6 +210,7 @@ impl<M> View<M> {
             role: Role::None,
             name: None,
             selected: false,
+            moves_window: false,
             children: Vec::new(),
         }
     }
@@ -292,6 +320,10 @@ impl<M> View<M> {
         self.selected = selected;
         self
     }
+    pub fn moves_window(mut self) -> Self {
+        self.moves_window = true;
+        self
+    }
     /// Tells this element from its siblings when their number or order changes.
     pub fn key(mut self, key: u64) -> Self {
         self.key = Some(key);
@@ -309,13 +341,27 @@ pub fn column<M>(children: Vec<View<M>>) -> View<M> {
     view
 }
 
-/// Text in one style, one line unless [`View::lines`] says otherwise.
+/// One line of text.
 pub fn text<M>(text: impl Into<Rc<str>>, kind: Type, color: Rgba) -> View<M> {
-    View::new(Kind::Text { text: text.into(), kind, color, max_lines: 1 })
+    lines(text, kind, color, 1)
 }
 
 pub fn lines<M>(content: impl Into<Rc<str>>, kind: Type, color: Rgba, max_lines: usize) -> View<M> {
-    View::new(Kind::Text { text: content.into(), kind, color, max_lines })
+    View::new(Kind::Text { text: content.into(), kind, color, max_lines, center: false })
+}
+
+/// Text of any length, each line in the middle.
+pub fn centered<M>(content: impl Into<Rc<str>>, kind: Type, color: Rgba) -> View<M> {
+    // Asked for an unlimited number, Skia would cut the text off after one line.
+    View::new(Kind::Text { text: content.into(), kind, color, max_lines: 1_000, center: true })
+}
+
+pub fn strip<M>(children: Vec<View<M>>) -> View<M> {
+    View { children, ..View::new(Kind::Strip) }.fill_width()
+}
+
+pub fn spinner<M>(color: Rgba) -> View<M> {
+    View::new(Kind::Spinner { color }).size(40.0, 40.0)
 }
 
 pub fn icon<M>(icon: Icon, size: f32, tint: Rgba) -> View<M> {

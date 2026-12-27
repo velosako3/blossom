@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Drawing the elements, with the calls Compose makes for the same modifiers.
 
-use skia_safe::{BlurStyle, Canvas, M44, MaskFilter, Paint, RRect, Rect};
+use skia_safe::{BlurStyle, Canvas, M44, MaskFilter, Paint, RRect, Rect, paint};
 
 use super::{Element, FindImage, Place, THUMB, Tree};
 use crate::glass::sigma;
 use crate::painter::{draw_artwork, draw_slider};
+use crate::motion::{Easing, NANOS_PER_MS};
+use crate::color::Rgba;
 use crate::view::{Kind, Shadow};
 
 /// `Modifier.verticalScroll` and the lazy lists cut rows off above and below, and this many dp to the sides.
@@ -121,6 +123,33 @@ impl<M: Clone> Tree<M> {
                 let thumb = self.states.get(&element.id).and_then(|s| s.thumb.as_ref()).map_or(THUMB, |thumb| thumb.value());
                 draw_slider(canvas, bounds, slider.value, thumb, self.theme.scale, &self.theme.colors);
             }
+            Kind::Input(input) => {
+                canvas.save();
+                canvas.clip_rect(bounds, None, true);
+                self.draw_input(canvas, element.id, input, bounds);
+                canvas.restore();
+            }
+            Kind::Spinner { color } => {
+                let since = self.states.get(&element.id).and_then(|s| s.since).unwrap_or(self.now);
+                draw_spinner(canvas, bounds, ((self.now - since) / NANOS_PER_MS) as f32, *color, self.theme.scale);
+            }
+            Kind::Strip => {
+                canvas.save();
+                let side = self.theme.px(SIDE_ROOM);
+                canvas.clip_rect(bounds.with_outset((0.0, side)), None, true);
+                let within = self.inside(element, place);
+                canvas.translate((-self.strip(element.id).map_or(0.0, |strip| strip.offset), 0.0));
+                for child in &element.children {
+                    // What is out of sight costs nothing.
+                    let left = child.rect.left - self.strip(element.id).map_or(0.0, |strip| strip.offset);
+                    if left < bounds.width() && left + child.rect.width() > 0.0 {
+                        self.draw_element(canvas, child, within, scene);
+                    }
+                }
+                canvas.restore();
+                self.draw_bar(canvas, element);
+                return;
+            }
             Kind::Lazy(_) => {
                 canvas.save();
                 let side = self.theme.px(SIDE_ROOM);
@@ -129,6 +158,7 @@ impl<M: Clone> Tree<M> {
                     self.draw_element(canvas, row, place, scene);
                 }
                 canvas.restore();
+                self.draw_bar(canvas, element);
                 return;
             }
         }
@@ -142,5 +172,41 @@ impl<M: Clone> Tree<M> {
         paint.set_anti_alias(true).set_color(color.skia());
         paint.set_mask_filter(MaskFilter::blur(BlurStyle::Normal, sigma(radius * self.theme.scale), None));
         canvas.draw_rrect(shape.with_offset((0.0, down * self.theme.scale)), &paint);
+    }
+}
+
+/// Material's indeterminate `CircularProgressIndicator` `ms` after it appeared: how far it is turned, and how long
+/// the arc is, in degrees.
+fn spinner_at(ms: f32) -> (f32, f32) {
+    let ms = ms % 6_000.0;
+    let steady = 1_080.0 * ms / 6_000.0;
+    // A quarter turn in 300 ms, then a rest until 1.5 s are over.
+    let quarters = (ms / 1_500.0).floor() + (ms % 1_500.0 / 300.0).min(1.0);
+    let progress = if ms < 3_000.0 { 0.1 + 0.77 * ms / 3_000.0 } else { 0.87 - 0.77 * Easing::Cubic(0.2, 0.0, 0.0, 1.0).at((ms - 3_000.0) / 3_000.0) };
+    (steady + 90.0 * quarters, progress * 360.0)
+}
+
+fn draw_spinner(canvas: &Canvas, bounds: Rect, ms: f32, color: Rgba, scale: f32) {
+    let (turned, sweep) = spinner_at(ms);
+    let stroke = 4.0 * scale;
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true).set_color(color.skia()).set_style(paint::Style::Stroke);
+    paint.set_stroke_width(stroke).set_stroke_cap(paint::Cap::Round);
+    canvas.save();
+    canvas.rotate(turned, Some(bounds.center()));
+    canvas.draw_arc(bounds.with_inset((stroke / 2.0, stroke / 2.0)), 0.0, sweep, false, &paint);
+    canvas.restore();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spinner_at;
+
+    #[test]
+    fn the_spinner_turns_as_materials_keyframes_say() {
+        for (ms, turned, sweep) in [(0.0, 0.0, 36.0), (300.0, 144.0, 63.72), (1_500.0, 360.0, 174.6), (1_650.0, 432.0, 188.46), (3_000.0, 720.0, 313.2), (6_000.0, 0.0, 36.0)] {
+            let (a, b) = spinner_at(ms);
+            assert!((a - turned).abs() < 0.01 && (b - sweep).abs() < 0.01, "{ms}: {a} {b}");
+        }
     }
 }

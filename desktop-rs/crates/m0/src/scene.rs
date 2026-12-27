@@ -68,12 +68,13 @@ fn grid(count: usize, colors: Colors) -> View<Message> {
     let columns = |width: f32| (((width + GAP) / (CARD + GAP)) as usize).max(1);
     let card = move |i: usize| {
         let (title, artist) = (format!("Cover {:03}", i + 1), format!("Artist {:02}", i % 40 + 1));
-        media_card(title.into(), Some(artist.into()), Some(cover(i)), false, CARD, &colors, Message::Play(i))
+        media_card(title.into(), Some(artist.into()), Some(cover(i)), false, CARD, &colors, Message::SkipTo(i))
     };
     View::new(Kind::Lazy(Lazy {
         version: 0,
         gap: GAP,
         end: BAR_SPACE,
+        bar: None,
         count: Rc::new(move |width| count.div_ceil(columns(width))),
         row: Rc::new(move |width, i| {
             let columns = columns(width);

@@ -2,6 +2,8 @@
 //! Lays a [`View`] out, draws it and answers the pointer and the keyboard. Between rebuilds it keeps what belongs to
 //! an element and not to the app: what is hovered, pressed or focused, running animations, scroll positions.
 
+mod bars;
+mod edit;
 mod input;
 mod layout;
 mod paint;
@@ -20,6 +22,7 @@ use crate::painter::Icons;
 use crate::text::{Fonts, Label};
 use crate::theme::{Colors, Palette};
 use crate::view::{Fill, Kind, View};
+pub use edit::Edit;
 pub use input::{Key, Wheel};
 
 /// Which element this is, from its place in the tree and the keys along the way.
@@ -64,11 +67,15 @@ struct State<M> {
     fill: Option<Animated<Rgba>>,
     thumb: Option<Animated<f32>>,
     list: Option<List<M>>,
+    strip: Option<Strip>,
+    typed: Option<edit::Typed>,
+    /// The first frame of something that turns without end.
+    since: Option<i64>,
 }
 
 impl<M> Default for State<M> {
     fn default() -> Self {
-        Self { press: None, fill: None, thumb: None, list: None }
+        Self { press: None, fill: None, thumb: None, list: None, strip: None, typed: None, since: None }
     }
 }
 
@@ -84,6 +91,27 @@ struct List<M> {
     count: usize,
     at_end: bool,
     rows: std::collections::BTreeMap<usize, Element<M>>,
+}
+
+/// Where a row that scrolls sideways is, in pixels.
+#[derive(Clone, Copy, Default)]
+struct Strip {
+    /// The list it is in a row of: it stays where it is while that row is out of view.
+    list: Option<Id>,
+    offset: f32,
+    /// Scrolled but not yet a whole pixel.
+    rest: f32,
+    item: f32,
+    gap: f32,
+    count: usize,
+    view: f32,
+    content: f32,
+}
+
+impl Strip {
+    fn most(&self) -> f32 {
+        (self.content - self.view).max(0.0)
+    }
 }
 
 /// A slider that has the pointer.
@@ -109,7 +137,16 @@ pub struct Tree<M> {
     pressed: Option<Id>,
     pressed_by_key: Option<(Id, Key)>,
     drag: Option<Drag>,
+    bar: Option<bars::Held>,
+    /// The text a selection is being dragged in.
+    selecting: Option<Id>,
     focused: Option<Id>,
+    /// Whether the window has the keyboard.
+    active: bool,
+    /// The list whose row is being laid out.
+    row_of: Option<Id>,
+    /// The time of the last frame.
+    now: i64,
     wheel: input::WheelMotion,
     messages: Vec<M>,
     /// Something looks different from the last frame drawn.
@@ -136,7 +173,12 @@ impl<M: Clone> Tree<M> {
             pressed: None,
             pressed_by_key: None,
             drag: None,
+            bar: None,
+            selecting: None,
             focused: None,
+            active: true,
+            row_of: None,
+            now: 0,
             wheel: input::WheelMotion::default(),
             messages: Vec::new(),
             dirty: true,
@@ -189,7 +231,9 @@ impl<M: Clone> Tree<M> {
     fn forget_missing(&mut self) {
         let mut alive = HashSet::new();
         self.visit(&mut |element, _| _ = alive.insert(element.id));
-        self.states.retain(|id, _| alive.contains(id));
+        self.states.retain(|id, state| alive.contains(id) || state.strip.is_some_and(|strip| strip.list.is_some_and(|list| alive.contains(&list))));
+        self.bar = self.bar.take().filter(|held| alive.contains(&held.id));
+        self.selecting = self.selecting.filter(|id| alive.contains(id));
         self.pressed = self.pressed.filter(|id| alive.contains(id));
         self.pressed_by_key = self.pressed_by_key.filter(|(id, _)| alive.contains(id));
         self.focused = self.focused.filter(|id| alive.contains(id));
@@ -206,8 +250,9 @@ impl<M: Clone> Tree<M> {
     fn visit_from<'a>(&'a self, element: &'a Element<M>, parent: Place, seen: &mut dyn FnMut(&'a Element<M>, Place)) {
         let place = self.place(element, parent);
         seen(element, place);
+        let inside = self.inside(element, place);
         for child in self.children(element) {
-            self.visit_from(child, place, seen);
+            self.visit_from(child, inside, seen);
         }
     }
 
@@ -228,6 +273,16 @@ impl<M: Clone> Tree<M> {
             y: parent.y + parent.scale * (element.rect.top + cy * (1.0 - scale)),
             scale: parent.scale * scale,
         }
+    }
+
+    /// Where its children are measured from: a strip pushes them out to the left.
+    fn inside(&self, element: &Element<M>, place: Place) -> Place {
+        let offset = self.strip(element.id).map_or(0.0, |strip| strip.offset);
+        Place { x: place.x - offset * place.scale, ..place }
+    }
+
+    fn strip(&self, id: Id) -> Option<&Strip> {
+        self.states.get(&id)?.strip.as_ref()
     }
 
     fn press_scale(&self, id: Id) -> f32 {
@@ -254,21 +309,38 @@ impl<M: Clone> Tree<M> {
     /// Covers in view with their size in pixels, top to bottom.
     pub fn artworks(&self) -> Vec<(Rc<str>, i32)> {
         let mut found = Vec::new();
-        self.visit(&mut |element, _| {
-            if let Kind::Artwork { url: Some(url), .. } = &element.view.kind {
-                let wanted = (url.clone(), element.rect.width().max(element.rect.height()) as i32);
-                if !found.contains(&wanted) {
-                    found.push(wanted);
-                }
-            }
-        });
+        if let Some(root) = &self.root {
+            self.artworks_in(root, Place::default(), Rect::from_wh(self.size.0, self.size.1), &mut found);
+        }
         found
+    }
+
+    fn artworks_in(&self, element: &Element<M>, parent: Place, view: Rect, found: &mut Vec<(Rc<str>, i32)>) {
+        let place = self.place(element, parent);
+        let bounds = Rect::from_xywh(place.x, place.y, element.rect.width() * place.scale, element.rect.height() * place.scale);
+        let mut view = view;
+        if let Kind::Lazy(_) | Kind::Strip | Kind::Artwork { .. } = element.view.kind
+            && !view.intersect(bounds)
+        {
+            return;
+        }
+        if let Kind::Artwork { url: Some(url), .. } = &element.view.kind {
+            let wanted = (url.clone(), element.rect.width().max(element.rect.height()) as i32);
+            if !found.contains(&wanted) {
+                found.push(wanted);
+            }
+        }
+        for child in self.children(element) {
+            self.artworks_in(child, self.inside(element, place), view, found);
+        }
     }
 
     /// Moves every animation on to the frame at `now` (nanoseconds of a clock that only goes forward). True while
     /// something still moves and another frame is needed.
     pub fn frame(&mut self, now: i64) -> bool {
+        self.now = now;
         let scrolling = self.step_wheel(now);
+        let blinking = self.blink(now);
         let Some(root) = self.root.take() else { return false };
         let mut moving = false;
         for state in self.states.values_mut() {
@@ -290,7 +362,7 @@ impl<M: Clone> Tree<M> {
         for state in self.states.values() {
             moving |= state.running();
         }
-        moving || scrolling
+        moving || scrolling || blinking
     }
 
     /// Points the animations of an element and all below it at what they should be now.
@@ -314,6 +386,10 @@ impl<M: Clone> Tree<M> {
             if target != THUMB || self.states.contains_key(&id) {
                 self.states.entry(id).or_default().thumb.get_or_insert_with(|| Animated::new(THUMB)).animate_to(target, spring);
             }
+        }
+        if let Kind::Spinner { .. } = element.view.kind {
+            self.states.entry(id).or_default().since.get_or_insert(self.now);
+            self.dirty = true;
         }
         for child in &element.children {
             self.aim(child);
@@ -346,6 +422,7 @@ impl<M: Clone> Tree<M> {
 impl<M> State<M> {
     fn running(&self) -> bool {
         self.press.as_ref().is_some_and(Animated::running) || self.fill.as_ref().is_some_and(Animated::running) || self.thumb.as_ref().is_some_and(Animated::running)
+            || self.since.is_some()
     }
 }
 

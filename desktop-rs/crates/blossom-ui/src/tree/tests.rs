@@ -87,7 +87,7 @@ fn a_slider_follows_a_drag_a_click_and_the_arrows() {
 
 fn list(rows: usize) -> View<Sent> {
     let item = |_, i| row(vec![]).height(40.0).fill_width().on_click(Sent::Click(i));
-    View::new(Kind::Lazy(Lazy { version: 0, gap: 10.0, end: 100.0, count: Rc::new(move |_| rows), row: Rc::new(item) })).fill()
+    View::new(Kind::Lazy(Lazy { version: 0, gap: 10.0, end: 100.0, bar: None, count: Rc::new(move |_| rows), row: Rc::new(item) })).fill()
 }
 
 fn click_at(tree: &mut Tree<Sent>, y: f32) -> Vec<Sent> {
@@ -147,4 +147,149 @@ fn an_element_keeps_its_state_when_the_view_is_rebuilt() {
     tree.show(row(vec![view("Two")]).fill());
     tree.pointer_up();
     assert_eq!(tree.take_messages(), [Sent::Click(1)]);
+}
+
+fn field(value: &str) -> View<String> {
+    crate::components::text_field(value.into(), "Search".into(), crate::icons::SEARCH, None, &DARK, |text| text, Some("Enter".into()))
+}
+
+fn field_tree(value: &str) -> Tree<String> {
+    let theme = Theme { colors: DARK, palette: DEFAULT_PALETTE, quality: Quality::Off, reduce_motion: true, scale: 1.0 };
+    let mut tree = Tree::new(theme, (300.0, 60.0));
+    tree.show(row(vec![field(value)]).fill());
+    tree
+}
+
+#[test]
+fn typing_edits_the_text_and_tells_the_app_what_it_is_now() {
+    let mut tree = field_tree("");
+    assert!(!tree.typing());
+    tree.pointer_moved(5.0, 24.0);
+    assert!(tree.over_text(), "the edge of the field belongs to the text");
+    tree.pointer_down();
+    tree.pointer_up();
+    assert!(tree.typing());
+    // The keys come faster than the app can show the text again.
+    for text in ["h", "é", "👩‍👩‍👧 ok\n"] {
+        tree.type_text(text);
+    }
+    assert_eq!(tree.take_messages(), ["h", "hé", "hé👩‍👩‍👧 ok"]);
+    tree.show(row(vec![field("hé👩‍👩‍👧 ok")]).fill());
+    assert!(tree.typing(), "showing the same text again leaves the cursor alone");
+    tree.edit(Edit::WordLeft, false);
+    tree.edit(Edit::Left, false);
+    tree.edit(Edit::Backspace, false);
+    assert_eq!(tree.take_messages(), ["hé ok"], "a family is one character");
+    tree.edit(Edit::Start, true);
+    assert_eq!(tree.selected_text(), Some("hé"));
+    tree.type_text("I'm");
+    assert_eq!(tree.take_messages(), ["I'm ok"]);
+    tree.edit(Edit::Undo, false);
+    tree.edit(Edit::Redo, false);
+    tree.edit(Edit::SelectAll, false);
+    tree.edit(Edit::Delete, false);
+    assert_eq!(tree.take_messages(), ["hé ok", "I'm ok", ""]);
+    tree.edit(Edit::Backspace, false);
+    assert!(tree.take_messages().is_empty(), "nothing changed");
+    tree.key_down(Key::Enter);
+    assert_eq!(tree.take_messages(), ["Enter"]);
+    assert!(!tree.key_down(Key::Left), "arrows are for the text, not for a control");
+}
+
+#[test]
+fn the_pointer_places_the_cursor_and_selects() {
+    let mut tree = field_tree("one two three");
+    let place = |tree: &mut Tree<String>, x: f32, clicks| {
+        tree.pointer_moved(x, 24.0);
+        tree.pointer_down_again(clicks);
+    };
+    place(&mut tree, 290.0, 1);
+    tree.pointer_moved(0.0, 24.0);
+    assert_eq!(tree.selected_text(), Some("one two three"));
+    tree.pointer_up();
+    // The text starts at 46: 16 of padding, a 20 wide icon and a gap of 10.
+    place(&mut tree, 50.0, 1);
+    tree.pointer_up();
+    place(&mut tree, 50.0, 2);
+    tree.pointer_up();
+    assert_eq!(tree.selected_text(), Some("one"));
+    place(&mut tree, 50.0, 3);
+    assert_eq!(tree.selected_text(), Some("one two three"));
+}
+
+#[test]
+fn an_input_method_composes_before_it_types() {
+    let mut tree = field_tree("ab");
+    tree.focus_input();
+    tree.edit(Edit::Left, false);
+    tree.compose("にh");
+    assert!(tree.take_messages().is_empty());
+    let composing = tree.cursor_area().unwrap().left;
+    tree.compose("");
+    assert!(tree.cursor_area().unwrap().left < composing);
+    tree.type_text("日");
+    assert_eq!(tree.take_messages(), ["a日b"]);
+}
+
+/// Twenty cards of 100 with gaps of 10 in 300 pixels, in the second row of a list.
+fn strips() -> Tree<Sent> {
+    let card = |i| row(vec![]).size(100.0, 40.0).on_click(Sent::Click(i));
+    let list = View::new(Kind::Lazy(Lazy {
+        version: 0,
+        gap: 0.0,
+        end: 0.0,
+        bar: Some(20.0),
+        count: Rc::new(|_| 50),
+        row: Rc::new(move |_, i| if i == 1 { crate::view::strip((0..20).map(card).collect()).gap(10.0).edges(15.0, 0.0, 15.0, 20.0) } else { row(vec![]).fill_width().height(60.0) }),
+    }));
+    tree((300.0, 200.0), list.fill())
+}
+
+fn click(tree: &mut Tree<Sent>, x: f32, y: f32) -> Vec<Sent> {
+    tree.pointer_moved(x, y);
+    tree.pointer_down();
+    tree.pointer_up();
+    tree.take_messages()
+}
+
+#[test]
+fn a_row_scrolls_sideways_and_remembers_where_it_was() {
+    let mut tree = strips();
+    assert_eq!(click(&mut tree, 20.0, 80.0), [Sent::Click(0)]);
+    tree.wheel_sideways(Wheel::Pixels(-220.0));
+    assert_eq!(click(&mut tree, 20.0, 80.0), [Sent::Click(2)]);
+    tree.wheel_sideways(Wheel::Pixels(-10_000.0));
+    assert_eq!(click(&mut tree, 270.0, 80.0), [Sent::Click(19)], "it ends with the last card and the padding");
+    // The upright wheel is for the list around it.
+    tree.wheel(Wheel::Pixels(-500.0));
+    tree.show(row(vec![]).fill());
+    let mut tree = strips();
+    tree.wheel_sideways(Wheel::Pixels(-220.0));
+    assert!(click(&mut tree, 20.0, 20.0).is_empty());
+    tree.pointer_moved(20.0, 80.0);
+    tree.wheel_sideways(Wheel::Pixels(-220.0));
+    tree.wheel(Wheel::Pixels(-500.0));
+    assert!(click(&mut tree, 20.0, 80.0).is_empty());
+    tree.wheel(Wheel::Pixels(500.0));
+    assert_eq!(click(&mut tree, 20.0, 80.0), [Sent::Click(2)]);
+}
+
+#[test]
+fn scrollbars_can_be_dragged_and_clicked() {
+    let mut tree = strips();
+    // The thumb of the list is 32 long at the least, on a bar of 180.
+    tree.pointer_moved(295.0, 5.0);
+    tree.pointer_down();
+    tree.pointer_moved(295.0, 1_000.0);
+    assert!(!tree.scroll_by(0.0), "at the end");
+    tree.pointer_moved(295.0, 5.0);
+    tree.pointer_up();
+    assert!(tree.take_messages().is_empty());
+    // The one of the row lies in the padding under the cards.
+    tree.pointer_moved(200.0, 115.0);
+    tree.pointer_down();
+    tree.pointer_moved(1_000.0, 115.0);
+    tree.pointer_up();
+    assert!(tree.take_messages().is_empty());
+    assert_eq!(click(&mut tree, 270.0, 80.0), [Sent::Click(19)]);
 }

@@ -54,10 +54,10 @@ pub fn tune_allocator() {}
 
 /// A message box, for a start by double click, which has no console to print to.
 #[cfg(windows)]
-pub fn show_error(text: &str) {
+pub fn show_error(title: &str, text: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MessageBoxW};
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (text, title) = (wide(text), wide("blossom M0"));
+    let (text, title) = (wide(text), wide(title));
     // SAFETY: both strings end in a zero and outlive the call.
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
 }

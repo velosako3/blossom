@@ -213,13 +213,9 @@ dependencies = [
  "blossom-audio",
  "blossom-shell",
  "blossom-ui",
- "glutin",
- "glutin-winit",
- "libc",
+ "blossom-window",
  "reqwest",
  "skia-safe",
- "softbuffer",
- "windows-sys 0.61.2",
  "winit",
 ]
 
@@ -236,6 +232,7 @@ dependencies = [
 name = "blossom-shell"
 version = "0.3.1"
 dependencies = [
+ "blossom-sources",
  "blossom-ui",
 ]
 
@@ -256,7 +253,22 @@ version = "0.3.1"
 dependencies = [
  "skia-safe",
  "taffy",
+ "unicode-segmentation",
  "windows",
+]
+
+[[package]]
+name = "blossom-window"
+version = "0.3.1"
+dependencies = [
+ "blossom-ui",
+ "glutin",
+ "glutin-winit",
+ "libc",
+ "skia-safe",
+ "softbuffer",
+ "windows-sys 0.61.2",
+ "winit",
 ]
 
 [[package]]

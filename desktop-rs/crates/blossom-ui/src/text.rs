@@ -3,8 +3,8 @@
 
 use skia_safe::font::Edging;
 use skia_safe::font_style::{Slant, Weight, Width};
-use skia_safe::textlayout::{FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, TextHeightBehavior, TextStyle, TypefaceFontProvider};
-use skia_safe::{Canvas, FontHinting, FontMgr, FontStyle, SurfaceProps, Typeface};
+use skia_safe::textlayout::{FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, RectHeightStyle, RectWidthStyle, TextAlign, TextHeightBehavior, TextStyle, TypefaceFontProvider};
+use skia_safe::{Canvas, FontHinting, FontMgr, FontStyle, Rect, SurfaceProps, Typeface};
 
 use crate::color::Rgba;
 
@@ -98,7 +98,8 @@ impl Fonts {
     }
 
     /// Lays `text` out in at most `max_width` pixels and `max_lines` lines, ellipsized when it doesn't fit.
-    pub fn lay_out(&self, text: &str, kind: Type, color: Rgba, scale: f32, max_width: f32, max_lines: usize) -> Label {
+    #[allow(clippy::too_many_arguments)]
+    pub fn lay_out(&self, text: &str, kind: Type, color: Rgba, scale: f32, max_width: f32, max_lines: usize, center: bool) -> Label {
         let size = kind.size * scale;
         let mut style = TextStyle::new();
         style
@@ -120,6 +121,9 @@ impl Fonts {
             .set_text_height_behavior(TextHeightBehavior::DisableAll)
             .set_replace_tab_characters(true)
             .set_apply_rounding_hack(false);
+        if center {
+            paragraph_style.set_text_align(TextAlign::Center);
+        }
         let mut builder = ParagraphBuilder::new(&paragraph_style, &self.collection);
         builder.push_style(&style).add_text(text);
         let mut paragraph = builder.build();
@@ -140,6 +144,23 @@ pub struct Label {
 }
 
 impl Label {
+    /// The left end of the letter at `at` (in UTF-16 units), or the end of the text.
+    pub fn caret(&self, at: usize) -> f32 {
+        let next = self.paragraph.get_rects_for_range(at..at + 1, RectHeightStyle::Max, RectWidthStyle::Tight);
+        let before = || self.paragraph.get_rects_for_range(0..at, RectHeightStyle::Max, RectWidthStyle::Tight);
+        next.first().map(|b| b.rect.left).or_else(|| before().last().map(|b| b.rect.right)).unwrap_or(0.0)
+    }
+
+    /// Between which letters `x` is, in UTF-16 units.
+    pub fn at(&self, x: f32) -> usize {
+        self.paragraph.get_glyph_position_at_coordinate((x, self.height / 2.0)).position.max(0) as usize
+    }
+
+    /// What a selection of these UTF-16 units covers.
+    pub fn covers(&self, range: std::ops::Range<usize>) -> Vec<Rect> {
+        self.paragraph.get_rects_for_range(range, RectHeightStyle::Max, RectWidthStyle::Tight).into_iter().map(|b| b.rect).collect()
+    }
+
     pub fn draw(&self, canvas: &Canvas, x: f32, y: f32) {
         self.paragraph.paint(canvas, (x + self.shift, y));
     }

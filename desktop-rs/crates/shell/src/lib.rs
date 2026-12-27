@@ -2,6 +2,7 @@
 //! The window's content: what there is to show ([`model`]) and how it looks ([`shell`]).
 
 pub mod model;
+pub mod screens;
 pub mod shell;
 /// The app's texts by the names they have in `strings.xml`.
 pub mod strings {

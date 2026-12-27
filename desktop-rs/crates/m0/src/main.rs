@@ -4,8 +4,6 @@
 mod demo;
 mod loader;
 mod options;
-mod process;
-mod renderer;
 
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -15,10 +13,11 @@ use blossom_audio::{Decoder, HttpRangeReader, Player};
 use blossom_m0::scene::{CARD, Look, Scene};
 use blossom_ui::background::{STILL_PHASE, phase_at};
 use blossom_ui::tree::Wheel;
+use blossom_window::process;
+use blossom_window::renderer::Renderer;
 use demo::Server;
 use loader::{Loader, Request};
 use options::{Backend, Options, USAGE};
-use renderer::Renderer;
 use skia_safe::{EncodedImageFormat, Image};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -256,7 +255,7 @@ fn check(event_loop: &ActiveEventLoop, result: Result<(), Box<dyn Error>>) {
         eprintln!("{e}");
         #[cfg(windows)]
         if std::env::args_os().len() == 1 {
-            process::show_error(&e.to_string());
+            process::show_error("blossom M0", &e.to_string());
         }
         event_loop.exit();
     }

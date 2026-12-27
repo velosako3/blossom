@@ -7,7 +7,7 @@ use crate::color::Rgba;
 use crate::icons::Icon;
 use crate::text::{BODY_LARGE, BODY_MEDIUM, BODY_SMALL, LABEL_LARGE, LABEL_MEDIUM, TITLE_SMALL};
 use crate::theme::{Colors, RADIUS_FULL, RADIUS_SMALL};
-use crate::view::{Align, Fill, Kind, Role, Shadow, Slider, View, artwork, column, icon, lines, row, text};
+use crate::view::{Align, Fill, Input, Kind, Role, Shadow, Slider, View, artwork, column, icon, lines, row, text};
 
 /// `GlassIconButton`.
 pub struct IconButton<M> {
@@ -109,14 +109,14 @@ pub fn media_card<M>(title: Rc<str>, subtitle: Option<Rc<str>>, cover: Option<Rc
     column(children).width(width).press_scale(0.95).on_click(on_click).role(Role::Button, title)
 }
 
-/// `MediaRow`: a 48 dp cover, two lines of text, a time and more controls at the end.
-pub fn media_row<M>(title: Rc<str>, subtitle: Option<Rc<str>>, cover: Option<Rc<str>>, time: Option<Rc<str>>, trailing: Vec<View<M>>, colors: &Colors, on_click: M) -> View<M> {
+/// `GlassListItem`: something before two lines of text, and something after them.
+pub fn list_item<M>(title: Rc<str>, subtitle: Option<Rc<str>>, leading: Option<View<M>>, trailing: Vec<View<M>>, colors: &Colors, on_click: M) -> View<M> {
     let mut words = vec![text(title.clone(), BODY_LARGE, colors.on_surface)];
     words.extend(subtitle.map(|subtitle| text(subtitle, BODY_MEDIUM, colors.on_surface_variant)));
-    let mut end: Vec<View<M>> = time.map(|time| text(time, LABEL_MEDIUM, colors.on_surface_variant)).into_iter().collect();
-    end.extend(trailing);
     let touched = wash(colors, 0.08, 0.08);
-    row(vec![artwork(cover, 8.0, 24.0).size(48.0, 48.0), column(words).weight(1.0), row(end).cross(Align::Center)])
+    let mut children: Vec<View<M>> = leading.into_iter().collect();
+    children.extend([column(words).weight(1.0), row(trailing).cross(Align::Center)]);
+    row(children)
         .fill_width()
         .min_height(56.0)
         .padding(12.0, 8.0)
@@ -126,6 +126,35 @@ pub fn media_row<M>(title: Rc<str>, subtitle: Option<Rc<str>>, cover: Option<Rc<
         .background(Fill { rest: Rgba::TRANSPARENT, hover: touched, focus: touched, press: wash(colors, 0.14, 0.14), animated: false })
         .on_click(on_click)
         .role(Role::Button, title)
+}
+
+/// `MediaRow`: a list item with a 48 dp cover, a time and more controls at the end.
+pub fn media_row<M>(title: Rc<str>, subtitle: Option<Rc<str>>, cover: Option<Rc<str>>, time: Option<Rc<str>>, trailing: Vec<View<M>>, colors: &Colors, on_click: M) -> View<M> {
+    let mut end: Vec<View<M>> = time.map(|time| text(time, LABEL_MEDIUM, colors.on_surface_variant)).into_iter().collect();
+    end.extend(trailing);
+    list_item(title, subtitle, Some(artwork(cover, 8.0, 24.0).size(48.0, 48.0)), end, colors, on_click)
+}
+
+/// The same for a person, whose picture is round.
+pub fn artist_row<M>(name: Rc<str>, cover: Option<Rc<str>>, colors: &Colors, on_click: M) -> View<M> {
+    list_item(name, None, Some(artwork(cover, RADIUS_FULL, 24.0).size(48.0, 48.0)), Vec::new(), colors, on_click)
+}
+
+/// `GlassTextField` with an icon before the text and perhaps a button after it.
+pub fn text_field<M>(value: Rc<str>, placeholder: Rc<str>, leading: Icon, trailing: Option<View<M>>, colors: &Colors, on_change: impl Fn(String) -> M + 'static, on_submit: Option<M>) -> View<M> {
+    let input = Input {
+        value,
+        placeholder: placeholder.clone(),
+        kind: BODY_LARGE,
+        color: colors.on_surface,
+        quiet: colors.on_surface_variant,
+        accent: colors.accent,
+        on_change: Rc::new(on_change),
+        on_submit,
+    };
+    let mut children = vec![icon(leading, 20.0, colors.on_surface_variant), View::new(Kind::Input(input)).weight(1.0).role(Role::Text, placeholder)];
+    children.extend(trailing);
+    row(children).fill_width().min_height(48.0).padding(16.0, 0.0).gap(10.0).cross(Align::Center).glass(RADIUS_FULL, false)
 }
 
 /// "3:45" or "1:02:03".
