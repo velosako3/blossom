@@ -78,7 +78,7 @@ fn glass_scene(quality: Quality, dark: bool) -> Image {
         ] {
             canvas.save();
             canvas.translate((x, y));
-            Glass::new((w, h), radius, 1.0, quality, tint).draw(canvas, (x, y), &|c| busy_shapes(c, size), &|_| {});
+            Glass::new((w, h), radius, false, 1.0, quality, tint).draw(canvas, (x, y), &|c| busy_shapes(c, size), &|_| {});
             canvas.restore();
         }
     })

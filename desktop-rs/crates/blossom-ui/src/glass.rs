@@ -63,6 +63,8 @@ pub struct Glass {
     scale: f32,
     shape: RRect,
     radius: f32,
+    /// Round only at the top.
+    top_only: bool,
     /// How far the sampled backdrop reaches past the panel.
     padding: f32,
     backdrop: Paint,
@@ -72,10 +74,10 @@ pub struct Glass {
 
 impl Glass {
     /// `size` and `radius` in pixels; `scale` is pixels per dp; `tint` carries its final alpha (see [`tint_alpha`]).
-    pub fn new(size: (f32, f32), radius: f32, scale: f32, quality: Quality, tint: Rgba) -> Self {
+    pub fn new(size: (f32, f32), radius: f32, top_only: bool, scale: f32, quality: Quality, tint: Rgba) -> Self {
         let (w, h) = size;
         let radius = radius.min(w.min(h) / 2.0);
-        let shape = RRect::new_rect_xy(Rect::from_wh(w, h), radius, radius);
+        let shape = rounded(Rect::from_wh(w, h), radius, top_only);
         let mut glass = Self {
             size,
             quality,
@@ -83,6 +85,7 @@ impl Glass {
             scale,
             shape,
             radius,
+            top_only,
             padding: 0.0,
             backdrop: Paint::default(),
             highlight: Paint::default(),
@@ -99,8 +102,8 @@ impl Glass {
     }
 
     /// Whether [`Glass::new`] with the same arguments would give the same panel.
-    pub fn fits(&self, size: (f32, f32), radius: f32, quality: Quality, tint: Rgba) -> bool {
-        self.size == size && self.radius == radius.min(size.0.min(size.1) / 2.0) && self.quality == quality && self.tint == tint
+    pub fn fits(&self, size: (f32, f32), radius: f32, top_only: bool, quality: Quality, tint: Rgba) -> bool {
+        self.size == size && self.top_only == top_only && self.radius == radius.min(size.0.min(size.1) / 2.0) && self.quality == quality && self.tint == tint
     }
 
     /// `vibrancy(); blur(); lens()` and the padding those leave.
@@ -118,7 +121,8 @@ impl Glass {
         let mut set = |name: &str, v: &[f32]| shader.set_uniform_float(name, v).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         set("size", &[self.size.0, self.size.1]);
         set("offset", &[-padding, -padding]);
-        set("cornerRadii", &[self.radius; 4]);
+        let bottom = if self.top_only { 0.0 } else { self.radius };
+        set("cornerRadii", &[self.radius, self.radius, bottom, bottom]);
         set("refractionHeight", &[height]);
         set("refractionAmount", &[-LENS_AMOUNT * self.scale]);
         set("depthEffect", &[1.0]);
@@ -252,9 +256,15 @@ impl Glass {
             .set_color(Rgba::WHITE.with_alpha(HAIRLINE_ALPHA).skia());
         let inner = Rect::from_wh(self.size.0, self.size.1).with_inset((stroke / 2.0, stroke / 2.0));
         let r = (self.radius - stroke / 2.0).max(0.0);
-        canvas.draw_rrect(RRect::new_rect_xy(inner, r, r), &hairline);
+        canvas.draw_rrect(rounded(inner, r, self.top_only), &hairline);
         canvas.restore();
     }
+}
+
+/// A rectangle with round corners, or only those at the top.
+pub(crate) fn rounded(rect: Rect, radius: f32, top_only: bool) -> RRect {
+    let bottom = if top_only { 0.0 } else { radius };
+    RRect::new_rect_radii(rect, &[(radius, radius).into(), (radius, radius).into(), (bottom, bottom).into(), (bottom, bottom).into()])
 }
 
 /// Until Skia is told to draw, every layer holds a texture of its own. After that the next layers take those over, which

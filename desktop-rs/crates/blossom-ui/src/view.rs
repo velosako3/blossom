@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::color::Rgba;
 use crate::icons::Icon;
+use crate::motion::Spec;
 use crate::text::Type;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -48,6 +49,10 @@ pub struct Layout {
     pub height: Length,
     pub min_height: f32,
     pub max_width: Option<f32>,
+    /// As large a square as fits, in the middle, with sides of this many dp at most.
+    pub square: Option<f32>,
+    /// Gives way when there is too little room, even with a size of its own.
+    pub shrink: bool,
     /// Share of the space the unweighted siblings leave, as `Modifier.weight`.
     pub weight: f32,
     pub padding: Edges,
@@ -98,11 +103,29 @@ pub struct Shadow {
     pub color: Rgba,
 }
 
+/// `AnimatedVisibility`: how something shows up, and how it goes once it is no longer in the view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Appear {
+    pub how: How,
+    pub enter: Spec,
+    pub exit: Spec,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum How {
+    Fade,
+    /// In from below by its own height, and out the same way.
+    Rise,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     pub glass: Option<Panel>,
     /// Corner radius of the glass, or of the clip when there is no glass.
     pub radius: Option<f32>,
+    /// Only the corners at the top are round.
+    pub top_only: bool,
+    pub appear: Option<Appear>,
     pub fill: Option<Fill>,
     pub shadow: Option<Shadow>,
     pub alpha: f32,
@@ -114,7 +137,7 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { glass: None, radius: None, fill: None, shadow: None, alpha: 1.0, press_scale: 1.0, page: false }
+        Self { glass: None, radius: None, top_only: false, appear: None, fill: None, shadow: None, alpha: 1.0, press_scale: 1.0, page: false }
     }
 }
 
@@ -164,6 +187,31 @@ pub struct Input<M> {
     pub on_change: Rc<dyn Fn(String) -> M>,
     /// Enter.
     pub on_submit: Option<M>,
+    /// The keyboard went elsewhere.
+    pub on_blur: Option<M>,
+    /// Takes the keyboard when it shows up.
+    pub focus: bool,
+    /// In the middle, and on as many lines as it needs, instead of on one that scrolls.
+    pub center: bool,
+    pub wrap: bool,
+}
+
+/// What only some controls do.
+pub struct More<M> {
+    /// Held for half a second; there is no click then.
+    pub on_hold: Option<M>,
+    /// The Delete or Backspace key.
+    pub on_delete: Option<M>,
+    pub handle: Option<Handle<M>>,
+}
+
+/// Dragging this carries the row of the list it is in to another place.
+pub struct Handle<M> {
+    /// The rows that can trade places.
+    pub rows: std::ops::Range<usize>,
+    /// The row is now at another place, from and to. Sent on the way.
+    pub on_move: Rc<dyn Fn(usize, usize) -> M>,
+    pub on_drop: M,
 }
 
 pub enum Kind<M> {
@@ -195,6 +243,9 @@ pub struct View<M> {
     pub selected: bool,
     /// Pressing here, where nothing else takes it, moves the window.
     pub moves_window: bool,
+    /// Keeps the keyboard to itself while it is there.
+    pub modal: bool,
+    pub more: Option<Box<More<M>>>,
     pub children: Vec<View<M>>,
 }
 
@@ -211,6 +262,8 @@ impl<M> View<M> {
             name: None,
             selected: false,
             moves_window: false,
+            modal: false,
+            more: None,
             children: Vec::new(),
         }
     }
@@ -243,6 +296,14 @@ impl<M> View<M> {
     }
     pub fn max_width(mut self, dp: f32) -> Self {
         self.layout.max_width = Some(dp);
+        self
+    }
+    pub fn square(mut self, most: f32) -> Self {
+        self.layout.square = Some(most);
+        self.fill()
+    }
+    pub fn shrink(mut self) -> Self {
+        self.layout.shrink = true;
         self
     }
     pub fn weight(mut self, weight: f32) -> Self {
@@ -283,6 +344,15 @@ impl<M> View<M> {
         self.look.radius = Some(radius);
         self
     }
+    /// `RoundedCornerShape(topStart, topEnd)`.
+    pub fn top_only(mut self) -> Self {
+        self.look.top_only = true;
+        self
+    }
+    pub fn appear(mut self, how: How, enter: Spec, exit: Spec) -> Self {
+        self.look.appear = Some(Appear { how, enter, exit });
+        self
+    }
     pub fn background(mut self, fill: Fill) -> Self {
         self.look.fill = Some(fill);
         self
@@ -318,6 +388,25 @@ impl<M> View<M> {
     }
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+    pub fn modal(mut self) -> Self {
+        self.modal = true;
+        self
+    }
+    fn more(&mut self) -> &mut More<M> {
+        self.more.get_or_insert_with(|| Box::new(More { on_hold: None, on_delete: None, handle: None }))
+    }
+    pub fn on_hold(mut self, message: M) -> Self {
+        self.more().on_hold = Some(message);
+        self
+    }
+    pub fn on_delete(mut self, message: M) -> Self {
+        self.more().on_delete = Some(message);
+        self
+    }
+    pub fn handle(mut self, rows: std::ops::Range<usize>, on_move: impl Fn(usize, usize) -> M + 'static, on_drop: M) -> Self {
+        self.more().handle = Some(Handle { rows, on_move: Rc::new(on_move), on_drop });
         self
     }
     pub fn moves_window(mut self) -> Self {

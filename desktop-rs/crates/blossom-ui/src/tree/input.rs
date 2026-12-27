@@ -19,6 +19,8 @@ pub enum Key {
     Right,
     Up,
     Down,
+    /// Delete or Backspace.
+    Delete,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,7 +70,11 @@ struct Hit {
 impl<M: Clone> Element<M> {
     /// Takes presses, also while disabled, so that they don't fall through to what is behind.
     fn is_control(&self) -> bool {
-        self.view.on_click.is_some() || matches!(self.view.kind, Kind::Slider(_) | Kind::Input(_))
+        self.view.on_click.is_some() || matches!(self.view.kind, Kind::Slider(_) | Kind::Input(_)) || self.is_handle()
+    }
+
+    fn is_handle(&self) -> bool {
+        self.view.more.as_ref().is_some_and(|more| more.handle.is_some())
     }
 }
 
@@ -78,8 +84,11 @@ impl<M: Clone> Tree<M> {
         if self.bar.is_some() {
             return self.pull_bar();
         }
+        if self.carry.is_some() {
+            return self.carry_on();
+        }
         if self.selecting.is_some() {
-            return self.select_to(x);
+            return self.select_to(Point::new(x, y));
         }
         self.hover();
         if let Some(pressed) = self.pressed.filter(|id| !self.contains(*id, Point::new(x, y))) {
@@ -123,19 +132,62 @@ impl<M: Clone> Tree<M> {
         }
         if let Kind::Slider(_) = element.view.kind {
             self.drag = Some(Drag { id: control, from: point, moving: false });
+        } else if element.is_handle() {
+            self.pick_up(control);
         } else if let Kind::Input(_) = element.view.kind {
-            self.focused = Some(control);
+            self.set_focus(Some(control));
             self.start_selection(control, clicks);
         } else {
             self.pressed = Some(control);
             // Clicking gives the keyboard to the control, as `clickable` does; a slider only takes it from Tab.
-            self.focused = Some(control);
+            self.set_focus(Some(control));
         }
         self.dirty = true;
     }
 
+    /// Gives the keyboard to an element, or to none.
+    pub(super) fn set_focus(&mut self, id: Option<Id>) {
+        if self.focused == id {
+            return;
+        }
+        if let Some(Kind::Input(input)) = self.focused.and_then(|old| self.find(old)).map(|(element, _)| &element.view.kind) {
+            let message = input.on_blur.clone();
+            self.messages.extend(message);
+        }
+        self.focused = id;
+        self.dirty = true;
+    }
+
+    /// While something modal is there, nothing behind it has the keyboard.
+    pub(super) fn keep_focus_in_modal(&mut self) {
+        let Some(focused) = self.focused else { return };
+        if self.modal().is_some_and(|(modal, _)| find_view(modal, focused).is_none()) && !self.in_modal_list(focused) {
+            self.set_focus(None);
+        }
+    }
+
+    fn in_modal_list(&self, id: Id) -> bool {
+        let mut found = false;
+        if let Some((modal, place)) = self.modal() {
+            self.visit_from(modal, place, &mut |element, _| found |= element.id == id);
+        }
+        found
+    }
+
+    /// What has the keyboard to itself, with the place of its parent.
+    fn modal(&self) -> Option<(&Element<M>, Place)> {
+        fn last<M>(element: &Element<M>) -> Option<&Element<M>> {
+            element.children.iter().rev().find_map(last).or_else(|| Some(element).filter(|element| element.view.modal))
+        }
+        // Only the order of what is in it matters, not where it is.
+        last(self.root.as_ref()?).map(|modal| (modal, Place::default()))
+    }
+
     pub fn pointer_up(&mut self) {
         self.selecting = None;
+        if self.put_down() {
+            return self.hover();
+        }
         if self.bar.take().is_some() {
             self.dirty = true;
             return self.hover();
@@ -159,6 +211,7 @@ impl<M: Clone> Tree<M> {
         self.pressed_by_key = None;
         self.bar = None;
         self.selecting = None;
+        self.put_down();
         if let Some(drag) = self.drag.take().filter(|drag| drag.moving) {
             self.slider_done(drag.id);
         }
@@ -193,6 +246,12 @@ impl<M: Clone> Tree<M> {
                 self.pressed_by_key.get_or_insert((id, key));
                 self.dirty = true;
                 true
+            }
+            (_, Key::Delete) => {
+                let message = element.view.more.as_ref().and_then(|more| more.on_delete.clone());
+                let used = message.is_some();
+                self.messages.extend(message);
+                used
             }
             _ => false,
         }
@@ -270,7 +329,7 @@ impl<M: Clone> Tree<M> {
     }
 
     /// Scrolls a list or a strip by pixels, down or right positive.
-    fn scroll(&mut self, id: Id, by: f32) {
+    pub(super) fn scroll(&mut self, id: Id, by: f32) {
         if let Some(strip) = self.states.get_mut(&id).and_then(|state| state.strip.as_mut()) {
             strip.rest += by;
             let whole = if strip.rest.abs() > 0.5 { strip.rest.round() } else { 0.0 };
@@ -354,23 +413,26 @@ impl<M: Clone> Tree<M> {
 
     fn move_focus(&mut self, forward: bool) -> bool {
         let mut order = Vec::new();
-        self.visit(&mut |element, _| {
-            if element.is_control() && element.view.enabled {
+        let mut seen = |element: &Element<M>, _: Place| {
+            if element.is_control() && !element.is_handle() && element.view.enabled {
                 order.push(element.id);
             }
-        });
+        };
+        match self.modal() {
+            Some((modal, place)) => self.visit_from(modal, place, &mut seen),
+            None => self.visit(&mut seen),
+        }
         let count = order.len();
         if count == 0 {
             return false;
         }
         let at = self.focused.and_then(|id| order.iter().position(|other| *other == id));
-        self.focused = Some(match (at, forward) {
+        self.set_focus(Some(match (at, forward) {
             (Some(at), true) => order[(at + 1) % count],
             (Some(at), false) => order[(at + count - 1) % count],
             (None, true) => order[0],
             (None, false) => order[count - 1],
-        });
-        self.dirty = true;
+        }));
         true
     }
 

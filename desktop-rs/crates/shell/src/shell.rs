@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! `ExpandedShell` and `PlayerBar`: a sidebar, the page, a panel on the right, and the player along the bottom.
 
-use blossom_ui::components::{IconButton, chip, sidebar_item, slider};
+use std::rc::Rc;
+
+use blossom_library::Summary;
+use blossom_ui::components::{IconButton, chip, mosaic, sidebar_entry, sidebar_item, slider};
 use blossom_ui::icons;
 use blossom_ui::text::{BODY_MEDIUM, BODY_SMALL, HEADLINE_MEDIUM, LABEL_MEDIUM, TITLE_SMALL};
 use blossom_ui::theme::{Colors, RADIUS_LARGE};
-use blossom_ui::view::{Align, Overlay, Role, View, artwork, column, icon, row, text};
+use blossom_ui::view::{Align, Kind, Lazy, Overlay, Role, View, artwork, column, icon, row, text};
 
-use crate::model::{Message, Page, Panel, Playback, Repeat};
+use crate::library::covers;
+use crate::model::{Destination, Message, Page, Panel, Playback, Repeat};
 use crate::strings::{app, nowplaying as np};
 
 const EDGE: f32 = 12.0;
@@ -15,18 +19,33 @@ const BAR: f32 = 88.0;
 /// How much of the page's bottom the player bar covers. The page runs under it, so lists end this much earlier.
 pub const BAR_SPACE: f32 = BAR + EDGE;
 
-/// The whole window. `page` is the screen of the current [`Page`], `panel` what the right side shows.
-pub fn shell(current: Page, page: View<Message>, panel: Option<(Panel, View<Message>)>, playback: &Playback, colors: &Colors) -> View<Message> {
-    let mut middle = vec![
-        row(vec![sidebar(current, colors)]).edges(0.0, 0.0, 0.0, BAR_SPACE).fill_height(),
-        column(vec![page.fill()]).weight(1.0).fill_height().page(),
-    ];
-    middle.extend(panel.map(|(panel, content)| right_panel(panel, content, colors)));
-    let bar = player_bar(playback, colors).overlay(Overlay { left: Some(EDGE), right: Some(EDGE), bottom: Some(EDGE), top: None });
-    row(vec![row(middle).fill().gap(EDGE), bar]).fill().padding(EDGE, EDGE)
+/// What the sidebar shows.
+pub struct Sidebar<'a> {
+    pub page: Page,
+    /// None while there is no library.
+    pub playlists: Option<&'a Rc<[Summary]>>,
+    pub version: u64,
+    pub current: &'a Destination,
 }
 
-fn sidebar(current: Page, colors: &Colors) -> View<Message> {
+/// The whole window. `page` is the screen of the current [`Page`], `panel` what the right side shows. The full player
+/// has controls of its own, so there the bar steps aside.
+pub fn shell(side: &Sidebar, page: View<Message>, panel: Option<(Panel, View<Message>)>, playback: &Playback, colors: &Colors) -> View<Message> {
+    let bar_space = if *side.current == Destination::NowPlaying { 0.0 } else { BAR_SPACE };
+    let mut middle = vec![
+        row(vec![sidebar(side, colors)]).edges(0.0, 0.0, 0.0, bar_space).fill_height(),
+        column(vec![page.fill()]).weight(1.0).fill_height().page(),
+    ];
+    middle.extend(panel.map(|(panel, content)| right_panel(panel, content, bar_space, colors)));
+    let mut children = vec![row(middle).fill().gap(EDGE)];
+    if bar_space > 0.0 {
+        children.push(player_bar(playback, colors).overlay(Overlay { left: Some(EDGE), right: Some(EDGE), bottom: Some(EDGE), top: None }));
+    }
+    row(children).fill().padding(EDGE, EDGE)
+}
+
+fn sidebar(side: &Sidebar, colors: &Colors) -> View<Message> {
+    let current = side.page;
     let item = |page: Page, label, chosen, plain| sidebar_item(label, Some(if page == current { chosen } else { plain }), page == current, colors, Message::Go(page));
     column(vec![
         row(vec![text(app::APP_NAME, HEADLINE_MEDIUM, colors.on_surface)]).edges(12.0, 8.0, 0.0, 12.0),
@@ -39,7 +58,7 @@ fn sidebar(current: Page, colors: &Colors) -> View<Message> {
         ])
         .fill_width(),
         row(vec![text(app::NAV_PLAYLISTS, LABEL_MEDIUM, colors.on_surface_variant)]).edges(12.0, 20.0, 0.0, 6.0),
-        row(vec![text(app::NO_PLAYLISTS_YET, BODY_MEDIUM, colors.on_surface_variant)]).padding(12.0, 0.0),
+        side.playlists.map_or_else(|| row(vec![text(app::NO_PLAYLISTS_YET, BODY_MEDIUM, colors.on_surface_variant)]).padding(12.0, 0.0), |all| playlists(all, side, colors)),
     ])
     .width(260.0)
     .fill_height()
@@ -48,13 +67,25 @@ fn sidebar(current: Page, colors: &Colors) -> View<Message> {
     .glass(RADIUS_LARGE, true)
 }
 
-fn right_panel(panel: Panel, content: View<Message>, colors: &Colors) -> View<Message> {
+fn playlists(all: &Rc<[Summary]>, side: &Sidebar, colors: &Colors) -> View<Message> {
+    let open = if let Destination::Own(id) = side.current { Some(id.clone()) } else { None };
+    let (all, count, colors) = (all.clone(), all.len(), *colors);
+    let item = move |i: usize| {
+        let list = &all[i];
+        let selected = open.as_deref() == Some(&*list.id);
+        sidebar_entry(list.name.as_str(), Some(mosaic(&covers(list), 28.0)), selected, &colors, Message::Open(Destination::Own(list.id.as_str().into())))
+    };
+    let lazy = Lazy { version: side.version, gap: 0.0, end: 0.0, bar: Some(0.0), count: Rc::new(move |_| count), row: Rc::new(move |_, i| item(i)) };
+    View::new(Kind::Lazy(lazy)).fill()
+}
+
+fn right_panel(panel: Panel, content: View<Message>, bar_space: f32, colors: &Colors) -> View<Message> {
     let choice = |which, label| chip(label, None, which == panel, colors, Message::ShowPanel(which));
     let inside = column(vec![
         row(vec![choice(Panel::Queue, app::PANEL_QUEUE), choice(Panel::Lyrics, app::PANEL_LYRICS)]).gap(8.0).edges(0.0, 0.0, 0.0, 12.0),
         content.fill(),
     ]);
-    row(vec![row(vec![inside.fill()]).padding(16.0, 16.0).width(360.0).fill_height().glass(RADIUS_LARGE, false)]).edges(0.0, 0.0, 0.0, BAR_SPACE).fill_height()
+    row(vec![row(vec![inside.fill()]).padding(16.0, 16.0).width(360.0).fill_height().glass(RADIUS_LARGE, false)]).edges(0.0, 0.0, 0.0, bar_space).fill_height()
 }
 
 fn player_bar(playback: &Playback, colors: &Colors) -> View<Message> {

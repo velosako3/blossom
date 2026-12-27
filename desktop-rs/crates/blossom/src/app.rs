@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the app knows and does, apart from the window it is in: clicks and answers go in, a view comes out.
 
-use std::collections::HashMap;
+mod library;
+
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -11,11 +13,12 @@ use std::time::{Duration, Instant};
 
 use blossom_audio::HttpRangeReader;
 use blossom_player::{Command, Player, State};
-use blossom_shell::model::{self, Collection, Destination, Load, Message, Navigator, Page, Panel, Playback, Results, Search, SearchTab};
+use blossom_shell::model::{self, Collection, Destination, Load, Message, Navigator, Page, Panel, OwnPlaylist, Playback, Results, Search, SearchTab, Sheet};
 use blossom_shell::strings::app as strings;
-use blossom_shell::{screens, shell::shell};
+use blossom_shell::shell::{Sidebar, shell};
+use blossom_shell::{library as pages, player, screens, sheets};
 use blossom_sources::ytm::{ArtistPage, HomeSection};
-use blossom_sources::{Error, SearchResults, Track, names};
+use blossom_sources::{Error, SearchResults, Track, TrackId, names};
 use blossom_ui::glass::Quality;
 use blossom_ui::theme::{Colors, DARK, LIGHT, Palette};
 use blossom_ui::view::{View, column};
@@ -42,12 +45,14 @@ pub enum Event {
 }
 
 /// Something only the window can do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wish {
     Minimize,
     ToggleMaximize,
     Close,
     FocusSearch,
+    /// Put this on the clipboard.
+    Copy(String),
 }
 
 type ReadyArtist = (Rc<ArtistPage>, Arc<[Track]>);
@@ -55,6 +60,7 @@ type ReadyArtist = (Rc<ArtistPage>, Arc<[Track]>);
 enum Content {
     Collection(Load<Collection>),
     Artist(Load<ReadyArtist>),
+    Own(OwnPlaylist),
 }
 
 struct Services {
@@ -77,6 +83,10 @@ pub struct App {
     /// What was searched for last, and when to search next.
     searched: String,
     search_at: Option<Instant>,
+    shelves: library::Shelves,
+    sheet: Option<Sheet>,
+    /// Songs whose length was written down.
+    learnt: HashSet<TrackId>,
     panel: Option<Panel>,
     state: State,
     volume: f32,
@@ -110,6 +120,9 @@ impl App {
             asked: 0,
             searched: String::new(),
             search_at: None,
+            shelves: library::Shelves::default(),
+            sheet: None,
+            learnt: HashSet::new(),
             panel: None,
             state: State::default(),
             volume: 1.0,
@@ -127,6 +140,9 @@ impl App {
     }
 
     pub fn start(&mut self, data: Option<PathBuf>) -> reqwest::Result<()> {
+        if let Some(folder) = &data {
+            self.open_library(folder);
+        }
         let http = blossom_sources::http_client()?;
         let online = Arc::new(Online::new(http.clone()));
         online.autoplay.store(self.preferences.get("player.autoplay") != Some("false"), Ordering::Relaxed);
@@ -184,7 +200,8 @@ impl App {
             Destination::Album(id) => (Content::Collection(Load::Loading), Address::Album(id.to_string())),
             Destination::Playlist(id) => (Content::Collection(Load::Loading), Address::Playlist(id.to_string())),
             Destination::Artist(id) => (Content::Artist(Load::Loading), Address::Artist(id.to_string())),
-            Destination::Top(_) | Destination::NowPlaying => return,
+            Destination::Own(id) => return self.load_own(id),
+            Destination::Top(_) | Destination::Import | Destination::NowPlaying => return,
         };
         self.pages.insert(destination, content);
         self.version += 1;
@@ -283,11 +300,21 @@ impl App {
     fn player_changed(&mut self) {
         let Some(services) = &self.services else { return };
         let old = std::mem::replace(&mut self.state, services.player.state());
+        self.follow(old);
+        self.listen();
+        self.learn_length();
+    }
+
+    fn follow(&mut self, old: State) {
         if !Arc::ptr_eq(&old.queue, &self.state.queue) || old.index != self.state.index {
             self.queue_version += 1;
         }
-        if std::mem::take(&mut self.sought) || old.current().map(|t| &t.id) != self.state.current().map(|t| &t.id) {
+        let new_song = old.current().map(|t| &t.id) != self.state.current().map(|t| &t.id);
+        if std::mem::take(&mut self.sought) || new_song {
             self.seeking = None;
+        }
+        if new_song {
+            self.look_up_like();
         }
         if self.state.error != old.error {
             if let Some(error) = &self.state.error {
@@ -300,6 +327,7 @@ impl App {
             self.palette_of.clone_from(&cover);
             match cover {
                 Some(url) => {
+                    let Some(services) = &self.services else { return };
                     let send = self.send.clone();
                     services.covers.palette(url, move |url, palette| send(Event::Palette(url, palette)));
                 }
@@ -311,6 +339,8 @@ impl App {
     // Doing
 
     fn go(&mut self, to: Destination) {
+        self.sheet = None;
+        self.save_typed();
         if self.navigator.go(to.clone()) {
             self.pages_changed();
             if !self.pages.contains_key(&to) {
@@ -321,6 +351,7 @@ impl App {
 
     /// Returns whether there was somewhere to go back to.
     fn back(&mut self) -> bool {
+        self.save_typed();
         let went = self.navigator.back();
         if went {
             self.pages_changed();
@@ -377,8 +408,6 @@ impl App {
                 blossom_player::Repeat::All => blossom_player::Repeat::One,
                 blossom_player::Repeat::One => blossom_player::Repeat::Off,
             })),
-            // The button for it isn't there without a library.
-            Message::ToggleLike => {}
             Message::Seeking(to) => (self.seeking, self.sought) = (Some(to), false),
             Message::Seek => {
                 if let Some(to) = self.seeking {
@@ -392,6 +421,8 @@ impl App {
             }
             Message::SkipTo(index) => self.command(Command::SkipTo(index)),
             Message::RemoveFromQueue(index) => self.command(Command::Remove(index)),
+            Message::MoveInQueue { from, to } => self.move_in_queue(from, to),
+            Message::QueueMoved => {}
             Message::PlayAll { tracks, index, shuffle } => {
                 self.found_something();
                 self.command(Command::SetQueue { tracks: tracks.to_vec(), index });
@@ -419,7 +450,27 @@ impl App {
             Message::Minimize => self.wishes.push(Wish::Minimize),
             Message::ToggleMaximize => self.wishes.push(Wish::ToggleMaximize),
             Message::Close => self.wishes.push(Wish::Close),
+            message => self.library_message(message),
         }
+    }
+
+    /// Moves a song here at once; the player follows and then says the same.
+    fn move_in_queue(&mut self, from: usize, to: usize) {
+        let mut queue = self.state.queue.to_vec();
+        if from >= queue.len() || to >= queue.len() {
+            return;
+        }
+        let track = queue.remove(from);
+        queue.insert(to, track);
+        self.state.queue = queue.into();
+        self.state.index = self.state.index.map(|at| match at {
+            at if at == from => to,
+            at if from < at && at <= to => at - 1,
+            at if to <= at && at < from => at + 1,
+            at => at,
+        });
+        self.queue_version += 1;
+        self.command(Command::Move { from, to });
     }
 
     fn show_tab(&mut self, tab: SearchTab) {
@@ -448,9 +499,11 @@ impl App {
         self.wishes.push(Wish::FocusSearch);
     }
 
-    /// Escape closes what lies on top: the player, the panel, then the page.
+    /// Escape closes what lies on top: a sheet, the player, the panel, then the page.
     pub fn escape(&mut self) {
-        if *self.navigator.current() == Destination::NowPlaying {
+        if self.sheet.is_some() {
+            self.sheet = None;
+        } else if *self.navigator.current() == Destination::NowPlaying {
             self.back();
         } else if self.panel.is_some() {
             self.panel = None;
@@ -461,6 +514,7 @@ impl App {
 
     /// Does what is due. True if that changes the view.
     pub fn tick(&mut self, now: Instant) -> bool {
+        self.keep_checkpoint(now);
         let search = self.search_at.is_some_and(|at| now >= at);
         if search {
             self.run_search(false);
@@ -470,7 +524,7 @@ impl App {
 
     /// When [`App::tick`] has something to do.
     pub fn wakes_at(&self) -> Option<Instant> {
-        [self.search_at, self.error_until].into_iter().flatten().min()
+        [self.search_at, self.error_until, self.checkpoint_at()].into_iter().flatten().min()
     }
 
     // Showing
@@ -496,7 +550,7 @@ impl App {
             duration_ms: self.duration_ms(),
             seeking: self.seeking,
             volume: self.volume,
-            liked: None,
+            liked: self.shelves.liked,
         }
     }
 
@@ -508,10 +562,16 @@ impl App {
             (_, Some(Content::Artist(page))) => screens::artist(page, version, colors),
             (Destination::Top(Page::Home), _) => screens::home(&self.home, version, colors),
             (Destination::Top(Page::Search), _) => screens::search(&self.search, version, colors),
-            (Destination::Top(Page::Library), _) => screens::placeholder(strings::NAV_LIBRARY, false, colors),
+            (_, Some(Content::Own(page))) => pages::own_playlist(page, version, colors),
+            (Destination::Top(Page::Library), _) => pages::library(&self.shelves.shown, version, colors),
             (Destination::Top(Page::Stats), _) => screens::placeholder(strings::NAV_STATS, false, colors),
             (Destination::Top(Page::Settings), _) => screens::placeholder(strings::NAV_SETTINGS, false, colors),
-            (_, None) => screens::placeholder(strings::DEST_NOW_PLAYING, true, colors),
+            (Destination::NowPlaying, _) => {
+                let artist = self.state.current().and_then(|track| track.artists.first()?.id.as_deref());
+                player::full_player(&self.playback(), artist, colors)
+            }
+            (Destination::Import, _) => screens::placeholder(strings::DEST_IMPORT, true, colors),
+            (_, None) => screens::placeholder(strings::DEST_PLAYLIST, true, colors),
         };
         // Each page has a place of its own, so that none starts where another was scrolled to.
         let page = page.key(BuildHasherDefault::<DefaultHasher>::default().hash_one((current, self.navigator.depth())));
@@ -522,12 +582,17 @@ impl App {
             };
             (panel, content)
         });
-        let body = shell(self.navigator.top(), page, panel, &self.playback(), colors);
+        let side = Sidebar { page: self.navigator.top(), playlists: self.shelves.shown.playlists.as_ref(), version, current };
+        let mut body = vec![shell(&side, page, panel, &self.playback(), colors)];
+        if let Some(sheet) = &self.sheet {
+            let player = sheets::Player { track: self.state.current(), queue: &self.state.queue, index: self.state.index, version: self.queue_version };
+            body.extend(sheets::show(sheet, &self.shelves.shown, player, colors));
+        }
         let mut children = Vec::new();
         if !self.system_title_bar {
             children.push(screens::title_bar(self.maximized, colors));
         }
-        children.push(body);
+        children.push(column(body).fill());
         if let (Some(_), Some(error)) = (self.error_until, &self.state.error) {
             children.push(screens::error_banner(&error.title, colors));
         }

@@ -28,6 +28,19 @@ fn main() {
 
 fn parse(xml: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
+    let mut plurals = xml;
+    // `<item quantity="one">` of the plural `lib_songs` becomes LIB_SONGS_ONE.
+    while let Some(start) = plurals.find("<plurals name=\"") {
+        let (name, after) = plurals[start + "<plurals name=\"".len()..].split_once("\">").expect("a name");
+        let (mut items, after) = after.split_once("</plurals>").expect("an end");
+        while let Some(start) = items.find("quantity=\"") {
+            let (quantity, value) = items[start + "quantity=\"".len()..].split_once("\">").expect("a quantity");
+            let (value, after) = value.split_once("</item>").expect("an end");
+            found.push((format!("{name}_{quantity}"), unescape(value)));
+            items = after;
+        }
+        plurals = after;
+    }
     let mut rest = xml;
     while let Some(start) = rest.find("<string name=\"") {
         rest = &rest[start + "<string name=\"".len()..];

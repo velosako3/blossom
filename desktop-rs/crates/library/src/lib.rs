@@ -4,7 +4,9 @@
 
 pub mod op;
 pub mod order;
+pub mod plays;
 mod project;
+pub mod shelf;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -97,6 +99,8 @@ impl Library {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.busy_timeout(Duration::from_secs(10))?;
+        // In KB. SQLite would keep up to 2 MB, and there is little to gain from it.
+        db.pragma_update(None, "cache_size", -512)?;
         // Everything is made or migrated together with the version, or not at all.
         let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = change.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -219,8 +223,8 @@ impl Library {
         })
     }
 
-    pub fn record_play(&mut self, track: Track, started_at: i64, played_ms: i64, counted: bool) -> Result<()> {
-        let event = PlayEvent { id: new_id(), track, started_at, played_ms, counted, device_id: self.device.clone() };
+    /// The same play twice is one.
+    pub fn record_play(&mut self, event: PlayEvent) -> Result<()> {
         self.run(Operation::PlayRecorded { event })
     }
 
@@ -376,7 +380,7 @@ impl Library {
     }
 }
 
-fn new_id() -> String {
+pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 

@@ -309,3 +309,112 @@ fn a_key_is_not_a_place() {
     assert_eq!(click(&mut tree, 10.0, 10.0), [Sent::Click(1)]);
     assert_eq!(click(&mut tree, 10.0, 30.0), [Sent::Click(2)]);
 }
+
+/// Rows 40 dp high with a handle at the right; the message says where each one went.
+fn movable(order: &[usize], version: u64) -> View<Sent> {
+    let order: Rc<[usize]> = order.into();
+    let count = order.len();
+    let item = move |_, i: usize| {
+        let handle = row(vec![]).size(40.0, 40.0).handle(0..count, |from, to| Sent::Click(from * 10 + to), Sent::Done);
+        row(vec![row(vec![]).height(40.0).weight(1.0).on_click(Sent::Click(order[i])), handle]).fill_width()
+    };
+    View::new(Kind::Lazy(Lazy { version, gap: 0.0, end: 0.0, bar: None, count: Rc::new(move |_| count), row: Rc::new(item) })).fill()
+}
+
+#[test]
+fn a_row_is_carried_to_another_place() {
+    let mut tree = tree((200.0, 400.0), movable(&[0, 1, 2, 3], 0));
+    tree.pointer_moved(180.0, 10.0);
+    tree.pointer_down();
+    tree.pointer_moved(180.0, 45.0);
+    assert!(tree.take_messages().is_empty(), "not past the middle of the next row");
+    tree.pointer_moved(180.0, 95.0);
+    assert_eq!(tree.take_messages(), [Sent::Click(2)], "from 0 to 2");
+    tree.pointer_moved(180.0, 96.0);
+    assert!(tree.take_messages().is_empty(), "the app hasn't shown the new order yet");
+    tree.show(row(vec![movable(&[1, 2, 0, 3], 1)]).fill());
+    tree.pointer_moved(180.0, 45.0);
+    assert_eq!(tree.take_messages(), [Sent::Click(21)], "back up by one");
+    tree.show(row(vec![movable(&[1, 0, 2, 3], 2)]).fill());
+    tree.pointer_up();
+    assert_eq!(tree.take_messages(), [Sent::Done]);
+    tree.frame(0);
+    tree.frame(1);
+    assert_eq!(click_at(&mut tree, 60.0), [Sent::Click(0)]);
+}
+
+#[test]
+fn a_long_press_is_not_a_click() {
+    let mut tree = tree((300.0, 100.0), press_me().on_hold(Sent::Click(7)));
+    tree.pointer_moved(20.0, 20.0);
+    tree.pointer_down();
+    assert!(tree.frame(0) && tree.frame(499 * NANOS_PER_MS));
+    tree.pointer_up();
+    assert_eq!(tree.take_messages(), [Sent::Click(1)]);
+    tree.pointer_down();
+    tree.frame(1_000 * NANOS_PER_MS);
+    tree.frame(1_500 * NANOS_PER_MS);
+    tree.pointer_up();
+    assert_eq!(tree.take_messages(), [Sent::Click(7)]);
+}
+
+fn wrapping_field(value: &str) -> View<Sent> {
+    let input = crate::view::Input {
+        value: value.into(),
+        placeholder: "".into(),
+        kind: crate::text::BODY_LARGE,
+        color: DARK.on_surface,
+        quiet: DARK.on_surface,
+        accent: DARK.accent,
+        on_change: Rc::new(|text: String| Sent::Click(text.len())),
+        on_submit: None,
+        on_blur: Some(Sent::Done),
+        focus: true,
+        center: true,
+        wrap: true,
+    };
+    View::new(Kind::Input(input)).fill_width()
+}
+
+#[test]
+fn something_modal_keeps_the_keyboard_and_goes_away_slowly() {
+    let sheet = |there: bool| {
+        let inside = column(vec![wrapping_field("one two three four five six"), press_me()]).modal().height(100.0).fill_width();
+        let sheet = inside.appear(How::Rise, PLACEMENT, PLACEMENT).key(1);
+        let mut children = vec![button("Behind", None, false, true, &DARK, Sent::Click(2))];
+        children.extend(there.then_some(sheet));
+        column(children).fill()
+    };
+    let mut tree = tree((100.0, 300.0), sheet(false));
+    tree.theme.reduce_motion = false;
+    tree.key_down(Key::Tab);
+    tree.show(row(vec![sheet(true)]).fill());
+    assert!(tree.typing(), "a field that asks for the keyboard gets it");
+    // Longer than its line, the text takes several, and a press on the third is a place in the third.
+    let line = crate::text::BODY_LARGE.line;
+    let id = tree.focused.unwrap();
+    assert!(tree.find(id).unwrap().0.rect.height() > 2.0 * line);
+    tree.key_down(Key::Tab);
+    assert_eq!(tree.take_messages(), [Sent::Done]);
+    tree.key_down(Key::Tab);
+    assert_eq!(tree.focused, Some(id), "only what is in the sheet takes turns");
+
+    let top = |tree: &Tree<Sent>, ghost: bool| {
+        let (element, parent) = if ghost { (&tree.ghosts[0].element, tree.ghosts[0].parent) } else { (&tree.root.as_ref().unwrap().children[0].children[1], Place::default()) };
+        tree.place(element, parent).y
+    };
+    let start = top(&tree, false);
+    let mut now = 0;
+    let mut run = |tree: &mut Tree<Sent>, ms| (0..ms / 10).fold(true, |_, _| { now += 10 * NANOS_PER_MS; tree.frame(now) });
+    run(&mut tree, 100);
+    let on_the_way = top(&tree, false);
+    run(&mut tree, 2_000);
+    let there = top(&tree, false);
+    assert!(start > on_the_way && on_the_way > there && start - there == 100.0, "{start} {on_the_way} {there}");
+    tree.show(row(vec![sheet(false)]).fill());
+    assert!(!tree.typing() && top(&tree, true) == there);
+    run(&mut tree, 100);
+    assert!(top(&tree, true) > there);
+    run(&mut tree, 2_000);
+    assert!(tree.ghosts.is_empty() && tree.states.len() < 4, "{}", tree.states.len());
+}

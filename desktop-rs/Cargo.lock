@@ -215,10 +215,11 @@ dependencies = [
 
 [[package]]
 name = "blossom"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "arboard",
  "blossom-audio",
+ "blossom-library",
  "blossom-player",
  "blossom-shell",
  "blossom-sources",
@@ -233,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-audio"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "cpal",
  "opusic-sys",
@@ -244,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-library"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "blossom-sources",
  "rusqlite",
@@ -255,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-m0"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "blossom-audio",
  "blossom-shell",
@@ -269,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-player"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "blossom-audio",
  "blossom-sources",
@@ -278,15 +279,16 @@ dependencies = [
 
 [[package]]
 name = "blossom-shell"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
+ "blossom-library",
  "blossom-sources",
  "blossom-ui",
 ]
 
 [[package]]
 name = "blossom-sources"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "regex-lite",
@@ -298,7 +300,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-ui"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "skia-safe",
  "taffy",
@@ -308,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-window"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "blossom-ui",
  "glutin",

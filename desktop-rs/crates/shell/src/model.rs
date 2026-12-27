@@ -4,6 +4,8 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use blossom_library::shelf::{Organization, Sort};
+use blossom_library::{Playlist, Summary};
 use blossom_sources as sources;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -24,6 +26,9 @@ pub enum Destination {
     Artist(Rc<str>),
     /// A playlist of YouTube Music, not one of blossom's own.
     Playlist(Rc<str>),
+    /// One of blossom's own.
+    Own(Rc<str>),
+    Import,
     NowPlaying,
 }
 
@@ -123,6 +128,87 @@ pub struct Collection {
     pub tracks: Arc<[sources::Track]>,
 }
 
+/// `LibrarySegment`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Segment {
+    #[default]
+    Playlists,
+    Liked,
+    Local,
+    Saved,
+}
+
+/// The page of the library.
+#[derive(Clone, Default)]
+pub struct Library {
+    pub segment: Segment,
+    /// None until they have been read.
+    pub playlists: Option<Rc<[Summary]>>,
+    pub organization: Rc<Organization>,
+    pub liked: Arc<[sources::Track]>,
+    pub query: Rc<str>,
+    /// The folder that is open.
+    pub folder: Option<Rc<str>>,
+}
+
+impl Library {
+    pub fn playlist(&self, id: &str) -> Option<&Summary> {
+        self.playlists.as_ref()?.iter().find(|playlist| playlist.id == id)
+    }
+}
+
+/// The page of one of blossom's own playlists. Its entries are in the order they are seen in, also while one is dragged.
+#[derive(Clone)]
+pub struct OwnPlaylist {
+    pub list: Rc<Playlist>,
+    /// What the fields hold.
+    pub name: Rc<str>,
+    pub description: Rc<str>,
+    /// Entries by their IDs.
+    pub selected: Rc<[Rc<str>]>,
+}
+
+/// What lies over the window: a sheet or a dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sheet {
+    /// The "+" of the library.
+    Add,
+    Sort,
+    Playlist(Rc<str>),
+    MoveToFolder(Rc<str>),
+    Folder(Rc<str>),
+    /// The menu of a playlist's own page.
+    Own(Rc<str>),
+    Delete(Rc<str>),
+    /// Asks which playlist these go into.
+    AddTo(Arc<[sources::Track]>),
+    Name(Naming, Rc<str>),
+    Queue,
+    /// The menu of the player.
+    Player,
+}
+
+/// What a name is asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Naming {
+    /// Opened once it is there, unless it was made for songs.
+    NewPlaylist(Arc<[sources::Track]>),
+    /// Perhaps with a playlist to put into it.
+    NewFolder(Option<Rc<str>>),
+    RenameFolder(Rc<str>),
+    Duplicate(Rc<str>),
+}
+
+/// A change of how the playlists are arranged.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Arrange {
+    Pin(Rc<str>),
+    Move { playlist: Rc<str>, folder: Option<Rc<str>> },
+    Sort(Sort),
+    ToggleGrid,
+    DeleteFolder(Rc<str>),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
     Queue,
@@ -204,6 +290,35 @@ pub enum Message {
     /// A song of the queue, by its place.
     SkipTo(usize),
     RemoveFromQueue(usize),
+    MoveInQueue { from: usize, to: usize },
+    QueueMoved,
+    Show(Sheet),
+    Dismiss,
+    /// Text for the dialog that asks for a name, and Enter or its button.
+    Naming(String),
+    Named,
+    Segment(Segment),
+    FilterPlaylists(String),
+    OpenFolder(Option<Rc<str>>),
+    Arrange(Arrange),
+    PlayPlaylists { ids: Rc<[Rc<str>]>, shuffle: bool },
+    DeletePlaylist(Rc<str>),
+    /// The playlist chosen for [`Sheet::AddTo`].
+    AddTo(Rc<str>),
+    /// What is typed on the page of a playlist, and that it is done.
+    PlaylistName(String),
+    PlaylistDescription(String),
+    PlaylistEdited,
+    /// An entry was clicked, by its place.
+    Entry(usize),
+    SelectEntry(usize),
+    ClearSelection,
+    AddSelected,
+    RemoveEntry(usize),
+    MoveEntry { from: usize, to: usize },
+    EntryMoved,
+    /// Copy the link of what plays.
+    Share,
     PlayAll { tracks: Arc<[sources::Track]>, index: usize, shuffle: bool },
     Open(Destination),
     Back,

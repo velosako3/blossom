@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use skia_safe::canvas::SrcRectConstraint;
-use skia_safe::{BlendMode, Canvas, ColorType, FilterMode, Image, ImageInfo, MipmapMode, Paint, Path, Point, RRect, Rect, SamplingOptions, color_filters, surfaces};
+use skia_safe::{BlendMode, Canvas, ColorType, FilterMode, Image, ImageInfo, MipmapMode, Paint, Path, PathFillType, Point, RRect, Rect, SamplingOptions, color_filters, surfaces};
 
 use skia_safe::gradient::shaders;
 
@@ -49,7 +49,9 @@ fn rasterize(icon: &[&str], size: f32) -> Image {
     let mut paint = Paint::default();
     paint.set_anti_alias(true).set_color(skia_safe::Color::BLACK);
     for d in icon {
-        canvas.draw_path(&Path::from_svg(d).expect("icon path"), &paint);
+        let path = Path::from_svg(d.trim_start_matches('!')).expect("icon path");
+        let rule = if d.starts_with('!') { PathFillType::EvenOdd } else { PathFillType::Winding };
+        canvas.draw_path(&path.with_fill_type(rule), &paint);
     }
     surface.image_snapshot()
 }

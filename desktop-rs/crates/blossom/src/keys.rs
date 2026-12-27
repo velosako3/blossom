@@ -44,6 +44,7 @@ fn control(key: NamedKey, shift: bool) -> Option<Control> {
         NamedKey::ArrowRight => Control::Right,
         NamedKey::ArrowUp => Control::Up,
         NamedKey::ArrowDown => Control::Down,
+        NamedKey::Delete | NamedKey::Backspace => Control::Delete,
         _ => return None,
     })
 }

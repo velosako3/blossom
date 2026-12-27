@@ -3,6 +3,7 @@
 //! an element and not to the app: what is hovered, pressed or focused, running animations, scroll positions.
 
 mod bars;
+mod carry;
 mod edit;
 mod input;
 mod layout;
@@ -17,11 +18,11 @@ use skia_safe::{Image, Point, Rect};
 
 use crate::color::Rgba;
 use crate::glass::{Glass, Quality};
-use crate::motion::{Animated, BLOSSOM_SPRING};
+use crate::motion::{Animated, BLOSSOM_SPRING, NANOS_PER_MS, Spec};
 use crate::painter::Icons;
 use crate::text::{Fonts, Label};
 use crate::theme::{Colors, Palette};
-use crate::view::{Fill, Kind, View};
+use crate::view::{Fill, How, Kind, View};
 pub use edit::Edit;
 pub use input::{Key, Wheel};
 
@@ -70,13 +71,17 @@ struct State<M> {
     list: Option<List<M>>,
     strip: Option<Strip>,
     typed: Option<edit::Typed>,
+    /// From 0, away, to 1, there.
+    appear: Option<Animated<f32>>,
+    /// How far a row still is from its place, in pixels down.
+    slide: Option<Animated<f32>>,
     /// The first frame of something that turns without end.
     since: Option<i64>,
 }
 
 impl<M> Default for State<M> {
     fn default() -> Self {
-        Self { press: None, fill: None, thumb: None, list: None, strip: None, typed: None, since: None }
+        Self { press: None, fill: None, thumb: None, list: None, strip: None, typed: None, appear: None, slide: None, since: None }
     }
 }
 
@@ -123,10 +128,20 @@ struct Drag {
     moving: bool,
 }
 
+/// Something that is no longer in the view and still on its way out.
+struct Ghost<M> {
+    element: Element<M>,
+    parent: Place,
+}
+
+/// A press this long is a hold rather than a click: `ViewConfiguration.longPressTimeoutMillis`.
+const HOLD: i64 = 500 * NANOS_PER_MS;
+
 pub struct Tree<M> {
     theme: Theme,
     size: (f32, f32),
     root: Option<Element<M>>,
+    ghosts: Vec<Ghost<M>>,
     states: HashMap<Id, State<M>>,
     fonts: Fonts,
     icons: Icons,
@@ -139,6 +154,9 @@ pub struct Tree<M> {
     pressed_by_key: Option<(Id, Key)>,
     drag: Option<Drag>,
     bar: Option<bars::Held>,
+    carry: Option<carry::Carry<M>>,
+    /// The first frame of the press.
+    pressed_since: Option<i64>,
     /// The text a selection is being dragged in.
     selecting: Option<Id>,
     focused: Option<Id>,
@@ -164,6 +182,7 @@ impl<M: Clone> Tree<M> {
             theme,
             size,
             root: None,
+            ghosts: Vec::new(),
             states: HashMap::new(),
             fonts: Fonts::new(),
             icons: Icons::default(),
@@ -175,6 +194,8 @@ impl<M: Clone> Tree<M> {
             pressed_by_key: None,
             drag: None,
             bar: None,
+            carry: None,
+            pressed_since: None,
             selecting: None,
             focused: None,
             active: true,
@@ -196,6 +217,9 @@ impl<M: Clone> Tree<M> {
 
     /// Takes effect with the next [`Tree::show`]. Lists lay their rows out anew.
     pub fn set_theme(&mut self, theme: Theme) {
+        if theme.scale != self.theme.scale {
+            self.ghosts.clear();
+        }
         self.theme = theme;
         self.glasses.clear();
         self.forget_rows();
@@ -204,6 +228,7 @@ impl<M: Clone> Tree<M> {
     /// Takes effect with the next [`Tree::show`].
     pub fn resize(&mut self, size: (f32, f32)) {
         self.size = size;
+        self.ghosts.clear();
         self.dirty = true;
     }
 
@@ -217,22 +242,47 @@ impl<M: Clone> Tree<M> {
     /// Replaces what is on screen.
     pub fn show(&mut self, view: View<M>) {
         // Glass is expensive to build and rarely changes, so the old panels are offered to the new tree.
-        if let Some(old) = self.root.take() {
+        let mut coming = HashSet::new();
+        appearing(&view, 0, &mut coming);
+        if let Some(mut old) = self.root.take() {
+            self.let_go(&mut old, Place::default(), &coming);
             self.collect_glass(old);
         }
+        self.ghosts.retain(|ghost| !coming.contains(&ghost.element.id));
         let root = self.lay_out(view, 0, self.size);
         self.root = Some(root);
         self.glasses.clear();
         self.labels.retain(|_, label| Rc::strong_count(label) > 1);
         self.forget_missing();
+        self.keep_focus_in_modal();
+        self.relaid_carry();
         self.hover();
         self.dirty = true;
+    }
+
+    /// Takes what fades or slides away out of the old view.
+    fn let_go(&mut self, element: &mut Element<M>, parent: Place, coming: &HashSet<Id>) {
+        let inside = self.inside(element, self.place(element, parent));
+        for i in (0..element.children.len()).rev() {
+            let child = &mut element.children[i];
+            if child.view.look.appear.is_some() && !coming.contains(&child.id) {
+                let element = element.children.remove(i);
+                self.ghosts.push(Ghost { element, parent: inside });
+            } else {
+                self.let_go(child, inside, coming);
+            }
+        }
     }
 
     fn forget_missing(&mut self) {
         let mut alive = HashSet::new();
         self.visit(&mut |element, _| _ = alive.insert(element.id));
-        self.states.retain(|id, state| alive.contains(id) || state.strip.is_some_and(|strip| strip.list.is_some_and(|list| alive.contains(&list))));
+        let mut leaving = HashSet::new();
+        for ghost in &self.ghosts {
+            self.visit_from(&ghost.element, ghost.parent, &mut |element, _| _ = leaving.insert(element.id));
+        }
+        let there = |id: &Id| alive.contains(id) || leaving.contains(id);
+        self.states.retain(|id, state| there(id) || state.strip.is_some_and(|strip| strip.list.is_some_and(|list| there(&list))));
         self.bar = self.bar.take().filter(|held| alive.contains(&held.id));
         self.selecting = self.selecting.filter(|id| alive.contains(id));
         self.pressed = self.pressed.filter(|id| alive.contains(id));
@@ -271,9 +321,30 @@ impl<M: Clone> Tree<M> {
         let (cx, cy) = (element.rect.width() / 2.0, element.rect.height() / 2.0);
         Place {
             x: parent.x + parent.scale * (element.rect.left + cx * (1.0 - scale)),
-            y: parent.y + parent.scale * (element.rect.top + cy * (1.0 - scale)),
+            y: parent.y + parent.scale * (element.rect.top + self.shift(element) + cy * (1.0 - scale)),
             scale: parent.scale * scale,
         }
+    }
+
+    /// How far below its place the element is now, in whole pixels.
+    fn shift(&self, element: &Element<M>) -> f32 {
+        if let Some(carry) = self.carry.as_ref().filter(|carry| carry.row_id == element.id) {
+            return (carry.top - element.rect.top).round();
+        }
+        let state = self.states.get(&element.id);
+        let slide = state.and_then(|s| s.slide.as_ref()).map_or(0.0, |slide| slide.value());
+        match element.view.look.appear {
+            Some(appear) if appear.how == How::Rise => slide + (element.rect.height() * (1.0 - self.appeared(element))).round(),
+            _ => slide.round(),
+        }
+    }
+
+    /// How much of an element that comes and goes is there, 0 to 1.
+    fn appeared(&self, element: &Element<M>) -> f32 {
+        if element.view.look.appear.is_none() {
+            return 1.0;
+        }
+        self.states.get(&element.id).and_then(|s| s.appear.as_ref()).map_or(0.0, |appear| appear.value())
     }
 
     /// Where its children are measured from: a strip pushes them out to the left.
@@ -313,6 +384,9 @@ impl<M: Clone> Tree<M> {
         if let Some(root) = &self.root {
             self.artworks_in(root, Place::default(), Rect::from_wh(self.size.0, self.size.1), &mut found);
         }
+        for ghost in &self.ghosts {
+            self.artworks_in(&ghost.element, ghost.parent, Rect::from_wh(self.size.0, self.size.1), &mut found);
+        }
         found
     }
 
@@ -339,6 +413,8 @@ impl<M: Clone> Tree<M> {
     /// Moves every animation on to the frame at `now` (nanoseconds of a clock that only goes forward). True while
     /// something still moves and another frame is needed.
     pub fn frame(&mut self, now: i64) -> bool {
+        let carrying = self.step_carry(now);
+        let holding = self.step_hold(now);
         self.now = now;
         let scrolling = self.step_wheel(now);
         let blinking = self.blink(now);
@@ -352,18 +428,55 @@ impl<M: Clone> Tree<M> {
             if let Some(fill) = &mut state.fill {
                 fill.frame(now);
             }
-            if let Some(thumb) = &mut state.thumb {
-                thumb.frame(now);
+            for value in [&mut state.thumb, &mut state.appear, &mut state.slide].into_iter().flatten() {
+                value.frame(now);
             }
             self.dirty |= was;
         }
         // Compose moves its animations first and starts new ones afterwards.
         self.aim(&root);
         self.root = Some(root);
+        self.step_ghosts();
         for state in self.states.values() {
             moving |= state.running();
         }
-        moving || scrolling || blinking
+        moving || scrolling || blinking || carrying || holding
+    }
+
+    fn step_ghosts(&mut self) {
+        let states = &mut self.states;
+        let before = self.ghosts.len();
+        self.ghosts.retain(|ghost| {
+            let (Some(appear), Some(value)) = (ghost.element.view.look.appear, states.get_mut(&ghost.element.id).and_then(|s| s.appear.as_mut())) else { return false };
+            value.animate_to(0.0, appear.exit.or_snap(self.theme.reduce_motion && appear.how == How::Rise));
+            value.running()
+        });
+        if self.ghosts.len() != before {
+            self.forget_missing();
+            self.dirty = true;
+        }
+    }
+
+    /// Turns a press that lasts into a hold. True while one might.
+    fn step_hold(&mut self, now: i64) -> bool {
+        let on_hold = |id| self.find(id)?.0.view.more.as_ref()?.on_hold.clone();
+        let Some(message) = self.pressed.and_then(on_hold) else {
+            self.pressed_since = None;
+            return false;
+        };
+        if now - *self.pressed_since.get_or_insert(now) < HOLD {
+            return true;
+        }
+        self.pressed = None;
+        self.pressed_since = None;
+        self.messages.push(message);
+        self.dirty = true;
+        false
+    }
+
+    /// Whether controls have sent something since [`Tree::take_messages`].
+    pub fn has_messages(&self) -> bool {
+        !self.messages.is_empty()
     }
 
     /// Points the animations of an element and all below it at what they should be now.
@@ -380,6 +493,10 @@ impl<M: Clone> Tree<M> {
         if let Some(fill) = look.fill.filter(|fill| fill.animated) {
             let target = self.fill_target(id, fill);
             self.states.entry(id).or_default().fill.get_or_insert_with(|| Animated::new(target)).animate_to(target, spring);
+        }
+        if let Some(appear) = look.appear {
+            let enter = appear.enter.or_snap(self.theme.reduce_motion && appear.how == How::Rise);
+            self.states.entry(id).or_default().appear.get_or_insert_with(|| Animated::new(0.0)).animate_to(1.0, enter);
         }
         if let Kind::Slider(_) = element.view.kind {
             let held = self.focused == Some(id) || self.drag.as_ref().is_some_and(|drag| drag.id == id && drag.moving);
@@ -423,6 +540,8 @@ impl<M: Clone> Tree<M> {
 impl<M> State<M> {
     fn running(&self) -> bool {
         self.press.as_ref().is_some_and(Animated::running) || self.fill.as_ref().is_some_and(Animated::running) || self.thumb.as_ref().is_some_and(Animated::running)
+            || self.appear.as_ref().is_some_and(Animated::running)
+            || self.slide.as_ref().is_some_and(Animated::running)
             || self.since.is_some()
     }
 }
@@ -447,6 +566,19 @@ impl Place {
         Point::new((point.x - self.x) / self.scale, (point.y - self.y) / self.scale)
     }
 }
+
+/// The elements of a view that come and go.
+fn appearing<M>(view: &View<M>, id: Id, found: &mut HashSet<Id>) {
+    if view.look.appear.is_some() {
+        found.insert(id);
+    }
+    for (i, child) in view.children.iter().enumerate() {
+        appearing(child, child_id(id, child.key, i), found);
+    }
+}
+
+/// Compose's `spring()` with `StiffnessMediumLow`, which moves list rows to their new places.
+const PLACEMENT: Spec = Spec::Spring { damping: 1.0, stiffness: 400.0 };
 
 /// The slider's thumb in dp, and while dragged or focused.
 const THUMB: f32 = 12.0;

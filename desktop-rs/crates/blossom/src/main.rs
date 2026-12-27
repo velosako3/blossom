@@ -257,6 +257,7 @@ impl Main {
                     Wish::Minimize => window.set_minimized(true),
                     Wish::ToggleMaximize => window.set_maximized(!window.is_maximized()),
                     Wish::Close => return self.close(event_loop),
+                    Wish::Copy(text) => keys::Clipboard::copy(&mut self.clipboard, &text),
                     Wish::FocusSearch => {
                         shown.tree.show(self.app.view());
                         shown.tree.focus_input();
@@ -290,6 +291,7 @@ impl Main {
 
     fn close(&mut self, event_loop: &ActiveEventLoop) {
         self.save_window();
+        self.app.finish();
         event_loop.exit();
     }
 
@@ -521,7 +523,8 @@ impl ApplicationHandler<Event> for Main {
         let drawn = matches!(event, WindowEvent::RedrawRequested);
         let result = self.input(event_loop, event);
         check(event_loop, result);
-        if !drawn {
+        // A button held for long enough says so in the middle of a frame.
+        if !drawn || self.shown.as_ref().is_some_and(|shown| shown.tree.has_messages()) {
             self.settle(event_loop);
         }
     }

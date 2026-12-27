@@ -20,6 +20,17 @@ pub fn data_folder() -> Option<PathBuf> {
     Some(base?.join(FOLDER))
 }
 
+/// The folder of the Kotlin app, unless the folder in use was chosen by hand.
+pub fn kotlin_folder() -> Option<PathBuf> {
+    if std::env::var_os("BLOSSOM_DATA_DIR").is_some() {
+        return std::env::var_os("BLOSSOM_IMPORT_DIR").map(PathBuf::from);
+    }
+    Some(data_folder()?.with_file_name("blossom"))
+}
+
+/// Settings that mean the same in this app as in the Kotlin one. Others belong to one installation, like its device ID.
+const TAKEN_OVER: [&str; 5] = ["ui.", "player.", "library.", "search.", "local."];
+
 /// A file of names and values. Values this app doesn't know stay as they are.
 pub struct Properties {
     path: PathBuf,
@@ -40,6 +51,17 @@ impl Properties {
 
     pub fn set(&mut self, name: &str, value: impl ToString) {
         self.values.insert(name.into(), value.to_string());
+    }
+
+    pub fn remove(&mut self, name: &str) {
+        self.values.remove(name);
+    }
+
+    /// Takes the settings of the Kotlin app that aren't set here yet.
+    pub fn take_over(&mut self, old: &Self) {
+        for (name, value) in old.values.iter().filter(|(name, _)| TAKEN_OVER.iter().any(|start| name.starts_with(start))) {
+            self.values.entry(name.clone()).or_insert_with(|| value.clone());
+        }
     }
 
     /// Writes a new file and puts it in place of the old one, which is whole until then.

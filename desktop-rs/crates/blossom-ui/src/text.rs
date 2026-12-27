@@ -144,16 +144,18 @@ pub struct Label {
 }
 
 impl Label {
-    /// The left end of the letter at `at` (in UTF-16 units), or the end of the text.
-    pub fn caret(&self, at: usize) -> f32 {
+    /// A line of no width before the letter at `at` (in UTF-16 units), or at the end of the text.
+    pub fn caret(&self, at: usize) -> Rect {
         let next = self.paragraph.get_rects_for_range(at..at + 1, RectHeightStyle::Max, RectWidthStyle::Tight);
         let before = || self.paragraph.get_rects_for_range(0..at, RectHeightStyle::Max, RectWidthStyle::Tight);
-        next.first().map(|b| b.rect.left).or_else(|| before().last().map(|b| b.rect.right)).unwrap_or(0.0)
+        let line = |x: f32, rect: Rect| Rect::new(x, rect.top, x, rect.bottom);
+        let next = next.first().map(|b| line(b.rect.left, b.rect));
+        next.or_else(|| before().last().map(|b| line(b.rect.right, b.rect))).unwrap_or(Rect::new(0.0, 0.0, 0.0, self.height))
     }
 
-    /// Between which letters `x` is, in UTF-16 units.
-    pub fn at(&self, x: f32) -> usize {
-        self.paragraph.get_glyph_position_at_coordinate((x, self.height / 2.0)).position.max(0) as usize
+    /// Between which letters a point is, in UTF-16 units.
+    pub fn at(&self, x: f32, y: f32) -> usize {
+        self.paragraph.get_glyph_position_at_coordinate((x, y.clamp(0.0, (self.height - 1.0).max(0.0)))).position.max(0) as usize
     }
 
     /// What a selection of these UTF-16 units covers.

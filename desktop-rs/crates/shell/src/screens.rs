@@ -14,25 +14,26 @@ use blossom_ui::text::{BODY_LARGE, BODY_MEDIUM, DISPLAY_SMALL, HEADLINE_LARGE, H
 use blossom_ui::theme::{Colors, RADIUS_FULL, RADIUS_LARGE};
 use blossom_ui::view::{Align, Kind, Lazy, Overlay, Shadow, View, artwork, centered, column, icon, row, spinner, strip, text};
 
+use crate::library::drag_handle;
 use crate::model::{Collection, Destination, Load, Message, Results, Search, SearchTab};
 use crate::shell::BAR_SPACE;
 use crate::strings::{album, app, artist, home as h, nowplaying as np, search as s};
 
 const CARD: f32 = 152.0;
 
-fn fill(text: &str, values: &[&dyn std::fmt::Display]) -> String {
+pub(crate) fn fill(text: &str, values: &[&dyn std::fmt::Display]) -> String {
     values.iter().enumerate().fold(text.to_owned(), |text, (i, value)| {
         let value = value.to_string();
         text.replace(&format!("%{}$s", i + 1), &value).replace(&format!("%{}$d", i + 1), &value)
     })
 }
 
-fn at(left: f32, top: f32, right: f32, bottom: f32, view: View<Message>) -> View<Message> {
+pub(crate) fn at(left: f32, top: f32, right: f32, bottom: f32, view: View<Message>) -> View<Message> {
     row(vec![view]).edges(left, top, right, bottom)
 }
 
 /// Rows below each other, with room for the player bar after the last.
-fn list(version: u64, gap: f32, count: usize, row: impl Fn(usize) -> View<Message> + 'static) -> View<Message> {
+pub(crate) fn list(version: u64, gap: f32, count: usize, row: impl Fn(usize) -> View<Message> + 'static) -> View<Message> {
     let lazy = Lazy { version, gap, end: 24.0 + BAR_SPACE, bar: Some(BAR_SPACE), count: Rc::new(move |_| count), row: Rc::new(move |_, i| row(i)) };
     View::new(Kind::Lazy(lazy)).fill()
 }
@@ -50,7 +51,7 @@ fn some(text: String) -> Option<Rc<str>> {
     (!text.trim().is_empty()).then(|| text.into())
 }
 
-fn cover(url: &Option<String>) -> Option<Rc<str>> {
+pub(crate) fn cover(url: &Option<String>) -> Option<Rc<str>> {
     url.as_deref().map(Into::into)
 }
 
@@ -59,7 +60,7 @@ fn album_or_playlist(id: &str) -> Message {
     Message::Open(if id.starts_with("MPRE") { Destination::Album(id.into()) } else { Destination::Playlist(id.into()) })
 }
 
-fn song_row(tracks: &Arc<[sources::Track]>, index: usize, subtitle: String, colors: &Colors) -> View<Message> {
+pub(crate) fn song_row(tracks: &Arc<[sources::Track]>, index: usize, subtitle: String, colors: &Colors) -> View<Message> {
     let track = &tracks[index];
     let time = (track.duration_ms > 0).then(|| duration(track.duration_ms).into());
     let play = Message::PlayAll { tracks: tracks.clone(), index, shuffle: false };
@@ -150,7 +151,7 @@ fn recents(recents: &Rc<[Rc<str>]>, version: u64, colors: &Colors) -> View<Messa
 }
 
 /// A list row with the 8 dp its list keeps free at both sides.
-fn in_list(item: View<Message>) -> View<Message> {
+pub(crate) fn in_list(item: View<Message>) -> View<Message> {
     row(vec![item.weight(1.0)]).fill_width().padding(8.0, 0.0)
 }
 
@@ -190,7 +191,7 @@ fn results(state: &Search, version: u64, colors: &Colors) -> View<Message> {
 }
 
 /// `ScreenTopBar`.
-fn top_bar(title: &str, can_go_back: bool, colors: &Colors) -> View<Message> {
+pub(crate) fn top_bar(title: &str, can_go_back: bool, colors: &Colors) -> View<Message> {
     let mut children = Vec::new();
     if can_go_back {
         children.push(IconButton::new(icons::ARROW_BACK, app::NAV_BACK, colors.on_surface, Message::Back).view());
@@ -299,6 +300,7 @@ pub fn queue(tracks: &Arc<[sources::Track]>, current: Option<usize>, version: u6
         let track = &tracks[i];
         let mut trailing: Vec<_> = (current == Some(i)).then(|| icon(icons::GRAPHIC_EQ, 24.0, colors.accent)).into_iter().collect();
         trailing.push(IconButton::new(icons::CLOSE, np::NP_REMOVE, colors.on_surface, Message::RemoveFromQueue(i)).size(36.0, 18.0).bare().view());
+        trailing.push(drag_handle(0..count, &colors, |from, to| Message::MoveInQueue { from, to }, Message::QueueMoved));
         media_row(track.title.as_str().into(), Some(track.artist_names().into()), cover(&track.artwork_url), None, trailing, &colors, Message::SkipTo(i))
     };
     let lazy = Lazy { version, gap: 0.0, end: 16.0, bar: Some(0.0), count: Rc::new(move |_| count), row: Rc::new(move |_, i| item(i)) };

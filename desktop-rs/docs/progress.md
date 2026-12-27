@@ -18,21 +18,46 @@ past the OpenGL context, and Skia waits in `while (glGetError() != 0)` for a dri
 error. `Gl` now releases everything first.
 
 **The app itself exists since then: `crates/blossom`, installed as "blossom preview".** The user asked for something to
-click and play before anything else, so parts of M1, M3, M4 and M5 come first. It has the window (own title bar, moving,
-resizing, double click, saved place), Home, Search with its four tabs and recent searches, album, playlist and artist
-pages, the queue, the player bar, the keyboard shortcuts, and the colours of the cover. YouTube Music plays as a guest.
+click and play before anything else, so parts of M1 to M5 come first. It has the window (own title bar, moving, resizing,
+double click, saved place), Home, Search, album, playlist and artist pages, the queue with dragging, the player bar, the
+keyboard shortcuts and the colours of the cover. YouTube Music plays as a guest. Since 0.4.0 also:
 
-Not in it yet: Library, Stats, Settings, lyrics, the full player (their pages say they are on their way), likes, sign-in,
-offline songs, sync, Discord, scrobbling, updates. Also missing in what is there: dragging songs around in the queue, the
-fade between pages and of the error message, the sliding panel, narrow windows (MediumShell), the frame budget monitor,
-screen readers, crossfade, gapless, the equalizer, and media keys. When YouTube refuses the VISIONOS client, there is no
-second way (NewPipe's) yet.
+- The library in the Kotlin app's SQLite format (`crates/library`): playlists, likes, plays, synced settings, all as
+  operations in a log, like there. The first start copies the installed Kotlin app's database and appearance settings
+  into the preview's own folder, under a new device ID. The Kotlin app's files are only read.
+- Library page (playlists with search, sort, grid, folders, pins, menus; Liked Songs), playlist page (typing a name and
+  description, dragging, multi-select, removing), the sheets and dialogs, playlists in the sidebar, the heart.
+- The full player, without lyrics. Its menu is where songs are added to playlists, as in the Kotlin app.
+- What was listened to is recorded for Stats, also after a crash (`library/src/plays.rs`).
 
-It keeps its data in `blossom-preview` instead of `blossom` until M2 can take over the Kotlin app's data safely. Errors go
-to `blossom.log` there. `BLOSSOM_DATA_DIR` sets another folder, `BLOSSOM_LOG=1` prints a line of state every second.
+**The real app takes too much memory: the user read 110 MB idle and 120 MB playing in Task Manager** (0.3.1, before the fix
+below). The limit is 80. See "Memory of the real app".
 
-Next step: hear from the user whether it plays and how much memory it takes, then the full player with lyrics, M2, and
-the rest of M1.
+Not in it yet: Stats, Settings, Local files, Saved, Import, Unreleased (their pages say they are on their way), lyrics,
+sign-in, offline songs, sync, Discord, scrobbling, updates. Also missing in what is there: the fade between pages and of
+the error message, the sliding panel, swiping playlist rows away, long titles that scroll in the full player, narrow
+windows (MediumShell), the frame budget monitor, screen readers, crossfade, gapless, the equalizer, and media keys. When
+YouTube refuses the VISIONOS client, there is no second way (NewPipe's) yet.
+
+One deliberate difference: sheets and dialogs lie over everything. In the Kotlin app those of the library are part of
+the page and can end up partly under the player bar.
+
+It keeps its data in `blossom-preview` instead of `blossom` until it can take over completely. Errors go to `blossom.log`
+there. `BLOSSOM_DATA_DIR` sets another folder (nothing is copied into it unless `BLOSSOM_IMPORT_DIR` names a Kotlin
+app's folder), `BLOSSOM_LOG=1` prints a line of state every second.
+
+Next step: the user's reading for 0.4.0 and the `memory=` lines of their log, then Settings, Stats and lyrics.
+
+## Memory of the real app
+
+- Found and fixed after 0.3.1: Skia's texture cache was full in every frame, so every frame made its textures anew,
+  about 2,700 in 11 seconds; now about 72. Drivers keep freed textures for a while, so this may be a large part of the
+  user's figure. **Its effect on a real graphics driver has not been measured.**
+- Skia's cache now settles at 34 to 37 MB at 1920x1080 with a limit of 64 MB; on a graphics card most of that is video memory.
+- "Rewrite what isn't Rust" would not help: the app is Rust, and what isn't (Skia, libopus, SQLite) adds about 0.1 MB of
+  private data. The rest is the graphics driver, Skia's caches, covers (8 MB at most) and audio buffers.
+- `blossom.log` gets a `memory=` line after 20 s, 1, 5, 15 and 30 minutes that says what kind of memory it is.
+- Ideas if that isn't enough, unmeasured: Direct3D instead of OpenGL, one HTTP client instead of two, fewer threads.
 
 ## What M0 is
 
@@ -48,6 +73,8 @@ scrolling grid of 200 covers (1,000 with `--covers 1000`), and a streamed Opus t
 - `blossom-ui`: glass, text, colours, and the retained tree (`tree.rs`: layout, painting, pointer and keys, text input in
   `edit.rs`, scrollbars in `bars.rs`). A child's identity is its key, or its place if it has none.
 - `shell`: the views, as functions of `model.rs`. `strings.rs` is generated from the Kotlin app's `strings.xml`.
+- `library`: the database. `testdata/kotlin.db` was written by the Kotlin code (`DesktopRsFixtureTest`), and a test checks
+  that both project the same operations to the same rows.
 - `sources`: YouTube Music. `player`: the queue and what happens when a stream breaks. `blossom-audio`: one voice.
 - `window`: the renderer and process code. `blossom`: `main.rs` is the window, `app.rs` what the app knows and does.
 
@@ -147,4 +174,4 @@ and a first frame of about 2.9 s. That shows the script works and nothing more. 
 
 - M0: the remaining measurements on real computers, listed at the top. State (c), the full player
   with word-by-word lyrics, can only be measured once it exists (M5).
-- M1: in progress. M2 to M7: everything. `docs/animations.md` belongs to M1.
+- M1, M2, M3 and M5: in progress. M4 beyond YouTube Music, M6, most of M7: everything. `docs/animations.md` belongs to M1.

@@ -26,6 +26,9 @@ struct Text {
     center: bool,
 }
 
+/// Asked for an unlimited number of lines, Skia would cut the text off after one.
+pub(super) const MANY: usize = 1_000;
+
 /// Half up, as Kotlin's `roundToInt`, forgiving what taffy's additions lose.
 fn round(v: f32) -> f32 {
     (v + 0.5 + 1.0 / 1024.0).floor()
@@ -64,7 +67,8 @@ impl<M: Clone> Tree<M> {
         let style = style(&self.theme, &view.layout, parent);
         if let Kind::Input(input) = &view.kind {
             // As high as its line, however long the text is.
-            let text = Text { text: "".into(), kind: input.kind, color: input.color, max_lines: 1, center: false };
+            let (text, max_lines) = if input.wrap { (input.value.clone(), MANY) } else { ("".into(), 1) };
+            let text = Text { text, kind: input.kind, color: input.color, max_lines, center: input.center };
             return taffy.new_leaf_with_context(style, text).expect("node");
         }
         if let Kind::Text { text, kind, color, max_lines, center } = &view.kind {
@@ -85,9 +89,13 @@ impl<M: Clone> Tree<M> {
 
     fn element(&mut self, taffy: &TaffyTree<Text>, node: NodeId, mut view: View<M>, id: Id) -> Element<M> {
         let layout = taffy.layout(node).expect("layout");
-        let rect = Rect::from_xywh(round(layout.location.x), round(layout.location.y), round(layout.size.width), round(layout.size.height));
+        let mut rect = Rect::from_xywh(round(layout.location.x), round(layout.location.y), round(layout.size.width), round(layout.size.height));
+        if let Some(most) = view.layout.square {
+            let side = rect.width().min(rect.height()).min(self.theme.px(most));
+            rect = Rect::from_xywh(rect.left + round((rect.width() - side) / 2.0), rect.top + round((rect.height() - side) / 2.0), side, side);
+        }
         let label = taffy.get_node_context(node).map(|text| self.label(text, rect.width()));
-        let glass = view.look.glass.map(|_| self.glass(rect, view.look.radius.unwrap_or(0.0)));
+        let glass = view.look.glass.map(|_| self.glass(rect, view.look.radius.unwrap_or(0.0), view.look.top_only));
         let nodes = taffy.children(node).expect("node");
         let children = std::mem::take(&mut view.children);
         let children = children.into_iter().zip(nodes).enumerate().map(|(i, (child, node))| {
@@ -106,13 +114,13 @@ impl<M: Clone> Tree<M> {
     }
 
     /// The panel from before if it still fits, else a new one.
-    fn glass(&mut self, rect: Rect, radius: f32) -> Glass {
+    fn glass(&mut self, rect: Rect, radius: f32, top_only: bool) -> Glass {
         let Theme { colors, palette, quality, scale, .. } = self.theme;
         let tint = colors.surface.with_alpha(tint_alpha(quality, colors.is_dark, colors.surface, colors.on_surface, palette.dominant));
         let size = (rect.width(), rect.height());
-        match self.glasses.iter().position(|glass| glass.fits(size, radius * scale, quality, tint)) {
+        match self.glasses.iter().position(|glass| glass.fits(size, radius * scale, top_only, quality, tint)) {
             Some(old) => self.glasses.swap_remove(old),
-            None => Glass::new(size, radius * scale, scale, quality, tint),
+            None => Glass::new(size, radius * scale, top_only, scale, quality, tint),
         }
     }
 
@@ -252,7 +260,13 @@ fn style(theme: &Theme, layout: &view::Layout, parent: Option<Direction>) -> Sty
         style.flex_basis = length(0.0);
     }
     // Text gives way in a row; nothing does in a column, where Compose lets content run over.
-    style.flex_shrink = if parent == Some(Direction::Column) && weight == 0.0 || matches!(along, Length::Dp(_)) { 0.0 } else { 1.0 };
+    style.flex_shrink = if layout.shrink {
+        1.0
+    } else if parent == Some(Direction::Column) && weight == 0.0 || matches!(along, Length::Dp(_)) {
+        0.0
+    } else {
+        1.0
+    };
     if across == Length::Fill {
         style.align_self = Some(AlignItems::STRETCH);
     }

@@ -5,9 +5,13 @@ use std::sync::atomic::Ordering::Relaxed;
 
 use rusqlite::Connection;
 
-use crate::op::{EntryStatus, Envelope, Hlc, Operation};
+use crate::op::{EntryStatus, Envelope, Hlc, Operation, PlayEvent};
 use crate::testing::{Device, Dice, device, entry, track};
 use crate::{Library, NewEntry, project};
+
+fn play(n: usize, started_at: i64) -> PlayEvent {
+    PlayEvent { id: crate::new_id(), track: track(n), started_at, played_ms: 31_000, counted: true, device_id: "d".into() }
+}
 
 fn ids(library: &Library, playlist: &str) -> Vec<String> {
     library.playlist(playlist).unwrap().unwrap().entries.into_iter().map(|e| e.id).collect()
@@ -157,7 +161,7 @@ fn three_devices_come_to_the_same_whatever_the_order() {
                 5 => _ = some.map(|e| library.remove_entry(id, &e).unwrap()),
                 6 => library.like(track(dice.below(20))).unwrap(),
                 7 => library.unlike(&track(dice.below(20)).id).unwrap(),
-                _ => library.record_play(track(dice.below(20)), 1_800_000_000_000 + round, 31_000, true).unwrap(),
+                _ => library.record_play(play(dice.below(20), 1_800_000_000_000 + round)).unwrap(),
             }
             if round == 150 && i == 2 {
                 library.delete_playlist(&shared[2]).unwrap();

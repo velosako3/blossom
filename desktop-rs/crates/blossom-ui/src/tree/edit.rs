@@ -6,6 +6,7 @@ use std::rc::Rc;
 use skia_safe::{Canvas, Paint, Point, Rect};
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::layout::MANY;
 use super::{Id, Tree};
 use crate::motion::NANOS_PER_MS;
 use crate::text::Label;
@@ -153,6 +154,9 @@ impl Typed {
 impl<M: Clone> Tree<M> {
     /// Takes over the text the app shows, unless it is what was typed.
     pub(super) fn open_input(&mut self, id: Id, input: &Input<M>, width: f32) {
+        if input.focus && self.states.get(&id).is_none_or(|state| state.typed.is_none()) {
+            self.focused = Some(id);
+        }
         let typed = self.states.entry(id).or_default().typed.get_or_insert_default();
         if typed.text != *input.value {
             let end = input.value.len();
@@ -169,10 +173,14 @@ impl<M: Clone> Tree<M> {
         let (text, cursor) = typed.shown();
         let width = typed.width;
         typed.placeholder = text.is_empty().then(|| fonts.lay_out(&input.placeholder, input.kind, input.quiet, scale, width, 1, false));
-        let label = fonts.lay_out(&text, input.kind, input.color, scale, f32::INFINITY, 1, false);
-        let caret = label.caret(cursor);
+        let (widest, lines) = if input.wrap { (width, MANY) } else { (f32::INFINITY, 1) };
+        let label = fonts.lay_out(&text, input.kind, input.color, scale, widest, lines, input.center);
+        let caret = label.caret(cursor).left;
         let line = scale.floor().max(1.0);
         typed.scroll = typed.scroll.min(caret).max(caret + line - typed.width).min((label.width + line - typed.width).max(0.0)).max(0.0);
+        if input.center && label.width <= width {
+            typed.scroll = -((width - label.width) / 2.0).floor();
+        }
         typed.label = Some(Rc::new(label));
         typed.blink_from = None;
         typed.on = true;
@@ -197,8 +205,7 @@ impl<M: Clone> Tree<M> {
                 found.get_or_insert(element.id);
             }
         });
-        self.focused = found.or(self.focused);
-        self.dirty = true;
+        self.set_focus(found.or(self.focused));
         found.is_some()
     }
 
@@ -261,10 +268,11 @@ impl<M: Clone> Tree<M> {
 
     /// Where the cursor is in the window, for the input method's list of candidates.
     pub fn cursor_area(&self) -> Option<Rect> {
-        let (element, place) = self.find(self.focused?)?;
-        let typed = self.states.get(&element.id)?.typed.as_ref()?;
-        let x = typed.label.as_ref()?.caret(typed.shown().1) - typed.scroll;
-        Some(Rect::from_xywh(place.x + x * place.scale, place.y, 1.0, element.rect.height() * place.scale))
+        let id = self.focused?;
+        let (_, place) = self.find(id)?;
+        let typed = self.states.get(&id)?.typed.as_ref()?;
+        let caret = typed.label.as_ref()?.caret(typed.shown().1);
+        Some(Rect::from_xywh(place.x + (caret.left - typed.scroll) * place.scale, place.y + caret.top * place.scale, 1.0, caret.height() * place.scale))
     }
 
     pub(super) fn start_selection(&mut self, id: Id, clicks: u32) {
@@ -282,8 +290,8 @@ impl<M: Clone> Tree<M> {
         });
     }
 
-    pub(super) fn select_to(&mut self, x: f32) {
-        let Some(at) = self.selecting.and_then(|id| self.place_in_text(id, Point::new(x, 0.0))) else { return };
+    pub(super) fn select_to(&mut self, point: Point) {
+        let Some(at) = self.selecting.and_then(|id| self.place_in_text(id, point)) else { return };
         self.change(|typed| {
             typed.cursor = at;
             false
@@ -293,7 +301,8 @@ impl<M: Clone> Tree<M> {
     fn place_in_text(&self, id: Id, point: Point) -> Option<usize> {
         let (_, place) = self.find(id)?;
         let typed = self.states.get(&id)?.typed.as_ref()?;
-        Some(typed.byte_at(typed.label.as_ref()?.at(place.local(point).x + typed.scroll)))
+        let point = place.local(point);
+        Some(typed.byte_at(typed.label.as_ref()?.at(point.x + typed.scroll, point.y)))
     }
 
     /// Turns the cursor on and off. True while there is one.
@@ -311,7 +320,8 @@ impl<M: Clone> Tree<M> {
         let Some(typed) = self.states.get(&id).and_then(|s| s.typed.as_ref()) else { return };
         let Some(label) = &typed.label else { return };
         if let Some(placeholder) = &typed.placeholder {
-            placeholder.draw(canvas, 0.0, 0.0);
+            let left = if input.center { ((bounds.width() - placeholder.width) / 2.0).floor() } else { 0.0 };
+            placeholder.draw(canvas, left, 0.0);
         }
         let mut paint = Paint::default();
         let selection = typed.selection();
@@ -333,8 +343,10 @@ impl<M: Clone> Tree<M> {
             paint.set_color(input.accent.skia());
         }
         if self.focused == Some(id) && self.active && typed.on && selection.is_empty() {
-            let x = (label.caret(cursor) - typed.scroll).min(bounds.width() - line).max(0.0).floor();
-            canvas.draw_rect(Rect::from_xywh(x, 0.0, line, bounds.height()), &paint);
+            let caret = label.caret(cursor);
+            let x = (caret.left - typed.scroll).min(bounds.width() - line).max(0.0).floor();
+            let (top, bottom) = if input.wrap { (caret.top, caret.bottom) } else { (0.0, bounds.height()) };
+            canvas.draw_rect(Rect::new(x, top, x + line, bottom), &paint);
         }
     }
 }

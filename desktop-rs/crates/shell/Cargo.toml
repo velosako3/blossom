@@ -8,5 +8,6 @@ publish.workspace = true
 build = "build.rs"
 
 [dependencies]
+blossom-library = { path = "../library" }
 blossom-sources = { path = "../sources" }
 blossom-ui = { path = "../blossom-ui" }

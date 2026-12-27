@@ -4,11 +4,11 @@
 use skia_safe::{BlurStyle, Canvas, M44, MaskFilter, Paint, RRect, Rect, paint};
 
 use super::{Element, FindImage, Place, THUMB, Tree};
-use crate::glass::sigma;
+use crate::glass::{rounded, sigma};
 use crate::painter::{draw_artwork, draw_slider};
 use crate::motion::{Easing, NANOS_PER_MS};
 use crate::color::Rgba;
-use crate::view::{Kind, Shadow};
+use crate::view::{How, Kind, Shadow};
 
 /// `Modifier.verticalScroll` and the lazy lists cut rows off above and below, and this many dp to the sides.
 const SIDE_ROOM: f32 = 30.0;
@@ -26,7 +26,14 @@ impl<M: Clone> Tree<M> {
         background(canvas);
         let Some(root) = &self.root else { return };
         let page = self.page(root, Place::default());
-        self.draw_element(canvas, root, Place::default(), &Scene { background, image, page });
+        let scene = Scene { background, image, page };
+        self.draw_element(canvas, root, Place::default(), &scene);
+        for ghost in &self.ghosts {
+            canvas.save();
+            canvas.translate((ghost.parent.x, ghost.parent.y));
+            self.draw_element(canvas, &ghost.element, ghost.parent, &scene);
+            canvas.restore();
+        }
     }
 
     /// Call once a frame has been drawn and shown.
@@ -47,8 +54,12 @@ impl<M: Clone> Tree<M> {
         let place = self.place(element, parent);
         let (w, h) = (element.rect.width(), element.rect.height());
         let bounds = Rect::from_wh(w, h);
+        let alpha = match look.appear {
+            Some(appear) if appear.how == How::Fade => look.alpha * self.appeared(element).clamp(0.0, 1.0),
+            _ => look.alpha,
+        };
         canvas.save();
-        canvas.translate((element.rect.left, element.rect.top));
+        canvas.translate((element.rect.left, element.rect.top + self.shift(element)));
         let scale = self.press_scale(element.id);
         if scale != 1.0 {
             // One matrix, put together like Compose's: with a different order of additions, letters land a fraction of a
@@ -58,12 +69,12 @@ impl<M: Clone> Tree<M> {
             squeeze.pre_translate(-w / 2.0, -h / 2.0, 0.0);
             canvas.concat_44(&squeeze);
         }
-        if look.alpha < 1.0 {
+        if alpha < 1.0 {
             canvas.clip_rect(bounds, None, true);
-            canvas.save_layer_alpha_f(bounds, look.alpha);
+            canvas.save_layer_alpha_f(bounds, alpha);
         }
         let radius = (look.radius.unwrap_or(0.0) * self.theme.scale).min(w.min(h) / 2.0);
-        let shape = RRect::new_rect_xy(bounds, radius, radius);
+        let shape = rounded(bounds, radius, look.top_only);
         if let Some(shadow) = look.shadow {
             self.draw_shadow(canvas, shape, shadow);
         }
@@ -89,7 +100,7 @@ impl<M: Clone> Tree<M> {
             }
             _ => self.draw_content(canvas, element, place, scene),
         }
-        if look.alpha < 1.0 {
+        if alpha < 1.0 {
             canvas.restore();
         }
         canvas.restore();
@@ -154,7 +165,9 @@ impl<M: Clone> Tree<M> {
                 canvas.save();
                 let side = self.theme.px(SIDE_ROOM);
                 canvas.clip_rect(bounds.with_outset((side, 0.0)), None, true);
-                for row in self.children(element) {
+                // A row that is carried goes over the others.
+                let carried = self.carry.as_ref().map(|carry| carry.row_id);
+                for row in self.children(element).filter(|row| Some(row.id) != carried).chain(self.children(element).filter(|row| Some(row.id) == carried)) {
                     self.draw_element(canvas, row, place, scene);
                 }
                 canvas.restore();
