@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+package io.github.velosako3.blossom
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.ComposeWindow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.test.DesktopComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.runDesktopComposeUiTest
+import androidx.compose.ui.unit.dp
+import coil3.EventListener
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.request.ErrorResult
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import io.github.velosako3.blossom.core.designsystem.background.BlossomBackground
+import io.github.velosako3.blossom.core.designsystem.color.ArtworkPalette
+import io.github.velosako3.blossom.core.designsystem.components.MediaCard
+import io.github.velosako3.blossom.core.designsystem.glass.GlassQuality
+import io.github.velosako3.blossom.core.designsystem.glass.GlassSurface
+import io.github.velosako3.blossom.core.designsystem.glass.LocalBarsPadding
+import io.github.velosako3.blossom.core.designsystem.glass.glassBackdropSource
+import io.github.velosako3.blossom.core.designsystem.theme.BlossomTheme
+import io.github.velosako3.blossom.core.model.AlbumRef
+import io.github.velosako3.blossom.core.model.ArtistRef
+import io.github.velosako3.blossom.core.model.Track
+import io.github.velosako3.blossom.core.model.TrackId
+import io.github.velosako3.blossom.core.player.BlossomPlayer
+import io.github.velosako3.blossom.core.player.PlaybackProgress
+import io.github.velosako3.blossom.core.player.PlaybackState
+import io.github.velosako3.blossom.core.player.RepeatMode
+import io.github.velosako3.blossom.feature.nowplaying.PlayerBar
+import io.github.velosako3.blossom.navigation.Navigator
+import io.github.velosako3.blossom.shell.ExpandedShell
+import io.github.velosako3.blossom.shell.ShellSlots
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Image
+import org.jetbrains.skiko.GraphicsApi
+import java.awt.Rectangle
+import java.awt.Robot
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import javax.imageio.ImageIO
+import javax.swing.SwingUtilities
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/**
+ * Reference images for the native desktop app in `desktop-rs/`, which renders the same scenes and compares them.
+ * Runs only with BLOSSOM_RS_REFERENCE (output folder) and BLOSSOM_RS_COVERS (`covers` made by `m0-fixtures`) set;
+ * see `desktop-rs/scripts/render-reference.sh`.
+ */
+@OptIn(ExperimentalTestApi::class)
+class DesktopRsReferenceTest {
+    private val out = System.getenv("BLOSSOM_RS_REFERENCE")?.let(::File)
+    private val covers = System.getenv("BLOSSOM_RS_COVERS")?.let(::File)
+
+    /** Quality, dark, and how far the grid is scrolled. */
+    private val m0Looks = listOf(
+        Triple(GlassQuality.FULL, true, listOf(0, 130, 1_777)),
+        Triple(GlassQuality.FULL, false, listOf(130)),
+        Triple(GlassQuality.REDUCED, true, listOf(130)),
+        Triple(GlassQuality.OFF, true, listOf(130)),
+    )
+
+    private fun DesktopComposeUiTest.save(name: String) {
+        val bitmap = onRoot().captureToImage().asSkiaBitmap()
+        val png = Image.makeFromBitmap(bitmap).encodeToData(EncodedImageFormat.PNG)!!.bytes
+        out!!.mkdirs()
+        File(out, "$name.png").writeBytes(png)
+    }
+
+    /** The test backdrop of `SnapshotFixtures`, without its text: stripes, discs and a white bar. */
+    @Composable
+    private fun BusyShapes(modifier: Modifier) = Canvas(modifier.fillMaxSize()) {
+        drawRect(Color(0xFF14121C))
+        val stripe = 36f
+        val hues = listOf(Color(0xFFE53935), Color(0xFFFFB300), Color(0xFF43A047), Color(0xFF1E88E5), Color(0xFF8E24AA))
+        var x = -size.height
+        var i = 0
+        while (x < size.width) {
+            drawLine(hues[i % hues.size].copy(alpha = 0.55f), Offset(x, size.height), Offset(x + size.height, 0f), strokeWidth = stripe / 2)
+            x += stripe; i++
+        }
+        for (k in 0 until 9) {
+            drawCircle(hues[k % hues.size], radius = 70f + 18f * (k % 3), center = Offset(90f + k * 120f, 160f + 220f * (k % 3)))
+        }
+        drawRect(Color.White, Offset(size.width * 0.62f, size.height * 0.12f), Size(28f, size.height * 0.76f))
+    }
+
+    @Test fun glass() {
+        if (out == null) return
+        for (quality in GlassQuality.entries) for (dark in listOf(true, false)) runDesktopComposeUiTest(900, 640) {
+            setContent {
+                BlossomTheme(darkTheme = dark, palette = ArtworkPalette.Default, glassQuality = quality, reduceMotion = true) {
+                    Box(Modifier.fillMaxSize()) {
+                        BusyShapes(Modifier.glassBackdropSource())
+                        GlassSurface(Modifier.offset(60.dp, 50.dp).size(560.dp, 340.dp)) {}
+                        GlassSurface(Modifier.offset(60.dp, 430.dp).size(300.dp, 60.dp), shape = RoundedCornerShape(50)) {}
+                        GlassSurface(Modifier.offset(420.dp, 430.dp).size(88.dp), shape = CircleShape) {}
+                        GlassSurface(Modifier.offset(660.dp, 40.dp).size(200.dp, 560.dp)) {}
+                        GlassSurface(Modifier.offset(60.dp, 540.dp).size(44.dp), shape = CircleShape) {}
+                    }
+                }
+            }
+            waitForIdle()
+            save("glass_${quality.name.lowercase()}_${if (dark) "dark" else "light"}")
+        }
+    }
+
+    @Test fun background() {
+        if (out == null) return
+        for (dark in listOf(true, false)) runDesktopComposeUiTest(1280, 720) {
+            mainClock.autoAdvance = false
+            setContent {
+                BlossomTheme(darkTheme = dark, palette = ArtworkPalette.Default, glassQuality = GlassQuality.FULL, reduceMotion = false) {
+                    BlossomBackground(ArtworkPalette.Default, Modifier.fillMaxSize())
+                }
+            }
+            mainClock.advanceTimeByFrame()
+            val start = mainClock.currentTime
+            for (at in listOf(0L, 48L, 96L, 144L, 288L, 448L, 5_008L, 12_336L, 19_984L)) {
+                mainClock.advanceTimeBy(start + at - mainClock.currentTime)
+                save("background_${if (dark) "dark" else "light"}_${at}ms")
+            }
+        }
+    }
+
+    @Test fun m0Scene() {
+        if (out == null) return
+        for ((quality, dark, scrolls) in m0Looks) {
+            for (scroll in scrolls) {
+                val done = AtomicInteger(); val failed = AtomicInteger()
+                SingletonImageLoader.setUnsafe(
+                    ImageLoader.Builder(coil3.PlatformContext.INSTANCE).eventListener(object : EventListener() {
+                        override fun onSuccess(request: ImageRequest, result: SuccessResult) { done.incrementAndGet() }
+                        override fun onError(request: ImageRequest, result: ErrorResult) { failed.incrementAndGet() }
+                    }).build(),
+                )
+                runDesktopComposeUiTest(1920, 1080) {
+                    val grid = LazyGridState()
+                    setContent { M0Scene(dark, quality, grid) }
+                    waitForIdle()
+                    runOnIdle { grid.dispatchRawDelta(scroll.toFloat()) }
+                    waitForIdle()
+                    // Settled once the count of finished loads has stopped moving for a while.
+                    var last = -1; var since = System.nanoTime()
+                    waitUntil(timeoutMillis = 30_000) {
+                        val n = done.get()
+                        if (n != last) { last = n; since = System.nanoTime() }
+                        n > 50 && System.nanoTime() - since > 700_000_000L
+                    }
+                    waitForIdle()
+                    assertEquals(0, failed.get(), "covers that failed to load")
+                    save("m0_${quality.name.lowercase()}_${if (dark) "dark" else "light"}_scroll$scroll")
+                }
+            }
+        }
+    }
+
+    /**
+     * The same scene in a real window drawn by OpenGL, as people see it: Skia's GPU renderer draws a few things
+     * differently from the CPU one used by the tests above. Needs a 1920x1080 display to itself.
+     */
+    @Test fun m0Window() {
+        val out = System.getenv("BLOSSOM_RS_WINDOW_REFERENCE")?.let(::File) ?: return
+        out.mkdirs()
+        val screen = Rectangle(0, 0, 1920, 1080)
+        for ((quality, dark, scrolls) in m0Looks) {
+            for (scroll in scrolls) {
+                val grid = LazyGridState()
+                lateinit var window: ComposeWindow
+                SwingUtilities.invokeAndWait {
+                    window = ComposeWindow().apply {
+                        isUndecorated = true
+                        bounds = screen
+                        setContent { M0Scene(dark, quality, grid) }
+                        isVisible = true
+                    }
+                }
+                Thread.sleep(2_000)
+                SwingUtilities.invokeAndWait { grid.dispatchRawDelta(scroll.toFloat()) }
+                Thread.sleep(3_000)
+                assertEquals(GraphicsApi.OPENGL, window.renderApi)
+                val name = "m0_${quality.name.lowercase()}_${if (dark) "dark" else "light"}_scroll$scroll"
+                ImageIO.write(Robot().createScreenCapture(screen), "png", File(out, "$name.png"))
+                SwingUtilities.invokeAndWait { window.dispose() }
+            }
+        }
+    }
+
+    @Composable
+    private fun M0Scene(dark: Boolean, quality: GlassQuality, grid: LazyGridState) {
+        val urls = remember { (0 until 200).map { File(covers, "cover_%03d.jpg".format(it)).toURI().toString() } }
+        val player = remember { StillPlayer(urls[0]) }
+        val slots = remember {
+            ShellSlots(
+                playerBar = { PlayerBar(player, onOpenNowPlaying = {}, onToggleQueue = {}, onToggleLyrics = {}, liked = false, onToggleLike = {}) },
+                screen = {
+                    LazyVerticalGrid(
+                        GridCells.FixedSize(152.dp), Modifier.fillMaxSize(), grid,
+                        contentPadding = PaddingValues(bottom = LocalBarsPadding.current),
+                        verticalArrangement = Arrangement.spacedBy(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        items(urls.size) { i -> MediaCard("Cover %03d".format(i + 1), "Artist %02d".format(i % 40 + 1), urls[i], onClick = {}) }
+                    }
+                    true
+                },
+            )
+        }
+        BlossomTheme(darkTheme = dark, palette = ArtworkPalette.Default, glassQuality = quality, reduceMotion = true) {
+            Box(Modifier.fillMaxSize()) {
+                BlossomBackground(ArtworkPalette.Default, Modifier.fillMaxSize().glassBackdropSource())
+                ExpandedShell(remember { Navigator() }, slots)
+            }
+        }
+    }
+}
+
+/** A player that is "playing" one track, a third of the way in, and never moves. */
+private class StillPlayer(artwork: String) : BlossomPlayer {
+    private val track = Track(TrackId("ytm:m0"), "Pink + White", listOf(ArtistRef("UC1", "Frank Ocean")), AlbumRef("MPRE1", "Blonde"), 184_000, artwork)
+    override val state = MutableStateFlow(PlaybackState(listOf(track), 0, 184_000, isPlaying = true, shuffle = true, repeat = RepeatMode.ALL))
+    override val progress = MutableStateFlow(PlaybackProgress(61_000, 184_000))
+    override suspend fun setQueue(tracks: List<Track>, startIndex: Int, startPositionMs: Long) {}
+    override fun play() {}
+    override fun pause() {}
+    override fun seekTo(positionMs: Long) {}
+    override fun next() {}
+    override fun previous() {}
+    override fun skipTo(index: Int) {}
+    override fun setShuffle(enabled: Boolean) {}
+    override fun setRepeat(mode: RepeatMode) {}
+    override fun addNext(track: Track) {}
+    override fun addToQueue(tracks: List<Track>) {}
+    override fun moveInQueue(from: Int, to: Int) {}
+    override fun removeFromQueue(index: Int) {}
+    override fun setVolume(volume: Float) {}
+}
