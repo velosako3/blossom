@@ -12,6 +12,18 @@ use symphonia::core::io::MediaSource;
 
 const CHUNK: u64 = 1024 * 1024;
 
+/// A server's refusal, kept inside the [`io::Error`] it causes.
+#[derive(Debug)]
+pub struct HttpStatus(pub u16);
+
+impl std::fmt::Display for HttpStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HTTP {}", self.0)
+    }
+}
+
+impl std::error::Error for HttpStatus {}
+
 pub struct HttpRangeReader {
     client: Client,
     url: String,
@@ -20,12 +32,14 @@ pub struct HttpRangeReader {
     total: Option<u64>,
     /// The open response and the offset its last byte has.
     body: Option<(Response, u64)>,
+    /// Where the connection last broke with nothing read since.
+    broken_at: Option<u64>,
 }
 
 impl HttpRangeReader {
     /// Opens the stream and learns its length.
     pub fn open(client: Client, url: String, headers: Vec<(String, String)>) -> io::Result<Self> {
-        let mut reader = Self { client, url, headers, position: 0, total: None, body: None };
+        let mut reader = Self { client, url, headers, position: 0, total: None, body: None, broken_at: None };
         reader.open_chunk()?;
         Ok(reader)
     }
@@ -42,10 +56,11 @@ impl HttpRangeReader {
         for (name, value) in &self.headers {
             request = request.header(name, value);
         }
-        let mut response = request.send().map_err(io::Error::other)?;
+        // Without the address: it is signed, and errors end up in messages.
+        let mut response = request.send().map_err(|e| io::Error::other(e.without_url()))?;
         let status = response.status();
         if !status.is_success() {
-            return Err(io::Error::other(format!("HTTP {status}")));
+            return Err(io::Error::other(HttpStatus(status.as_u16())));
         }
         let end = if status == StatusCode::PARTIAL_CONTENT {
             let (last, total) = response.headers().get(CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(parse_content_range).unwrap_or((end, None));
@@ -87,17 +102,21 @@ impl Read for HttpRangeReader {
                 continue;
             }
             let room = (*end - self.position + 1).min(buffer.len() as u64) as usize;
-            let n = response.read(&mut buffer[..room])?;
-            if n > 0 {
+            let read = response.read(&mut buffer[..room]);
+            if let Ok(n @ 1..) = read {
                 self.position += n as u64;
+                self.broken_at = None;
                 return Ok(n);
             }
-            // Without a length, the end of the body is the end of the file; with one it was cut short.
             self.body = None;
-            if self.total.is_none() {
+            // Without a length, the end of the body is the end of the file; with one it was cut short.
+            if read.is_ok() && self.total.is_none() {
                 return Ok(0);
             }
-            return Err(io::ErrorKind::UnexpectedEof.into());
+            // Servers hang up during a long pause. Ask again from here, but only once.
+            if self.broken_at.replace(self.position) == Some(self.position) {
+                return Err(read.err().unwrap_or(io::ErrorKind::UnexpectedEof.into()));
+            }
         }
     }
 }
@@ -197,5 +216,41 @@ mod tests {
         assert_eq!(parse_content_range("bytes 5-9/100"), Some((9, Some(100))));
         assert_eq!(parse_content_range("bytes 5-9/*"), Some((9, None)));
         assert_eq!(parse_content_range("5-9"), None);
+    }
+
+    /// Answers the first request with a promise of ten bytes and gives four, and the second as asked.
+    #[test]
+    fn a_connection_that_breaks_is_taken_up_again() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut ranges = Vec::new();
+            for body in ["0123", "456789"] {
+                let mut stream = listener.accept().unwrap().0;
+                let lines = BufReader::new(stream.try_clone().unwrap()).lines().map(|l| l.unwrap().to_ascii_lowercase());
+                let lines: Vec<String> = lines.take_while(|l| !l.is_empty()).collect();
+                ranges.push(lines.into_iter().find(|l| l.starts_with("range:")).unwrap());
+                let from = 10 - if body.len() == 4 { 10 } else { 6 };
+                write!(stream, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-9/10\r\nContent-Length: {}\r\n\r\n{body}", 10 - from).unwrap();
+            }
+            ranges
+        });
+        let mut all = String::new();
+        open(url).read_to_string(&mut all).unwrap();
+        assert_eq!(all, "0123456789");
+        assert_eq!(server.join().unwrap(), ["range: bytes=0-1048575", "range: bytes=4-9"]);
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_status() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap().0;
+            BufReader::new(stream.try_clone().unwrap()).lines().take_while(|l| !l.as_ref().unwrap().is_empty()).count();
+            write!(stream, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
+        });
+        let error = HttpRangeReader::open(HttpRangeReader::client().unwrap(), url, Vec::new()).err().unwrap();
+        assert_eq!(crate::Error::from(symphonia::core::errors::Error::IoError(error)).http_status(), Some(403));
     }
 }

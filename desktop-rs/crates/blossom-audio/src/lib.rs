@@ -4,7 +4,9 @@
 mod decode;
 mod http;
 mod output;
+mod voice;
 
 pub use decode::{Decoder, Error};
 pub use http::HttpRangeReader;
 pub use output::{Player, Stats};
+pub use voice::{Event, Source, Voice};

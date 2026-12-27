@@ -9,10 +9,13 @@ use symphonia::core::codecs::CodecParameters;
 use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::packet::Packet;
+use symphonia::core::units::{Time, TimeBase};
+
+use crate::http::HttpStatus;
 
 #[derive(Debug)]
 pub enum Error {
@@ -21,6 +24,14 @@ pub enum Error {
     Opus(i32),
     /// The file has nothing playable, or a layout that isn't mono or stereo.
     Unsupported(&'static str),
+}
+
+impl Error {
+    /// The answer of the server that ended the stream, if one did.
+    pub fn http_status(&self) -> Option<u16> {
+        let Error::Media(symphonia::core::errors::Error::IoError(e)) = self else { return None };
+        e.get_ref()?.downcast_ref::<HttpStatus>().map(|status| status.0)
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -41,6 +52,8 @@ impl From<symphonia::core::errors::Error> for Error {
     }
 }
 
+const PRE_ROLL_MS: i64 = 80;
+
 enum Codec {
     Symphonia(Box<dyn AudioDecoder>),
     Opus(Opus),
@@ -56,6 +69,14 @@ pub struct Decoder {
     /// Frames still to drop: Opus starts with a few milliseconds of encoder delay.
     skip: usize,
     pre_skip: usize,
+    time_base: Option<TimeBase>,
+    duration_ms: Option<i64>,
+    /// Where a seek wants to go on, in milliseconds, until the first packet after it says how much to drop.
+    seeking_to: Option<i64>,
+    /// Where the last packet starts, in milliseconds.
+    reached: Option<i64>,
+    /// Neither the WebM nor the MP4 reader works again once it was at the end, so the file is opened anew.
+    ended: bool,
     pcm: Vec<f32>,
 }
 
@@ -66,6 +87,12 @@ impl Decoder {
         let track = format.default_track(TrackType::Audio).ok_or(Error::Unsupported("no audio track"))?;
         let Some(CodecParameters::Audio(params)) = &track.codec_params else { return Err(Error::Unsupported("no audio track")) };
         let id = track.id;
+        let time_base = track.time_base;
+        // Matroska has one length for the whole file, MP4 one per track.
+        let whole = format.media_info();
+        let lengths = [(time_base, track.duration), (whole.time_base, whole.duration)];
+        let mut lengths = lengths.into_iter().filter_map(|(base, duration)| base?.calc_duration(duration?));
+        let duration_ms = lengths.next().map(|t| t.as_millis() as i64);
         let (codec, rate, channels, pre_skip) = if params.codec == CODEC_ID_OPUS {
             let (channels, pre_skip) = params.extra_data.as_deref().and_then(opus_head).ok_or(Error::Unsupported("Opus channel mapping"))?;
             (Codec::Opus(Opus::new(channels)?), Opus::RATE, channels, pre_skip)
@@ -78,7 +105,13 @@ impl Decoder {
         if !(1..=2).contains(&channels) {
             return Err(Error::Unsupported("more than two channels"));
         }
-        Ok(Self { format: Some(format), track: id, codec, rate, channels, skip: pre_skip, pre_skip, pcm: Vec::new() })
+        let format = Some(format);
+        Ok(Self { format, track: id, codec, rate, channels, skip: pre_skip, pre_skip, time_base, duration_ms, seeking_to: None, reached: None, ended: false, pcm: Vec::new() })
+    }
+
+    /// What the container says; not every one does.
+    pub fn duration_ms(&self) -> Option<i64> {
+        self.duration_ms
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -89,9 +122,25 @@ impl Decoder {
     pub fn next_block(&mut self) -> Result<Option<&[f32]>, Error> {
         loop {
             let Some(format) = &mut self.format else { return Ok(None) };
-            let Some(packet) = format.next_packet()? else { return Ok(None) };
+            let packet = match format.next_packet() {
+                Ok(Some(packet)) => packet,
+                Ok(None) => {
+                    self.ended = true;
+                    return Ok(None);
+                }
+                // symphonia 0.6.1 ends an MP4 whose audio comes last with "no atom pending read".
+                Err(symphonia::core::errors::Error::DecodeError(_)) if self.is_over() => {
+                    self.ended = true;
+                    return Ok(None);
+                }
+                Err(e) => return Err(e.into()),
+            };
             if packet.track_id != self.track {
                 continue;
+            }
+            self.reached = self.time_base.and_then(|base| base.calc_time(packet.pts)).map(|t| t.as_millis() as i64);
+            if let Some(target) = self.seeking_to.take() {
+                self.skip = ((target - self.reached.unwrap_or(target)).max(0) * i64::from(self.rate) / 1000) as usize;
             }
             self.decode(&packet)?;
             let dropped = self.skip.min(self.pcm.len() / 2);
@@ -101,6 +150,10 @@ impl Decoder {
                 return Ok(Some(&self.pcm));
             }
         }
+    }
+
+    fn is_over(&self) -> bool {
+        self.reached.zip(self.duration_ms).is_some_and(|(at, end)| end - at < 1_000)
     }
 
     fn decode(&mut self, packet: &Packet) -> Result<(), Error> {
@@ -122,16 +175,56 @@ impl Decoder {
     /// Back to the first sample. The demuxer is opened again instead of seeked: symphonia 0.6.1's WebM reader leaves
     /// its root element at the end of the file, and every seek after that fails with "not an ancestor".
     pub fn rewind(&mut self) -> Result<(), Error> {
+        self.reopen()?;
+        self.skip = self.pre_skip;
+        Ok(())
+    }
+
+    /// The next block starts at `ms`. Past the end there is no next block.
+    pub fn seek(&mut self, ms: i64) -> Result<(), Error> {
+        if ms <= 0 {
+            return self.rewind();
+        }
+        // Opus needs 80 ms to settle after a jump (RFC 7845, section 4.6); the other codecs a frame or two.
+        let from = (ms - PRE_ROLL_MS).max(0);
+        if self.ended || !self.jump(from, ms) {
+            self.reopen()?;
+            if !self.jump(from, ms) {
+                // Nothing at or after that place, or a container that can't seek: decode up to it.
+                self.reopen()?;
+            }
+        }
+        self.reset_codec();
+        self.skip = 0;
+        self.reached = None;
+        self.seeking_to = Some(ms);
+        Ok(())
+    }
+
+    /// Whether the demuxer went to `from`, and not past `target`.
+    fn jump(&mut self, from: i64, target: i64) -> bool {
+        let (Some(format), Some(time)) = (&mut self.format, Time::try_from_nanos_i128(i128::from(from) * 1_000_000)) else { return false };
+        let Ok(at) = format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) }) else { return false };
+        self.time_base.and_then(|base| base.calc_time(at.actual_ts)).is_none_or(|t| t.as_millis() as i64 <= target)
+    }
+
+    fn reopen(&mut self) -> Result<(), Error> {
         let Some(format) = self.format.take() else { return Err(Error::Unsupported("no stream")) };
         let mut stream = format.into_inner();
         stream.seek(SeekFrom::Start(0)).map_err(symphonia::core::errors::Error::from)?;
         self.format = Some(open(stream)?);
+        self.reset_codec();
+        self.seeking_to = None;
+        self.reached = None;
+        self.ended = false;
+        Ok(())
+    }
+
+    fn reset_codec(&mut self) {
         match &mut self.codec {
             Codec::Symphonia(decoder) => decoder.reset(),
             Codec::Opus(decoder) => decoder.reset(),
         }
-        self.skip = self.pre_skip;
-        Ok(())
     }
 }
 
@@ -226,5 +319,44 @@ mod tests {
 
         decoder.rewind().unwrap();
         assert_eq!(decode_all(&mut decoder), all, "a second pass decodes the same samples");
+    }
+
+    /// 12 seconds of 440 Hz whose loudness grows evenly from nothing: `volume=2,volume='t/12':eval=frame`. The index
+    /// for seeking is at the end of the first file and at the front of the second, as YouTube has it.
+    const RAMPS: [&[u8]; 3] = [include_bytes!("../tests/data/ramp0.webm"), include_bytes!("../tests/data/ramp1.webm"), include_bytes!("../tests/data/ramp.m4a")];
+
+    /// Seconds into a ramp, by the loudness of the next 100 ms.
+    fn place(decoder: &mut Decoder) -> f32 {
+        let wanted = decoder.sample_rate() as usize / 10 * 2;
+        let mut pcm = Vec::new();
+        while pcm.len() < wanted {
+            pcm.extend_from_slice(decoder.next_block().unwrap().expect("more audio"));
+        }
+        let power = pcm[..wanted].iter().map(|v| v * v).sum::<f32>() / wanted as f32;
+        // A full-scale sine of the source is 0.177 high, and its mean square is half of that squared.
+        (power * 2.0).sqrt() / 0.1768 * 12.0 - 0.05
+    }
+
+    #[test]
+    fn seeking_lands_where_it_says() {
+        for (i, ramp) in RAMPS.into_iter().enumerate() {
+            let mut decoder = Decoder::new(Box::new(Cursor::new(ramp))).unwrap();
+            let length = decoder.duration_ms().unwrap();
+            assert!((11_990..12_100).contains(&length), "file {i}: {length} ms");
+            for ms in [3_000, 9_500, 1_250, 11_000, 0, 6_000] {
+                decoder.seek(ms).unwrap();
+                let at = place(&mut decoder);
+                assert!((at - ms as f32 / 1000.0).abs() < 0.15, "file {i}: {ms} ms gave {at} s");
+            }
+            // Every sample from there to the end, and again after having reached it.
+            for _ in 0..2 {
+                decoder.seek(10_000).unwrap();
+                let frames = decode_all(&mut decoder).len() as i64 / 2;
+                let left = frames * 1000 / i64::from(decoder.sample_rate());
+                assert!((left - 2_000).abs() < 60, "file {i}: {left} ms left");
+            }
+            decoder.seek(20_000).unwrap();
+            assert!(decoder.next_block().unwrap().is_none(), "file {i}");
+        }
     }
 }
