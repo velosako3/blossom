@@ -6,16 +6,18 @@ Kotlin desktop app stays as the reference. Work goes M0 to M7; **M0 is a gate: n
 
 ## Where it stands
 
-M0 is built. The glass matches Compose. **The RAM limit is neither passed nor failed: it needs a computer with a real
-GPU**, and neither the cloud container nor GitHub's runners have one. M1 has not been started.
+**M0 has passed on Windows, as far as M0 can.** The glass matches Compose, and the user read about 60 MB for the installed
+M0 scene in Task Manager on a real computer (Windows 11, i5-14600KF, RTX 3070 Ti), against a limit of 80 MB. The installed
+app plays its track and animates FULL glass. The user reported one figure and not whether it was before or after scrolling.
 
-On the first real computer (Windows 11, i5-14600KF, RTX 3070 Ti) the scene drew, then the app froze on exit and the
-measuring script waited forever, so there is no RAM figure from it yet. The freeze matches one reproduced here: covers
-kept Skia's context alive past the OpenGL context, and Skia waits in `while (glGetError() != 0)` for a driver that reports
-the missing context as an error. `Gl` now releases everything first. The fix has not been confirmed on that computer.
+Still unmeasured on real hardware: 30 minutes of playback, start-up time, frame times, 4K, and Linux with a GPU. State (c),
+the full player with lyrics, doesn't exist before M5. About 20 MB are left for everything M0 doesn't have.
 
-Next step: read the RAM of the installed M0 (`installer/m0.wxs`, artifact `blossom-m0.msi`) in Task Manager there, in the
-row `blossom-m0`. `m0-server` stands in for the internet and doesn't count.
+The first build froze on exit on that computer. The freeze matches one reproduced here: covers kept Skia's context alive
+past the OpenGL context, and Skia waits in `while (glGetError() != 0)` for a driver that reports the missing context as an
+error. `Gl` now releases everything first.
+
+Next step: M1, the design system with real input (hover, press, focus, keyboard), then M2 onwards.
 
 ## What M0 is
 
@@ -104,6 +106,6 @@ and a first frame of about 2.9 s. That shows the script works and nothing more. 
 
 ## Left
 
-- M0: the measurements on real computers, including 4K. State (c), the full player with word-by-word lyrics, can only be
-  measured once it exists (M5); M0 cannot vouch for it.
-- M1 to M7: everything. `docs/animations.md` belongs to M1.
+- M0: the remaining measurements on real computers, listed at the top. State (c), the full player
+  with word-by-word lyrics, can only be measured once it exists (M5).
+- M1: in progress. M2 to M7: everything. `docs/animations.md` belongs to M1.
