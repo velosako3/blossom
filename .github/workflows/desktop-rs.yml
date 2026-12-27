@@ -93,6 +93,44 @@ jobs:
           Copy-Item window.png window\m0_full_dark_scroll130.png
           target\release\m0-diff.exe reference\compose-gl window
           exit 0
+      - name: Build the installer
+        run: |
+          New-Item -ItemType Directory installer\app | Out-Null
+          Copy-Item pack\bin\blossom-m0.exe, pack\bin\m0-server.exe, LICENSES.md, crates\m0\data\loop.webm installer\app
+          Copy-Item -Recurse out\covers installer\app\covers
+          dotnet tool install --global wix --version 5.0.2
+          Push-Location installer
+          wix build m0.wxs -arch x64 -o ..\blossom-m0.msi
+          Pop-Location
+          if ($LASTEXITCODE) { throw 'wix failed' }
+      - name: Install, start, close and uninstall it
+        run: |
+          function Invoke-Msi([string[]]$arguments) {
+            $code = (Start-Process msiexec ($arguments + '/qn', '/norestart', '/l*v', 'msi.log') -Wait -PassThru).ExitCode
+            if ($code) { Get-Content msi.log -Tail 60; throw "msiexec $arguments returned $code" }
+          }
+          Invoke-Msi '/i', 'blossom-m0.msi'
+          $folder = "$env:LOCALAPPDATA\blossom-m0"
+          if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\blossom M0.lnk")) { throw 'no Start menu entry' }
+          Copy-Item mesa\x64\*.dll $folder
+          # A plain start, as by double click: it must be up, with its server, and respond to being closed.
+          $app = Start-Process "$folder\blossom-m0.exe" -PassThru -RedirectStandardOutput start.log -RedirectStandardError start.err
+          Start-Sleep 20
+          Get-Content start.log, start.err
+          if ($app.HasExited) { throw "quit with $($app.ExitCode)" }
+          if (-not (Select-String -Path start.log -Pattern 'covers_in_view_ms')) { throw 'no covers' }
+          $app.Refresh()
+          if (-not $app.CloseMainWindow()) { throw 'no window to close' }
+          if (-not $app.WaitForExit(20000)) { throw 'it did not close' }
+          Start-Sleep 1
+          if (Get-Process m0-server -ErrorAction SilentlyContinue) { throw 'the server was left behind' }
+          Remove-Item "$folder\opengl32.dll", "$folder\libgallium_wgl.dll"
+          Invoke-Msi '/x', 'blossom-m0.msi'
+          if (Test-Path $folder) { Get-ChildItem -Recurse $folder; throw 'files were left behind' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: desktop-rs/blossom-m0.msi
+          archive: false
       - name: Try the measuring script (software OpenGL, so over the limit is expected)
         run: |
           mesa-run\scripts\measure.ps1
