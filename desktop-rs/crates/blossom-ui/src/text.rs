@@ -4,7 +4,7 @@
 use skia_safe::font::Edging;
 use skia_safe::font_style::{Slant, Weight, Width};
 use skia_safe::textlayout::{FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, TextHeightBehavior, TextStyle, TypefaceFontProvider};
-use skia_safe::{Canvas, FontHinting, FontMgr, FontStyle, Typeface};
+use skia_safe::{Canvas, FontHinting, FontMgr, FontStyle, SurfaceProps, Typeface};
 
 use crate::color::Rgba;
 
@@ -29,6 +29,34 @@ pub const BODY_MEDIUM: Type = style(400, 14.0, 20.0, 0.0);
 pub const BODY_SMALL: Type = style(400, 12.0, 16.0, 0.0);
 pub const LABEL_LARGE: Type = style(500, 14.0, 18.0, 0.005);
 pub const LABEL_MEDIUM: Type = style(500, 12.0, 16.0, 0.01);
+
+/// Properties for every surface text is drawn on. The Skia inside Compose is built to smooth text on Windows with the
+/// system's gamma and contrast; the one here isn't, so a surface has to carry them.
+#[cfg(windows)]
+pub fn surface_props() -> SurfaceProps {
+    use skia_safe::{PixelGeometry, SurfacePropsFlags};
+    use windows::Win32::Graphics::DirectWrite::{DWRITE_FACTORY_TYPE_SHARED, DWriteCreateFactory, IDWriteFactory};
+
+    // SAFETY: plain COM calls on interfaces that live until the end of the closure.
+    let system = || unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let params = factory.CreateRenderingParams()?;
+        windows::core::Result::Ok((params.GetEnhancedContrast(), params.GetGamma()))
+    };
+    match system() {
+        // Skia takes a contrast up to 1 and a gamma below 4.
+        Ok((contrast, gamma)) => {
+            SurfaceProps::new_with_text_properties(SurfacePropsFlags::empty(), PixelGeometry::Unknown, contrast.clamp(0.0, 1.0), gamma.clamp(0.0, 3.99))
+        }
+        Err(_) => SurfaceProps::default(),
+    }
+}
+
+/// Properties for every surface text is drawn on.
+#[cfg(not(windows))]
+pub fn surface_props() -> SurfaceProps {
+    SurfaceProps::default()
+}
 
 pub struct Fonts {
     collection: FontCollection,

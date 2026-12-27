@@ -14,6 +14,7 @@ use blossom_m0::scene::{CARD, Look, Scene};
 use blossom_ui::background::{Background, STILL_PHASE, phase_at};
 use blossom_ui::color::Rgba;
 use blossom_ui::glass::{Glass, Quality, tint_alpha};
+use blossom_ui::text::surface_props;
 use blossom_ui::theme::{DARK, DEFAULT_PALETTE, LIGHT, RADIUS_FULL, RADIUS_LARGE};
 use skia_safe::{Canvas, Data, EncodedImageFormat, Image, ImageInfo, Paint, PaintStyle, Point, Rect, surfaces};
 
@@ -28,7 +29,7 @@ fn theme(dark: bool) -> &'static str {
 }
 
 fn render(size: (i32, i32), draw: impl FnOnce(&Canvas)) -> Image {
-    let mut surface = surfaces::raster(&ImageInfo::new_n32_premul(size, None), None, None).expect("surface");
+    let mut surface = surfaces::raster(&ImageInfo::new_n32_premul(size, None), None, Some(&surface_props())).expect("surface");
     draw(surface.canvas());
     surface.image_snapshot()
 }
@@ -147,6 +148,7 @@ fn main() -> ExitCode {
         }
     }
     if text {
+        println!("text: contrast {} gamma {}", surface_props().text_contrast(), surface_props().text_gamma());
         check_m0_scenes(&mut report, covers_dir);
     }
     report.finish()

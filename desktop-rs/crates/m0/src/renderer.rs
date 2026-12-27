@@ -11,6 +11,7 @@ use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext,
 use glutin::display::{GetGlDisplay, GlDisplay};
 use glutin::surface::{GlSurface, Surface as GlWindowSurface, SwapInterval, WindowSurface};
 use glutin_winit::{DisplayBuilder, GlWindow};
+use blossom_ui::text::surface_props;
 use skia_safe::gpu::{self, Budgeted, DirectContext, Mipmapped, SurfaceOrigin, ganesh};
 use skia_safe::{Canvas, ColorType, Image, ImageInfo, Surface, surfaces};
 use winit::event_loop::ActiveEventLoop;
@@ -135,7 +136,7 @@ impl Renderer {
                 let info = ImageInfo::new((size.width as i32, size.height as i32), ColorType::BGRA8888, skia_safe::AlphaType::Premul, None);
                 // SAFETY: u32 pixels viewed as their own bytes.
                 let bytes = unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), buffer.len() * 4) };
-                draw(surfaces::wrap_pixels(&info, bytes, None, None).ok_or("frame buffer")?.canvas());
+                draw(surfaces::wrap_pixels(&info, bytes, None, Some(&surface_props())).ok_or("frame buffer")?.canvas());
                 raster.window.pre_present_notify();
                 buffer.present()?;
             }
@@ -149,12 +150,12 @@ impl Renderer {
         let info = ImageInfo::new_n32_premul((size.width as i32, size.height as i32), None);
         match self {
             Self::Gl(gl) => {
-                let mut surface = ganesh::surface_ganesh::render_target(&mut gl.skia, Budgeted::No, &info, None, SurfaceOrigin::BottomLeft, None, false, None)?;
+                let mut surface = ganesh::surface_ganesh::render_target(&mut gl.skia, Budgeted::No, &info, None, SurfaceOrigin::BottomLeft, Some(&surface_props()), false, None)?;
                 draw(surface.canvas());
                 surface.image_snapshot().make_raster_image(&mut gl.skia, None)
             }
             Self::Raster(_) => {
-                let mut surface = surfaces::raster(&info, None, None)?;
+                let mut surface = surfaces::raster(&info, None, Some(&surface_props()))?;
                 draw(surface.canvas());
                 Some(surface.image_snapshot())
             }
@@ -190,7 +191,7 @@ fn target(skia: &mut DirectContext, window: &Window, stencil: usize) -> Result<S
     let size = window.inner_size();
     let framebuffer = gpu::gl::FramebufferInfo { fboid: 0, format: GL_RGBA8, ..Default::default() };
     let target = gpu::backend_render_targets::make_gl((size.width.max(1) as i32, size.height.max(1) as i32), 0, stencil, framebuffer);
-    Ok(gpu::surfaces::wrap_backend_render_target(skia, &target, SurfaceOrigin::BottomLeft, ColorType::RGBA8888, None, None).ok_or("window surface")?)
+    Ok(gpu::surfaces::wrap_backend_render_target(skia, &target, SurfaceOrigin::BottomLeft, ColorType::RGBA8888, None, Some(&surface_props())).ok_or("window surface")?)
 }
 
 fn resize_raster(surface: &mut softbuffer::Surface<Rc<Window>, Rc<Window>>, window: &Window) -> Result<(), Box<dyn Error>> {
