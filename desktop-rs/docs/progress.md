@@ -73,7 +73,7 @@ compiled shaders in the app's own memory. None of this counts as passing or fail
 - HTTPS isn't exercised by M0 (its test server is plain HTTP). In a separate program the client, certificates and three
   real requests added 4.3 MB.
 - The CPU renderer is no way out: at 149 ms a frame it cannot animate FULL glass.
-- First frame: 308 to 333 ms with a cold disk cache, 217 to 270 ms warm. With Mesa's shader cache deleted as well it was
+- First frame: 308 to 333 ms with a cold disk cache, 217 to 270 ms warm. With an empty Mesa shader cache it was
   1,539 ms once; a real driver compiles shaders on first start too, so that needs measuring.
 - Sound went to a null output. One device error was logged once, in a 4K run that kept all four cores busy; it did not
   come back in a repeat, and its kind wasn't recorded. The report now counts device underruns separately.

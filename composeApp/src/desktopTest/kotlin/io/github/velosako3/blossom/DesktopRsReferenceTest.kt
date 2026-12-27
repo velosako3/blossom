@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import coil3.EventListener
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.map.Mapper
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
@@ -60,6 +61,7 @@ import org.jetbrains.skiko.GraphicsApi
 import java.awt.Rectangle
 import java.awt.Robot
 import java.io.File
+import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
@@ -153,7 +155,10 @@ class DesktopRsReferenceTest {
             for (scroll in scrolls) {
                 val done = AtomicInteger(); val failed = AtomicInteger()
                 SingletonImageLoader.setUnsafe(
-                    ImageLoader.Builder(coil3.PlatformContext.INSTANCE).eventListener(object : EventListener() {
+                    ImageLoader.Builder(coil3.PlatformContext.INSTANCE).components {
+                        // Coil reads "file:/D:/covers" as the path "/D:/covers", which Windows doesn't have.
+                        add(Mapper<String, File> { url, _ -> if (url.startsWith("file:")) File(URI(url)) else null })
+                    }.eventListener(object : EventListener() {
                         override fun onSuccess(request: ImageRequest, result: SuccessResult) { done.incrementAndGet() }
                         override fun onError(request: ImageRequest, result: ErrorResult) { failed.incrementAndGet() }
                     }).build(),
@@ -169,7 +174,7 @@ class DesktopRsReferenceTest {
                     waitUntil(timeoutMillis = 30_000) {
                         val n = done.get()
                         if (n != last) { last = n; since = System.nanoTime() }
-                        n > 50 && System.nanoTime() - since > 700_000_000L
+                        failed.get() > 0 || n > 50 && System.nanoTime() - since > 700_000_000L
                     }
                     waitForIdle()
                     assertEquals(0, failed.get(), "covers that failed to load")
