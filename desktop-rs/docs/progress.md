@@ -9,7 +9,13 @@ Kotlin desktop app stays as the reference. Work goes M0 to M7; **M0 is a gate: n
 M0 is built. The glass matches Compose. **The RAM limit is neither passed nor failed: it needs a computer with a real
 GPU**, and neither the cloud container nor GitHub's runners have one. M1 has not been started.
 
-Next step: run the measuring script on a real Windows and a real Linux computer (below), put the reports here, decide.
+On the first real computer (Windows 11, i5-14600KF, RTX 3070 Ti) the scene drew, then the app froze on exit and the
+measuring script waited forever, so there is no RAM figure from it yet. The freeze matches one reproduced here: covers
+kept Skia's context alive past the OpenGL context, and Skia waits in `while (glGetError() != 0)` for a driver that reports
+the missing context as an error. `Gl` now releases everything first. The fix has not been confirmed on that computer.
+
+Next step: read the RAM of the installed M0 (`installer/m0.wxs`, artifact `blossom-m0.msi`) in Task Manager there, in the
+row `blossom-m0`. `m0-server` stands in for the internet and doesn't count.
 
 ## What M0 is
 
