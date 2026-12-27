@@ -33,7 +33,7 @@ scripts/render-window-reference.sh    # re-captures reference/compose-gl from a 
 
 On Windows: `powershell -ExecutionPolicy Bypass -File scripts\measure.ps1 -Long -FourK`. The `desktop-rs` workflow
 attaches ready-made builds (`blossom-m0-windows-x64`, `blossom-m0-linux-x64`) with the scripts inside, so neither needs
-a compiler. `-Long` adds the 30 minutes of playback; without it the script takes about two minutes.
+a compiler; the Windows one needs the Visual C++ runtime, which hasn't been tried on a machine without it. `-Long` adds the 30 minutes of playback; without it the script takes about two minutes.
 
 ## Image comparison
 
@@ -44,8 +44,10 @@ and no 8x8 block averages above 2.3. The threshold was set before the first comp
   glass panels at FULL and REDUCED). `results/cpu/results.md`.
 - Real OpenGL windows on both sides: 6 of 6 pass, worst mean 0.005. `results/gl/results.txt`. Both ran on Mesa's software
   driver; a hardware driver has not been compared.
-- What is left is text: the dots of "i" and "l" differ slightly because Compose bundles its own FreeType and this app
-  uses the system's. That is the "worst block" in every M0 scene.
+- Windows (`windows-text` job, CPU renderer, Compose's references rendered on the same machine): 30 of 30 pass, and 5 of
+  the 6 scenes with text are identical. These pictures are attached to the job, not committed.
+- What is left on Linux is text: the dots of "i" and "l" differ slightly because Compose bundles its own FreeType and this
+  app uses the system's. That is the "worst block" in every M0 scene.
 - `m0-compare` stores a render and a difference map only for scenes that aren't identical; for the others the reference
   is the render.
 - Comparing the OpenGL window with Compose's CPU pictures fails (worst block 7.8): Skia's GPU renderer draws the play
@@ -79,6 +81,9 @@ compiled shaders in the app's own memory. None of this counts as passing or fail
   come back in a repeat, and its kind wasn't recorded. The report now counts device underruns separately.
 - At 4K the covers in view alone take 19 MB, more than the cache limit: what is on screen is never dropped.
 
+On GitHub's Windows runner (also software OpenGL, no sound card) the script reported 124 to 141 MB of private working set
+and a first frame of about 2.9 s. That shows the script works and nothing more. Sound on Windows has never been run.
+
 ## Decisions
 
 - **OpenGL through glutin and Skia Ganesh**, as in the plan. Skia is m150, the version Compose 1.12.2 uses, which is what
@@ -87,6 +92,8 @@ compiled shaders in the app's own memory. None of this counts as passing or fail
   reachable here.
 - `HighlightNode` in backdrop hands the rim light a wrapped shape, so its corner radius is always half the shorter side,
   not the panel's. Copied, because that is what users see.
+- The Skia inside Compose smooths text on Windows with DirectWrite's gamma (1.8) instead of Skia's default. Every surface
+  that shows text must be made with `text::surface_props()`; without it all text on Windows is slightly off.
 - symphonia's WebM reader can't seek once it reached the end, so repeating reopens the demuxer.
 
 ## Left
