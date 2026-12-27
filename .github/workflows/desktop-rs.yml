@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Builds and tests the Rust desktop app. The runners have no graphics card: OpenGL is Mesa's software renderer on both
+# systems, so memory and frame times from here say nothing about a real computer.
+name: desktop-rs
+on:
+  push:
+    branches-ignore: [main]
+    paths: ['desktop-rs/**', '.github/workflows/desktop-rs.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-rs-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: desktop-rs
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev libgl1-mesa-dri libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 xvfb
+      - run: cargo test --locked --workspace
+      - run: scripts/compare.sh
+      - run: cargo build --locked --release -p blossom-m0 --bins
+      - name: Pack for a real computer
+        run: |
+          mkdir -p pack/bin
+          cp target/release/{blossom-m0,m0-fixtures,m0-server} pack/bin
+          cp -r scripts LICENSES.md crates/m0/data/loop.webm pack
+          tar -C pack -czf blossom-m0-linux-x64.tar.gz .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: blossom-m0-linux-x64
+          path: |
+            desktop-rs/blossom-m0-linux-x64.tar.gz
+            desktop-rs/results/gl/results.txt
+            desktop-rs/results/cpu/results.md
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop-rs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --release -p blossom-m0 --bins
+      - name: Compare the scenes without text
+        run: |
+          target\release\m0-fixtures.exe out\covers
+          target\release\m0-compare.exe reference\compose out\covers out\compare --without-text
+      - name: Pack for a real computer
+        run: |
+          New-Item -ItemType Directory pack\bin | Out-Null
+          Copy-Item target\release\blossom-m0.exe, target\release\m0-fixtures.exe, target\release\m0-server.exe pack\bin
+          Copy-Item -Recurse scripts, LICENSES.md, crates\m0\data\loop.webm pack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blossom-m0-windows-x64
+          path: desktop-rs/pack
+      - name: Open the window on software OpenGL (no real GPU, not a measurement)
+        run: |
+          # Runners offer only OpenGL 1.1. Mesa's opengl32.dll next to the program stands in for a driver.
+          curl.exe -sSLo mesa.7z https://github.com/pal1000/mesa-dist-win/releases/download/25.2.8/mesa3d-25.2.8-release-msvc.7z
+          if ((Get-FileHash mesa.7z).Hash -ne 'E47CFE0BE35F0C40C3D488C0E965D10656154ED55CFDFE4F4D79D4395672DC02') { throw 'unexpected Mesa archive' }
+          7z x mesa.7z -omesa x64\opengl32.dll x64\libgallium_wgl.dll | Out-Null
+          Copy-Item -Recurse pack mesa-run
+          Copy-Item mesa\x64\*.dll mesa-run\bin
+          $env:GALLIUM_DRIVER = 'llvmpipe'
+          $server = Start-Process mesa-run\bin\m0-server.exe out\covers, mesa-run\loop.webm, 8790 -PassThru -WindowStyle Hidden
+          $app = Start-Process mesa-run\bin\blossom-m0.exe '--base', 'http://127.0.0.1:8790', '--scale', '1', '--play', '--still', '--size', '1000x700', '--screenshot', 'window.png' -PassThru -RedirectStandardOutput log -RedirectStandardError err
+          if (-not $app.WaitForExit(60000)) { Stop-Process $app; Get-Content log, err; throw 'the window never finished loading' }
+          Get-Content log, err
+          Stop-Process $server
+          if ($app.ExitCode -or -not (Test-Path window.png)) { throw "exit code $($app.ExitCode)" }
+      - name: Try the measuring script (software OpenGL, so over the limit is expected)
+        run: |
+          mesa-run\scripts\measure.ps1
+          if (-not (Select-String -Path mesa-run\measure-*.md -Pattern '\(d\) after scrolling 1,000 covers, playing \| \d')) { throw 'the script measured nothing' }
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-software-opengl
+          path: |
+            desktop-rs/window.png
+            desktop-rs/mesa-run/measure-*.md
