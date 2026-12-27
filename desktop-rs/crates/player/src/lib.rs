@@ -2,17 +2,19 @@
 //! What plays, what plays next, and what happens when a stream breaks: `core/player`.
 
 mod core;
+mod eq;
 mod queue;
 mod streams;
 
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use blossom_audio::{Event, Source, Voice};
+use blossom_audio::{Begin, Equalizer, Event, Source, Voice};
 use blossom_sources::{StreamInfo, Track, TrackId};
 
-pub use crate::core::{PlaybackError, State};
+pub use crate::core::{PlaybackError, Sleep, State};
+pub use crate::eq::{BANDS, EqSettings, LIMIT, Preset};
 pub use crate::queue::Repeat;
 pub use crate::streams::{Lookup, StreamCache};
 
@@ -38,6 +40,12 @@ pub enum Command {
     SetShuffle(bool),
     SetRepeat(Repeat),
     SetVolume(f32),
+    /// Seconds, 0 for none.
+    SetCrossfade(u32),
+    SetEqualizer(EqSettings),
+    SleepIn(Duration),
+    SleepAtTheEnd,
+    StayAwake,
     AddNext(Track),
     AddToQueue(Vec<Track>),
     Move { from: usize, to: usize },
@@ -63,7 +71,7 @@ impl Player {
         let shared = state.clone();
         let events = messages.clone();
         let run = move || {
-            let mut core = Core::new(Voices { http, events, voice: None, id: 0 }, streams);
+            let mut core = Core::new(Voices { http, events, voice: None, fading: None, equalizer: Arc::default(), id: 0 }, streams);
             loop {
                 let message = match core.wakes_in(Instant::now()) {
                     Some(wait) => received.recv_timeout(wait),
@@ -97,25 +105,56 @@ impl Player {
     }
 }
 
-/// The real [`Engine`]: one voice at a time.
+/// The real [`Engine`]: one voice, or two while songs fade into each other.
 struct Voices {
     http: reqwest::blocking::Client,
     events: Sender<Message>,
     voice: Option<Voice>,
+    /// The song that is on its way out.
+    fading: Option<Voice>,
+    equalizer: Arc<Equalizer>,
     id: u64,
+}
+
+impl Voices {
+    fn source(&self, stream: &StreamInfo) -> Source {
+        Source::Remote { client: self.http.clone(), url: stream.url.clone(), headers: stream.headers.clone() }
+    }
+
+    fn start(&mut self, stream: &StreamInfo, at_ms: i64, playing: bool, volume: f32, fade_ms: u32) -> u64 {
+        self.id += 1;
+        let (id, events) = (self.id, self.events.clone());
+        let notify = move |event| {
+            let _ = events.send(Message::Event(id, event));
+        };
+        let begin = Begin { at_ms, playing, volume, fade_ms, equalizer: self.equalizer.clone() };
+        self.voice = Some(Voice::start(self.source(stream), begin, notify));
+        id
+    }
 }
 
 impl Engine for Voices {
     fn load(&mut self, stream: &StreamInfo, start_ms: i64, playing: bool, volume: f32) -> u64 {
-        self.voice = None;
-        self.id += 1;
-        let (id, events) = (self.id, self.events.clone());
-        let source = Source::Remote { client: self.http.clone(), url: stream.url.clone(), headers: stream.headers.clone() };
-        let notify = move |event| {
-            let _ = events.send(Message::Event(id, event));
-        };
-        self.voice = Some(Voice::start(source, start_ms, playing, volume, notify));
-        id
+        (self.voice, self.fading) = (None, None);
+        self.start(stream, start_ms, playing, volume, 0)
+    }
+
+    fn crossfade(&mut self, stream: &StreamInfo, over_ms: u32, volume: f32) -> u64 {
+        self.fading = self.voice.take();
+        self.fading.iter().for_each(|voice| voice.fade_out(over_ms));
+        self.start(stream, 0, true, volume, over_ms)
+    }
+
+    fn end_fade(&mut self) {
+        self.fading = None;
+        self.voice.iter().for_each(Voice::end_fade);
+    }
+
+    fn follow(&mut self, stream: Option<&StreamInfo>) {
+        let source = stream.map(|stream| self.source(stream));
+        if let Some(voice) = &self.voice {
+            voice.follow(source);
+        }
     }
 
     fn play(&mut self) {
@@ -131,10 +170,15 @@ impl Engine for Voices {
     }
 
     fn set_volume(&mut self, volume: f32) {
-        self.voice.iter().for_each(|voice| voice.set_volume(volume));
+        self.voice.iter().chain(&self.fading).for_each(|voice| voice.set_volume(volume));
     }
 
-    fn position(&self) -> Option<crate::core::Position> {
+    fn set_equalizer(&mut self, settings: EqSettings) {
+        self.equalizer.set(settings.enabled.then_some((settings.preamp, settings.gains)));
+    }
+
+    fn position(&mut self) -> Option<crate::core::Position> {
+        self.fading.take_if(|voice| voice.is_gone());
         let voice = self.voice.as_ref()?;
         Some(crate::core::Position { ms: voice.position_ms(), duration_ms: voice.duration_ms(), buffering: voice.buffering() })
     }

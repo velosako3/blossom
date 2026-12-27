@@ -7,6 +7,7 @@ use std::sync::Arc;
 use blossom_library::shelf::{Organization, Sort};
 use blossom_library::stats::{PeriodKind, PeriodStats};
 use blossom_library::{Playlist, Summary};
+use blossom_player::EqSettings;
 use blossom_sources as sources;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -30,6 +31,7 @@ pub enum Destination {
     /// One of blossom's own.
     Own(Rc<str>),
     Import,
+    Equalizer,
     NowPlaying,
 }
 
@@ -187,6 +189,7 @@ pub enum Sheet {
     Queue,
     /// The menu of the player.
     Player,
+    SleepTimer,
 }
 
 /// What a name is asked for.
@@ -242,7 +245,7 @@ pub enum GlassPreference {
 }
 
 /// What the page of the settings shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub theme: ThemeMode,
     pub glass: GlassPreference,
@@ -250,16 +253,29 @@ pub struct Settings {
     /// From the next start on.
     pub system_title_bar: bool,
     pub autoplay: bool,
+    /// Seconds.
+    pub crossfade: u32,
+    pub equalizer: EqSettings,
 }
 
 /// One of them, changed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Setting {
     Theme(ThemeMode),
     Glass(GlassPreference),
     ReduceMotion(bool),
     SystemTitleBar(bool),
     Autoplay(bool),
+    Crossfade(u32),
+    Equalizer(EqSettings),
+}
+
+/// When playing stops by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sleep {
+    /// In so many minutes.
+    In(u32),
+    EndOfSong,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -379,6 +395,7 @@ pub enum Message {
     /// Copy the link of what plays.
     Share,
     Set(Setting),
+    Sleep(Option<Sleep>),
     /// The week, month or year of today.
     StatsOf(PeriodKind),
     /// This many periods on, or back.

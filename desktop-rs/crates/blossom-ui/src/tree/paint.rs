@@ -5,10 +5,10 @@ use skia_safe::{BlurStyle, Canvas, M44, MaskFilter, Paint, RRect, Rect, paint};
 
 use super::{Element, FindImage, Place, THUMB, Tree};
 use crate::glass::{rounded, sigma};
-use crate::painter::{draw_artwork, draw_bars, draw_slider, draw_switch, switch_thumb};
+use crate::painter::{draw_artwork, draw_bars, draw_material_slider, draw_slider, draw_switch, switch_thumb};
 use crate::motion::{Easing, NANOS_PER_MS};
 use crate::color::Rgba;
-use crate::view::{How, Kind, Shadow};
+use crate::view::{How, Kind, Shadow, Slider};
 
 /// `Modifier.verticalScroll` and the lazy lists cut rows off above and below, and this many dp to the sides.
 const SIDE_ROOM: f32 = 30.0;
@@ -132,6 +132,10 @@ impl<M: Clone> Tree<M> {
                 let image = url.as_ref().and_then(|url| (scene.image)(url, bounds.width().max(bounds.height()) as i32));
                 // The clip around this already has the corners.
                 draw_artwork(canvas, &self.icons, image.as_ref(), bounds, self.theme.px(*icon_size), &self.theme.palette);
+            }
+            Kind::Slider(Slider { value, material: Some(steps), .. }) => {
+                let held = self.drag.as_ref().is_some_and(|drag| drag.id == element.id && drag.moving);
+                draw_material_slider(canvas, bounds, *value, *steps, held, element.view.enabled, self.theme.scale, &self.theme.colors);
             }
             Kind::Slider(slider) => {
                 let thumb = self.states.get(&element.id).and_then(|s| s.thumb.as_ref()).map_or(THUMB, |thumb| thumb.value());

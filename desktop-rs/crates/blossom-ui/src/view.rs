@@ -179,6 +179,27 @@ pub struct Slider<M> {
     pub on_change: Rc<dyn Fn(f32) -> M>,
     /// The hand let go, or a key was pressed.
     pub on_done: Option<M>,
+    /// Material's own `Slider` instead of the glass one, with this many stops between its ends, or 0 for none.
+    pub material: Option<u32>,
+}
+
+/// How wide the thumb of Material's slider is, in dp, and while it is held. It keeps its place then.
+pub(crate) const HANDLE: (f32, f32) = (4.0, 2.0);
+
+impl<M> Slider<M> {
+    /// The value at `x` of `width` pixels.
+    pub(crate) fn at(&self, x: f32, width: f32, scale: f32) -> f32 {
+        let Some(steps) = self.material else { return (x / width).clamp(0.0, 1.0) };
+        let half = (HANDLE.0 * scale).round() / 2.0;
+        let value = ((x - half) / (width - 2.0 * half)).clamp(0.0, 1.0);
+        let parts = (steps + 1) as f32;
+        if steps == 0 { value } else { (value * parts).round() / parts }
+    }
+
+    /// How far a key moves it.
+    pub(crate) fn step(&self) -> Option<f32> {
+        self.material.map(|steps| if steps > 0 { 1.0 / (steps + 1) as f32 } else { 0.01 })
+    }
 }
 
 /// One line of text to type in.

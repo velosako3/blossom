@@ -3,6 +3,9 @@
 //!
 //! A stream that breaks is looked up again and goes on where it was, twice; then the song is reported and skipped.
 //! A lookup that fails on the way is tried again after 2, 5 and 15 seconds.
+//!
+//! Two songs fade into each other, or the second is handed over early and follows to the sample. The sleep timer
+//! (`SleepTimer.kt`) turns the sound down over its last ten seconds and pauses.
 
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
@@ -11,6 +14,7 @@ use std::time::{Duration, Instant};
 use blossom_audio::Event;
 use blossom_sources::{StreamInfo, Track, TrackId};
 
+use crate::eq::EqSettings;
 use crate::queue::{Move, Queue, Repeat};
 use crate::{Command, Lookup, Streams};
 
@@ -18,6 +22,9 @@ const MAX_RERESOLVES: u32 = 2;
 const RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(15)];
 /// How often the position is read while something plays: as often as libVLC reports it.
 const TICK: Duration = Duration::from_millis(250);
+/// The next song is opened this long before it is needed.
+const FOLLOW_MS: i64 = 15_000;
+const SLEEP_FADE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Position {
@@ -29,17 +36,30 @@ pub struct Position {
 pub trait Engine {
     /// Replaces what plays, and names it: events carry the name.
     fn load(&mut self, stream: &StreamInfo, start_ms: i64, playing: bool, volume: f32) -> u64;
+    /// Fades from what plays to `stream`, and names that.
+    fn crossfade(&mut self, stream: &StreamInfo, over_ms: u32, volume: f32) -> u64;
+    /// Ends a crossfade at once.
+    fn end_fade(&mut self);
+    /// Goes on with this stream without a gap when the song ends, under the same name. `None` calls it off.
+    fn follow(&mut self, stream: Option<&StreamInfo>);
     fn play(&mut self);
     fn pause(&mut self);
     fn seek(&mut self, ms: i64);
     fn set_volume(&mut self, volume: f32);
-    fn position(&self) -> Option<Position>;
+    fn set_equalizer(&mut self, _settings: EqSettings) {}
+    fn position(&mut self) -> Option<Position>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlaybackError {
     pub title: String,
     pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sleep {
+    Until(Instant),
+    EndOfTrack,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,12 +76,13 @@ pub struct State {
     pub read_at: Option<Instant>,
     pub jumps: u64,
     pub error: Option<PlaybackError>,
+    pub sleep: Option<Sleep>,
 }
 
 impl Default for State {
     fn default() -> Self {
         let position = Position::default();
-        Self { queue: Arc::new([]), index: None, playing: false, shuffle: false, repeat: Repeat::Off, volume: 1.0, position, read_at: None, jumps: 0, error: None }
+        Self { queue: Arc::new([]), index: None, playing: false, shuffle: false, repeat: Repeat::Off, volume: 1.0, position, read_at: None, jumps: 0, error: None, sleep: None }
     }
 }
 
@@ -83,6 +104,17 @@ pub struct Core<E> {
     retry_at: Option<Instant>,
     next_tick: Instant,
     preloaded_for: Option<TrackId>,
+    crossfade_ms: i64,
+    /// Until when two songs are heard.
+    fading: Option<Instant>,
+    /// The song that was looked up to come next, whether or not that worked: it is asked for once.
+    following: Option<TrackId>,
+}
+
+/// Not between neighbours on one album: they are meant to run into each other.
+fn should_crossfade(current: &Track, next: &Track, over_ms: i64) -> bool {
+    let album = |track: &Track| track.album.as_ref().and_then(|album| album.id.clone());
+    over_ms > 0 && album(current).is_none_or(|id| album(next) != Some(id))
 }
 
 impl<E: Engine> Core<E> {
@@ -98,6 +130,9 @@ impl<E: Engine> Core<E> {
             retry_at: None,
             next_tick: Instant::now(),
             preloaded_for: None,
+            crossfade_ms: 0,
+            fading: None,
+            following: None,
         }
     }
 
@@ -108,7 +143,13 @@ impl<E: Engine> Core<E> {
     /// How long nothing needs to happen without a command or an event.
     pub fn wakes_in(&self, now: Instant) -> Option<Duration> {
         let tick = (self.state.playing && self.loaded.is_some()).then_some(self.next_tick);
-        [tick, self.retry_at].into_iter().flatten().min().map(|at| at.saturating_duration_since(now))
+        let sleep = match self.state.sleep {
+            // Ten seconds before the end, and then with every step of the fade.
+            Some(Sleep::Until(end)) if end - SLEEP_FADE.min(end - now.min(end)) > now => Some(end - SLEEP_FADE),
+            Some(Sleep::Until(end)) => Some(end.min(now + TICK)),
+            _ => None,
+        };
+        [tick, self.retry_at, sleep].into_iter().flatten().min().map(|at| at.saturating_duration_since(now))
     }
 
     pub fn command(&mut self, command: Command, now: Instant) {
@@ -131,10 +172,7 @@ impl<E: Engine> Core<E> {
                 self.next_tick = now;
             }
             Command::Pause => {
-                self.retry_at = None;
-                self.state.playing = false;
-                self.state.position.buffering = false;
-                self.engine.pause();
+                self.pause();
             }
             Command::SeekTo(ms) => self.seek(ms, now),
             Command::Next => self.advance(true, false, now),
@@ -160,8 +198,16 @@ impl<E: Engine> Core<E> {
             }
             Command::SetVolume(volume) => {
                 self.state.volume = volume.clamp(0.0, 1.0);
-                self.engine.set_volume(self.state.volume);
+                self.engine.set_volume(self.volume(now));
             }
+            Command::SetCrossfade(seconds) => {
+                self.crossfade_ms = i64::from(seconds) * 1000;
+                self.check_following();
+            }
+            Command::SetEqualizer(settings) => self.engine.set_equalizer(settings),
+            Command::SleepIn(time) => self.set_sleep(Some(Sleep::Until(now + time)), now),
+            Command::SleepAtTheEnd => self.set_sleep(Some(Sleep::EndOfTrack), now),
+            Command::StayAwake => self.set_sleep(None, now),
             Command::AddNext(track) => {
                 self.queue.add_next(track);
                 self.publish();
@@ -188,7 +234,28 @@ impl<E: Engine> Core<E> {
             return;
         }
         match event {
+            Event::Ended if self.state.sleep == Some(Sleep::EndOfTrack) => {
+                self.state.sleep = None;
+                self.pause();
+                // It is over; playing on starts it again.
+                self.loaded = None;
+                self.jump(0, now);
+            }
             Event::Ended => self.advance(false, false, now),
+            // It was called off when it had begun already.
+            Event::Followed if self.following.is_none() => self.advance(false, false, now),
+            Event::Followed => {
+                self.state.error = None;
+                self.following = None;
+                if let Move::To(_) = self.queue.next(false)
+                    && let Some(track) = self.queue.current().cloned()
+                {
+                    self.reresolves = 0;
+                    self.show(&track, 0, false, now);
+                    self.loaded = Some((track.id, id));
+                    self.next_tick = now;
+                }
+            }
             Event::NoDevice(message) => {
                 self.loaded = None;
                 self.state.playing = false;
@@ -217,12 +284,90 @@ impl<E: Engine> Core<E> {
                 self.load(self.state.position.ms, now);
             }
         }
+        self.fading.take_if(|until| *until <= now);
+        if let Some(Sleep::Until(end)) = self.state.sleep {
+            if end <= now {
+                self.state.sleep = None;
+                self.pause();
+            }
+            self.engine.set_volume(self.volume(now));
+        }
         if !self.state.playing || self.loaded.is_none() || now < self.next_tick {
             return;
         }
         self.next_tick = now + TICK;
         self.read_position(now);
+        self.approach_the_end(now);
         self.preload();
+    }
+
+    /// Turned down over the last seconds before it sleeps.
+    fn volume(&self, now: Instant) -> f32 {
+        let Some(Sleep::Until(end)) = self.state.sleep else { return self.state.volume };
+        self.state.volume * (end.saturating_duration_since(now).as_secs_f32() / SLEEP_FADE.as_secs_f32()).min(1.0)
+    }
+
+    fn set_sleep(&mut self, sleep: Option<Sleep>, now: Instant) {
+        self.state.sleep = sleep;
+        self.engine.set_volume(self.volume(now));
+        self.check_following();
+    }
+
+    fn pause(&mut self) {
+        self.end_fade();
+        self.retry_at = None;
+        self.state.playing = false;
+        self.state.position.buffering = false;
+        self.engine.pause();
+    }
+
+    fn end_fade(&mut self) {
+        if self.fading.take().is_some() {
+            self.engine.end_fade();
+        }
+    }
+
+    /// The song after this one, unless this is where it stops.
+    fn to_follow(&self) -> Option<&Track> {
+        self.queue.up_next().filter(|_| self.state.sleep != Some(Sleep::EndOfTrack))
+    }
+
+    /// Calls off what was to follow, if something else does by now.
+    fn check_following(&mut self) {
+        let Some(following) = &self.following else { return };
+        let still = self.to_follow().zip(self.queue.current()).is_some_and(|(next, current)| next.id == *following && !should_crossfade(current, next, self.crossfade_ms));
+        if !still {
+            self.following = None;
+            self.engine.follow(None);
+        }
+    }
+
+    fn approach_the_end(&mut self, now: Instant) {
+        let Position { ms, duration_ms, .. } = self.state.position;
+        let left = duration_ms - ms;
+        if left <= 0 || left > FOLLOW_MS.max(self.crossfade_ms) || self.fading.is_some() {
+            return;
+        }
+        let (Some(current), Some(next)) = (self.queue.current().cloned(), self.to_follow().cloned()) else { return };
+        let fades = should_crossfade(&current, &next, self.crossfade_ms);
+        if self.following.as_ref() == Some(&next.id) || (fades && left > self.crossfade_ms) {
+            return;
+        }
+        self.following = Some(next.id.clone());
+        // What can't be played is dealt with when this song ends.
+        let Lookup::Ready(stream) = self.streams.resolve(&next) else { return };
+        if !fades {
+            return self.engine.follow(Some(&stream));
+        }
+        let over = left.min(self.crossfade_ms);
+        self.queue.next(false);
+        self.reresolves = 0;
+        self.following = None;
+        self.state.error = None;
+        self.show(&next, 0, false, now);
+        let id = self.engine.crossfade(&stream, over as u32, self.volume(now));
+        self.loaded = Some((next.id, id));
+        self.fading = Some(now + Duration::from_millis(over as u64));
     }
 
     fn read_position(&mut self, now: Instant) {
@@ -251,6 +396,7 @@ impl<E: Engine> Core<E> {
     }
 
     fn seek(&mut self, ms: i64, now: Instant) {
+        self.end_fade();
         self.jump(ms, now);
         self.engine.seek(ms);
     }
@@ -297,15 +443,17 @@ impl<E: Engine> Core<E> {
 
     /// Loads the current song, and skips whatever can't be played.
     fn load(&mut self, start_ms: i64, now: Instant) {
+        self.end_fade();
         self.retry_at = None;
         self.loaded = None;
+        self.following = None;
         for _ in 0..self.queue.tracks().len() {
             let Some(track) = self.queue.current().cloned() else { break };
             match self.streams.resolve(&track) {
                 Lookup::Ready(stream) => {
                     self.failures = 0;
                     self.show(&track, start_ms, false, now);
-                    let id = self.engine.load(&stream, start_ms, self.state.playing, self.state.volume);
+                    let id = self.engine.load(&stream, start_ms, self.state.playing, self.volume(now));
                     self.loaded = Some((track.id, id));
                     self.next_tick = now;
                     return;
@@ -347,6 +495,7 @@ impl<E: Engine> Core<E> {
         self.state.index = self.queue.index();
         self.state.shuffle = self.queue.shuffled();
         self.state.repeat = self.queue.repeat;
+        self.check_following();
     }
 }
 
@@ -364,13 +513,30 @@ mod tests {
         loads: Vec<(String, i64)>,
         playing: bool,
         position: Position,
+        volume: f32,
+        /// What fades and follows, in order.
+        done: Vec<String>,
     }
 
     impl Engine for FakeEngine {
-        fn load(&mut self, stream: &StreamInfo, start_ms: i64, playing: bool, _volume: f32) -> u64 {
+        fn load(&mut self, stream: &StreamInfo, start_ms: i64, playing: bool, volume: f32) -> u64 {
+            self.volume = volume;
             self.loads.push((stream.url.clone(), start_ms));
             (self.playing, self.position) = (playing, Position { ms: start_ms, ..Position::default() });
             self.loads.len() as u64
+        }
+
+        fn crossfade(&mut self, stream: &StreamInfo, over_ms: u32, volume: f32) -> u64 {
+            self.done.push(format!("fade {} {over_ms}", stream.url));
+            self.load(stream, 0, true, volume)
+        }
+
+        fn end_fade(&mut self) {
+            self.done.push("end".into());
+        }
+
+        fn follow(&mut self, stream: Option<&StreamInfo>) {
+            self.done.push(stream.map_or("off".into(), |s| s.url.clone()));
         }
 
         fn play(&mut self) {
@@ -385,9 +551,11 @@ mod tests {
             self.position.ms = ms;
         }
 
-        fn set_volume(&mut self, _volume: f32) {}
+        fn set_volume(&mut self, volume: f32) {
+            self.volume = volume;
+        }
 
-        fn position(&self) -> Option<Position> {
+        fn position(&mut self) -> Option<Position> {
             Some(self.position)
         }
     }
@@ -601,5 +769,102 @@ mod tests {
         t.command(Command::Play);
         assert_eq!(t.core.engine.loads.len(), 2);
         assert!(t.core.state().playing && t.core.state().error.is_none());
+    }
+
+    fn album(mut tracks: Vec<Track>, id: &str) -> Vec<Track> {
+        tracks.iter_mut().for_each(|t| t.album = Some(blossom_sources::AlbumRef { id: Some(id.into()), title: "Album".into() }));
+        tracks
+    }
+
+    #[test]
+    fn neighbours_on_an_album_do_not_fade() {
+        let (one, other) = (album(tracks(2), "a"), album(tracks(3), "b"));
+        assert!(!should_crossfade(&one[0], &one[1], 6_000));
+        assert!(should_crossfade(&one[0], &other[2], 6_000));
+        assert!(should_crossfade(&tracks(2)[0], &tracks(2)[1], 6_000), "without an album they aren't neighbours on one");
+        assert!(!should_crossfade(&one[0], &other[2], 0));
+    }
+
+    #[test]
+    fn a_song_fades_into_the_next() {
+        let mut t = Test::new(Counting::default(), 3);
+        t.command(Command::SetCrossfade(6));
+        t.at(193_000);
+        assert!(t.core.engine.done.is_empty());
+        t.at(194_000);
+        assert_eq!(t.core.engine.done, ["fade t1#1 6000"]);
+        assert_eq!((t.core.state().index, t.core.state().position.ms, t.core.engine.playing), (Some(1), 0, true));
+        t.core.event(1, Event::Ended, t.now);
+        assert_eq!(t.core.state().index, Some(1), "the end of the old song skips nothing");
+        t.at(3_000);
+        t.command(Command::SeekTo(100_000));
+        assert_eq!(t.core.engine.done[1..], ["end"]);
+        t.at(196_000);
+        assert_eq!((t.core.engine.done[2..].join(","), t.core.state().index), ("fade t2#1 4000".into(), Some(2)));
+        t.wait(Duration::from_secs(5));
+        t.command(Command::Pause);
+        assert_eq!(t.core.engine.done.len(), 3, "a fade that is over needs no end");
+    }
+
+    #[test]
+    fn without_a_crossfade_the_next_song_is_handed_over_early() {
+        let mut t = Test::new(Counting::default(), 3);
+        t.at(184_000);
+        assert!(t.core.engine.done.is_empty());
+        t.at(186_000);
+        t.at(187_000);
+        assert_eq!(t.core.engine.done, ["t1#1"]);
+        t.event(Event::Followed);
+        assert_eq!((t.core.state().index, t.core.state().position.ms, t.core.engine.loads.len()), (Some(1), 186_000 + 1_000, 1));
+        t.at(199_000);
+        assert_eq!(t.core.engine.done, ["t1#1", "t2#1"]);
+        // Something else follows by now.
+        t.command(Command::AddNext(tracks(5).remove(4)));
+        assert_eq!(t.core.engine.done[2..], ["off"]);
+        t.at(199_100);
+        assert_eq!(t.core.engine.done[3..], ["t4#1"]);
+        t.command(Command::SetRepeat(Repeat::One));
+        assert_eq!(t.core.engine.done[4..], ["off"]);
+        t.event(Event::Followed);
+        assert_eq!(t.core.engine.loads.len(), 2, "too late to call it off: the right song is loaded instead");
+    }
+
+    /// `SleepTimerTest.kt`.
+    #[test]
+    fn the_sleep_timer_turns_it_down_and_pauses() {
+        let mut t = Test::new(Counting::default(), 3);
+        t.command(Command::SetVolume(0.8));
+        t.command(Command::SleepIn(Duration::from_secs(300)));
+        t.wait(Duration::from_secs(289));
+        assert_eq!(t.core.engine.volume, 0.8);
+        t.wait(Duration::from_secs(6));
+        assert!((t.core.engine.volume - 0.4).abs() < 0.03, "{}", t.core.engine.volume);
+        assert!(t.core.state().playing);
+        t.wait(Duration::from_secs(5));
+        assert!(!t.core.state().playing && !t.core.engine.playing && t.core.state().sleep.is_none());
+        assert_eq!((t.core.engine.volume, t.core.state().volume), (0.8, 0.8));
+        t.command(Command::Play);
+        t.command(Command::SleepIn(Duration::from_secs(5)));
+        t.wait(Duration::from_secs(3));
+        t.command(Command::StayAwake);
+        assert_eq!(t.core.engine.volume, 0.8);
+        t.wait(Duration::from_secs(60));
+        assert!(t.core.state().playing);
+    }
+
+    #[test]
+    fn sleeping_at_the_end_of_the_song_starts_no_other() {
+        let mut t = Test::new(Counting::default(), 3);
+        t.at(190_000);
+        t.command(Command::SleepAtTheEnd);
+        assert_eq!(t.core.engine.done, ["t1#1", "off"]);
+        t.command(Command::SetCrossfade(6));
+        t.at(198_000);
+        t.event(Event::Ended);
+        assert_eq!((t.core.state().playing, t.core.engine.loads.len(), t.core.state().sleep), (false, 1, None));
+        t.command(Command::Play);
+        assert_eq!(t.last(), ("t0#1", 0));
+        t.event(Event::Ended);
+        assert_eq!((t.core.state().playing, t.core.state().index), (true, Some(1)));
     }
 }

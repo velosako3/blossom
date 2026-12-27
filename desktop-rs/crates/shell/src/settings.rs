@@ -3,15 +3,16 @@
 
 use std::rc::Rc;
 
+use blossom_player::{BANDS, EqSettings, LIMIT, Preset};
 use blossom_ui::color::Rgba;
-use blossom_ui::components::{chip, switch};
+use blossom_ui::components::{chip, material_slider, switch};
 use blossom_ui::icons;
-use blossom_ui::text::{BODY_MEDIUM, HEADLINE_LARGE, TITLE_MEDIUM};
+use blossom_ui::text::{BODY_MEDIUM, HEADLINE_LARGE, LABEL_LARGE, TITLE_MEDIUM};
 use blossom_ui::theme::{Colors, RADIUS_LARGE};
 use blossom_ui::view::{Align, Fill, Role, View, column, icon, lines, row, text};
 
-use crate::model::{GlassPreference, Message, Setting, Settings, ThemeMode};
-use crate::screens::{fill, list};
+use crate::model::{Destination, GlassPreference, Message, Setting, Settings, ThemeMode};
+use crate::screens::{fill, list, top_bar};
 use crate::strings::settings as s;
 
 const SOURCE_URL: &str = "https://github.com/velosako3/blossom";
@@ -23,7 +24,7 @@ pub fn settings(state: &Settings, version: u64, colors: &Colors) -> View<Message
         let part = match i {
             0 => text(s::SETTINGS_TITLE, HEADLINE_LARGE, colors.on_surface),
             1 => section(s::SETTINGS_APPEARANCE, appearance(&state, &colors), &colors),
-            2 => section(s::SETTINGS_PLAYBACK, vec![switch_row(s::SETTINGS_AUTOPLAY, s::SETTINGS_AUTOPLAY_HINT, state.autoplay, Setting::Autoplay, &colors)], &colors),
+            2 => section(s::SETTINGS_PLAYBACK, playback(&state, &colors), &colors),
             _ => section(s::SETTINGS_ABOUT, about(&colors), &colors),
         };
         row(vec![part.weight(1.0).max_width(720.0)]).fill_width().edges(16.0, if i == 0 { 16.0 } else { 0.0 }, 16.0, 0.0)
@@ -46,6 +47,78 @@ fn appearance(state: &Settings, colors: &Colors) -> Vec<View<Message>> {
         switch_row(s::SETTINGS_REDUCE_MOTION, s::SETTINGS_REDUCE_MOTION_HINT, state.reduce_motion, Setting::ReduceMotion, colors),
         switch_row(s::SETTINGS_SYSTEM_TITLE_BAR, s::SETTINGS_SYSTEM_TITLE_BAR_HINT, state.system_title_bar, Setting::SystemTitleBar, colors),
     ]
+}
+
+fn playback(state: &Settings, colors: &Colors) -> Vec<View<Message>> {
+    let words = if state.crossfade == 0 { s::SETTINGS_CROSSFADE_OFF.into() } else { fill(s::SETTINGS_CROSSFADE_SECONDS, &[&state.crossfade]) };
+    let labels = row(vec![title(s::SETTINGS_CROSSFADE, colors).weight(1.0), text(words, BODY_MEDIUM, colors.on_surface_variant)]).fill_width().cross(Align::Center);
+    let slider = material_slider(s::SETTINGS_CROSSFADE, state.crossfade as f32 / 12.0, 11, |to| Message::Set(Setting::Crossfade((to * 12.0).round() as u32)));
+    vec![
+        column(vec![labels, slider]).fill_width().padding(20.0, 12.0),
+        switch_row(s::SETTINGS_AUTOPLAY, s::SETTINGS_AUTOPLAY_HINT, state.autoplay, Setting::Autoplay, colors),
+        link_row(s::SETTINGS_EQUALIZER, Message::Open(Destination::Equalizer), colors),
+    ]
+}
+
+/// `EqualizerScreen`: on and off, the presets, a preamp and ten bands.
+pub fn equalizer(sound: &EqSettings, version: u64, colors: &Colors) -> View<Message> {
+    let (sound, page_colors) = (*sound, *colors);
+    let rows = list(version, 16.0, 5, move |i| {
+        let colors = &page_colors;
+        let set = |sound| Message::Set(Setting::Equalizer(sound));
+        let part = match i {
+            0 => text(s::EQ_TITLE, HEADLINE_LARGE, colors.on_surface),
+            1 => {
+                let labels = column(vec![title(s::EQ_ENABLED, colors), words(s::EQ_ENABLED_HINT, colors)]).weight(1.0);
+                let toggle = row(vec![labels, switch(sound.enabled)]).fill_width().padding(20.0, 20.0).cross(Align::Center).background(touched(colors));
+                let toggle = toggle.on_click(set(EqSettings { enabled: !sound.enabled, ..sound })).role(Role::Switch, s::EQ_ENABLED).selected(sound.enabled);
+                column(vec![toggle]).glass(RADIUS_LARGE, false)
+            }
+            2 => row(vec![title(s::EQ_PRESETS, colors)]).edges(4.0, 0.0, 0.0, 0.0),
+            3 => {
+                let choice = |(preset, label)| chip(label, None, sound.preset == preset, colors, set(EqSettings { enabled: true, ..sound.choose(preset) }));
+                row(Preset::ALL.into_iter().zip(PRESETS).map(choice).collect()).gap(8.0).wrapped()
+            }
+            _ => {
+                let mut rows = vec![band(s::EQ_PREAMP.into(), sound.preamp, sound.enabled, colors, move |db| EqSettings { preamp: db, ..sound })];
+                rows.extend(BANDS.into_iter().enumerate().map(|(i, hz)| {
+                    let label = if hz >= 1000 { fill(s::EQ_KHZ, &[&(hz / 1000)]) } else { fill(s::EQ_HZ, &[&hz]) };
+                    band(label.into(), sound.gains[i], sound.enabled, colors, move |db| sound.set_band(i, db))
+                }));
+                column(rows).fill_width().padding(20.0, 12.0).glass(RADIUS_LARGE, false)
+            }
+        };
+        row(vec![part.weight(1.0)]).fill_width().edges(16.0, if i == 0 { 16.0 } else { 0.0 }, 16.0, 0.0)
+    });
+    column(vec![top_bar("", true, colors), rows.weight(1.0)]).fill()
+}
+
+/// In the order of [`Preset::ALL`].
+const PRESETS: [&str; 10] = [s::EQ_FLAT, s::EQ_BASS_BOOST, s::EQ_TREBLE_BOOST, s::EQ_VOCAL, s::EQ_ROCK, s::EQ_POP, s::EQ_ELECTRONIC, s::EQ_HIP_HOP, s::EQ_ACOUSTIC, s::EQ_CUSTOM];
+
+fn band(label: Rc<str>, db: f32, enabled: bool, colors: &Colors, change: impl Fn(f32) -> EqSettings + 'static) -> View<Message> {
+    let to = move |at: f32| Message::Set(Setting::Equalizer(change(half_steps((at * 2.0 - 1.0) * LIMIT))));
+    let slider = material_slider(label.clone(), (db / LIMIT + 1.0) / 2.0, 0, to).enabled(enabled);
+    let value = lines(fill(s::EQ_DB, &[&decibels(db)]), LABEL_LARGE, colors.on_surface_variant, 2);
+    row(vec![
+        row(vec![text(label, LABEL_LARGE, colors.on_surface)]).width(64.0),
+        row(vec![slider.weight(1.0)]).weight(1.0),
+        row(vec![value]).width(60.0).edges(8.0, 0.0, 0.0, 0.0),
+    ])
+    .fill_width()
+    .cross(Align::Center)
+}
+
+fn half_steps(db: f32) -> f32 {
+    // Kotlin's `roundToInt` takes a half upwards.
+    (db * 2.0 + 0.5).floor() / 2.0
+}
+
+/// "+6", "0", "−3.5".
+fn decibels(db: f32) -> String {
+    let db = half_steps(db);
+    let sign = if db > 0.0 { "+" } else if db < 0.0 { "−" } else { "" };
+    format!("{sign}{}", db.abs())
 }
 
 fn about(colors: &Colors) -> Vec<View<Message>> {
@@ -85,4 +158,15 @@ fn switch_row(name: &'static str, hint: &'static str, on: bool, setting: fn(bool
 fn link_row(name: &'static str, message: Message, colors: &Colors) -> View<Message> {
     let children = vec![title(name, colors).weight(1.0), icon(icons::KEYBOARD_ARROW_RIGHT, 24.0, colors.on_surface_variant)];
     row(children).fill_width().padding(20.0, 14.0).cross(Align::Center).background(touched(colors)).on_click(message).role(Role::Button, Rc::from(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decibels_have_a_sign_and_half_steps() {
+        let shown = [6.0, 0.0, -3.5, 0.2, -0.2, 11.8].map(decibels);
+        assert_eq!(shown, ["+6", "0", "−3.5", "0", "0", "+12"]);
+    }
 }

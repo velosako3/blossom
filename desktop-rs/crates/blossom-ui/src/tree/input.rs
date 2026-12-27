@@ -234,7 +234,8 @@ impl<M: Clone> Tree<M> {
         }
         match (&element.view.kind, key) {
             (Kind::Slider(slider), Key::Left | Key::Down | Key::Right | Key::Up) => {
-                let step = if matches!(key, Key::Right | Key::Up) { STEP } else { -STEP };
+                let step = slider.step().unwrap_or(STEP);
+                let step = if matches!(key, Key::Right | Key::Up) { step } else { -step };
                 let message = (slider.on_change)((slider.value + step).clamp(0.0, 1.0));
                 self.messages.push(message);
                 self.slider_done(id);
@@ -413,7 +414,7 @@ impl<M: Clone> Tree<M> {
     fn slide_to(&mut self, id: Id, x: f32) {
         let Some((element, place)) = self.find(id) else { return };
         let Kind::Slider(slider) = &element.view.kind else { return };
-        let message = (slider.on_change)((place.local(Point::new(x, 0.0)).x / element.rect.width()).clamp(0.0, 1.0));
+        let message = (slider.on_change)(slider.at(place.local(Point::new(x, 0.0)).x, element.rect.width(), self.theme.scale));
         self.messages.push(message);
     }
 

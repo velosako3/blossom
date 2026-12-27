@@ -85,7 +85,6 @@ import io.github.velosako3.blossom.feature.lyrics.ui.panel.PlaybackPosition
 import io.github.velosako3.blossom.feature.lyrics.ui.panel.PlayerSettings
 import io.github.velosako3.blossom.feature.lyrics.ui.panel.SyncedLyricsPanel
 import io.github.velosako3.blossom.feature.nowplaying.PlayerBar
-import io.github.velosako3.blossom.navigation.Navigator
 import io.github.velosako3.blossom.shell.ExpandedShell
 import io.github.velosako3.blossom.shell.ShellSlots
 import java.awt.Rectangle
@@ -97,6 +96,12 @@ import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import io.github.velosako3.blossom.core.player.eq.EqPreset
+import io.github.velosako3.blossom.core.player.eq.EqSettings
+import io.github.velosako3.blossom.feature.settings.EqualizerScreen
+import io.github.velosako3.blossom.navigation.Destination
+import io.github.velosako3.blossom.navigation.Navigator
+import io.github.velosako3.blossom.navigation.ScreenTopBar
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
@@ -273,6 +278,44 @@ class DesktopRsReferenceTest {
                 MediaCard("A title long enough for two lines", "Frank Ocean", null, {}, Modifier.offset(30.dp, 220.dp))
             }
         }
+    }
+
+    /** Material's slider as the settings use it: with stops and without, held and disabled. */
+    @Test fun sliders() {
+        if (out == null) return
+        for (dark in listOf(true, false)) runDesktopComposeUiTest(400, 420) {
+            setContent {
+                BlossomTheme(darkTheme = dark, palette = ArtworkPalette.Default, glassQuality = GlassQuality.FULL, reduceMotion = true) {
+                    val colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = BlossomTheme.colors.accent, activeTrackColor = BlossomTheme.colors.accent)
+                    Column(Modifier.fillMaxSize().background(BlossomTheme.colors.background).padding(20.dp)) {
+                        for (value in listOf(0f, 5f, 12f)) androidx.compose.material3.Slider(value, {}, valueRange = 0f..12f, steps = 11, colors = colors)
+                        for (value in listOf(-12f, -3.5f, 12f)) androidx.compose.material3.Slider(value, {}, valueRange = -12f..12f, colors = colors)
+                        androidx.compose.material3.Slider(6f, {}, enabled = false, valueRange = -12f..12f, colors = colors)
+                    }
+                }
+            }
+            onRoot().performMouseInput { moveTo(Offset(60f, 92f)); press(); moveTo(Offset(90f, 92f)) }
+            waitForIdle()
+            save("sliders_${if (dark) "dark" else "light"}")
+        }
+    }
+
+    /** Pages, over the test backdrop. */
+    @Test fun pages() {
+        if (out == null) return
+        fun page(name: String, width: Int, height: Int, content: @Composable () -> Unit) = runDesktopComposeUiTest(width, height) {
+            setContent {
+                BlossomTheme(darkTheme = true, palette = ArtworkPalette.Default, glassQuality = GlassQuality.FULL, reduceMotion = true) {
+                    BusyShapes(Modifier.glassBackdropSource())
+                    Box(Modifier.fillMaxSize()) { content() }
+                }
+            }
+            waitForIdle()
+            save("page_$name")
+        }
+        val rock = EqSettings(enabled = true, preampDb = -3.5f).choose(EqPreset.ROCK)
+        val deeper = Navigator().apply { navigate(Destination.Equalizer) }
+        page("equalizer", 700, 1000) { EqualizerScreen(rock, {}, topBar = { ScreenTopBar("", deeper) }) }
     }
 
     /** A song of `desktop-rs/reference/lyrics`: a line's time and side with its words, `B` before the line that answers it. */

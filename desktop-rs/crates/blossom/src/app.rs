@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use blossom_player::{Command, Player, State};
+use blossom_player::{Command, EqSettings, Player, State};
 use blossom_shell::model::{
     self, Collection, Destination, GlassPreference, Load, Message, Navigator, OwnPlaylist, Page, Panel, Playback, Results, Search, SearchTab, Setting, Settings, Sheet, ThemeMode,
 };
@@ -40,6 +40,8 @@ const THEME: &str = "ui.theme";
 const GLASS: &str = "ui.glass";
 const REDUCE_MOTION: &str = "ui.reduceMotion";
 const AUTOPLAY: &str = "player.autoplay";
+const CROSSFADE: &str = "player.crossfade";
+const EQUALIZER: &str = "player.eq";
 
 /// What other threads have to say.
 pub enum Event {
@@ -181,6 +183,8 @@ impl App {
         let covers = Covers::new(http.clone(), data.map(|folder| folder.join("covers")), move |loaded| send(Event::Cover(loaded)));
         let send = self.send.clone();
         let player = Player::new(online.clone(), http, move || send(Event::Player));
+        player.send(Command::SetCrossfade(self.crossfade()));
+        player.send(Command::SetEqualizer(self.equalizer()));
         self.services = Some(Services { online, covers, player });
         self.load_home();
         Ok(())
@@ -231,11 +235,33 @@ impl App {
         self.preferences.get(AUTOPLAY) != Some("false")
     }
 
+    /// Seconds.
+    fn crossfade(&self) -> u32 {
+        self.preferences.get(CROSSFADE).and_then(|seconds| seconds.parse::<i64>().ok()).unwrap_or(0).clamp(0, 12) as u32
+    }
+
+    fn equalizer(&self) -> EqSettings {
+        EqSettings::decode(self.preferences.get(EQUALIZER).unwrap_or_default())
+    }
+
     fn settings(&self) -> Settings {
-        Settings { theme: self.theme_mode(), glass: self.glass(), reduce_motion: self.reduce_motion(), system_title_bar: self.next_title_bar, autoplay: self.autoplay() }
+        Settings {
+            theme: self.theme_mode(),
+            glass: self.glass(),
+            reduce_motion: self.reduce_motion(),
+            system_title_bar: self.next_title_bar,
+            autoplay: self.autoplay(),
+            crossfade: self.crossfade(),
+            equalizer: self.equalizer(),
+        }
     }
 
     fn set(&mut self, setting: Setting) {
+        // These come with every movement of a slider.
+        if matches!(setting, Setting::Crossfade(seconds) if seconds == self.crossfade()) || matches!(setting, Setting::Equalizer(sound) if sound == self.equalizer()) {
+            return;
+        }
+        let written;
         // Those that follow you to other devices are also written to the library.
         let (key, value, synced) = match setting {
             Setting::Theme(mode) => (THEME, match mode {
@@ -255,6 +281,16 @@ impl App {
                     services.online.autoplay.store(on, Ordering::Relaxed);
                 }
                 (AUTOPLAY, if on { "true" } else { "false" }, true)
+            }
+            Setting::Crossfade(seconds) => {
+                self.command(Command::SetCrossfade(seconds));
+                written = seconds.to_string();
+                (CROSSFADE, written.as_str(), true)
+            }
+            Setting::Equalizer(sound) => {
+                self.command(Command::SetEqualizer(sound));
+                written = sound.encode();
+                (EQUALIZER, written.as_str(), false)
             }
             Setting::SystemTitleBar(on) => {
                 self.next_title_bar = on;
@@ -295,7 +331,7 @@ impl App {
             Destination::Playlist(id) => (Content::Collection(Load::Loading), Address::Playlist(id.to_string())),
             Destination::Artist(id) => (Content::Artist(Load::Loading), Address::Artist(id.to_string())),
             Destination::Own(id) => return self.load_own(id),
-            Destination::Top(_) | Destination::Import | Destination::NowPlaying => return,
+            Destination::Top(_) | Destination::Import | Destination::Equalizer | Destination::NowPlaying => return,
         };
         self.pages.insert(destination, content);
         self.version += 1;
@@ -551,6 +587,14 @@ impl App {
             Message::StatsStep(by) => self.step_stats(by),
             Message::Nothing => {}
             Message::Set(setting) => self.set(setting),
+            Message::Sleep(sleep) => {
+                self.sheet = None;
+                self.command(match sleep {
+                    Some(model::Sleep::In(minutes)) => Command::SleepIn(Duration::from_secs(u64::from(minutes) * 60)),
+                    Some(model::Sleep::EndOfSong) => Command::SleepAtTheEnd,
+                    None => Command::StayAwake,
+                });
+            }
             Message::OpenUrl(url) => self.wishes.push(Wish::OpenUrl(url)),
             Message::Minimize => self.wishes.push(Wish::Minimize),
             Message::ToggleMaximize => self.wishes.push(Wish::ToggleMaximize),
@@ -661,6 +705,13 @@ impl App {
         }
     }
 
+    fn sleep(&self) -> Option<model::Sleep> {
+        self.state.sleep.map(|sleep| match sleep {
+            blossom_player::Sleep::EndOfTrack => model::Sleep::EndOfSong,
+            blossom_player::Sleep::Until(end) => model::Sleep::In((end.saturating_duration_since(Instant::now()).as_secs() / 60 + 1) as u32),
+        })
+    }
+
     pub fn view(&mut self) -> View<Message> {
         self.refresh_lyrics();
         let colors = &self.colors();
@@ -683,6 +734,7 @@ impl App {
                 };
                 player::full_player(&self.playback(), artist, lyrics, colors)
             }
+            (Destination::Equalizer, _) => settings::equalizer(&self.equalizer(), version, colors),
             (Destination::Import, _) => screens::placeholder(strings::DEST_IMPORT, true, colors),
             (_, None) => screens::placeholder(strings::DEST_PLAYLIST, true, colors),
         };
@@ -705,7 +757,7 @@ impl App {
             body.push(full_screen_lyrics(lyrics, &self.playback(), colors));
         }
         if let Some(sheet) = &self.sheet {
-            let player = sheets::Player { track: self.state.current(), queue: &self.state.queue, index: self.state.index, version: self.queue_version };
+            let player = sheets::Player { track: self.state.current(), queue: &self.state.queue, index: self.state.index, version: self.queue_version, sleep: self.sleep() };
             body.extend(sheets::show(sheet, &self.shelves.shown, player, colors));
         }
         let mut children = Vec::new();

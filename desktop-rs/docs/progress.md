@@ -32,6 +32,11 @@ keyboard shortcuts and the colours of the cover. YouTube Music plays as a guest.
   by word (`shell/src/lyrics`) beside the page, beside or instead of the cover, and over the whole window; saved in the
   library. 45 scenes are compared with Compose, all pass. Of the sources only YouTube Music could be asked from the
   container; the CI job `play` prints what each one answers. Differences: a new song's lyrics open at the top.
+- Sound after 0.4.0: songs follow each other without a gap (if both have the same sample rate), crossfade, the ten-band
+  equalizer with its page, and the sleep timer. The equalizer is a port of VLC's (`blossom-audio/src/equalizer.rs`), which
+  the Kotlin app uses, so it also makes everything about 12 dB quieter when it is on. Differences, on purpose: a
+  crossfade keeps the loudness even at every sample instead of setting volumes every 50 ms, and after the sleep timer
+  the volume is what it was before instead of 100 %. Heard through PulseAudio in the container; not on a real sound card.
 - Settings: theme (also following the system), glass, reduced motion, the system's title bar, autoplay, about. Only what
   does something is shown; the other rows come with what they set. The hint under "Glass effects" says Auto steps down
   when the device can't keep up; that needs the frame budget monitor, which is missing, so Auto is FULL.
@@ -44,7 +49,7 @@ keyboard shortcuts and the colours of the cover. YouTube Music plays as a guest.
 Not in it yet: Wrapped, the rest of Settings, Local files, Saved, Import, Unreleased (their pages say they are on their way),
 sign-in, offline songs, sync, Discord, scrobbling, updates. Also missing in what is there: the fade between pages and of
 the error message, the sliding panel, swiping playlist rows away, long titles that scroll in the full player, narrow
-windows (MediumShell), the frame budget monitor, screen readers, crossfade, gapless, the equalizer, and media keys. When
+windows (MediumShell), the frame budget monitor, screen readers, and media keys. When
 YouTube refuses the VISIONOS client, there is no second way (NewPipe's) yet.
 
 One deliberate difference: sheets and dialogs lie over everything. In the Kotlin app those of the library are part of
@@ -54,8 +59,7 @@ It keeps its data in `blossom-preview` instead of `blossom` until it can take ov
 there. `BLOSSOM_DATA_DIR` sets another folder (nothing is copied into it unless `BLOSSOM_IMPORT_DIR` names a Kotlin
 app's folder), `BLOSSOM_LOG=1` prints a line of state every second.
 
-Next step: the user's reading for 0.4.0 and the `memory=` lines of their log, then crossfade
-and the equalizer with their settings.
+Next step: media keys, then local files and offline songs. The user's `memory=` log lines are still wanted.
 
 ## Memory of the real app
 
@@ -117,8 +121,8 @@ a compiler; the Windows one needs the Visual C++ runtime, which hasn't been trie
 A scene passes when at most 0.1 % of its pixels differ by more than 2.3 (CIEDE2000), the mean difference is at most 0.3,
 and no 8x8 block averages above 2.3. The threshold was set before the first comparison and has not been changed.
 
-- With M1's controls there are 107 scenes on the CPU, all passing. The new screens have no references yet; they were only
-  looked at.
+- 155 scenes on the CPU, all passing: M0's, the controls in motion, the lyrics, Material's slider and the equalizer page.
+  The other new screens have no references yet; they were only looked at.
 - Of M0's scenes on the CPU renderer on both sides, 30 of 30 pass, 22 are identical in every pixel (all 18 background frames, and the
   glass panels at FULL and REDUCED). `results/cpu/results.md`.
 - Real OpenGL windows on both sides: 6 of 6 pass, worst mean 0.005. `results/gl/results.txt`. Both ran on Mesa's software

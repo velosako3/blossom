@@ -13,6 +13,7 @@ use crate::background::premul_gradient;
 use crate::color::Rgba;
 use crate::icons::Icon;
 use crate::theme::{Colors, Palette};
+use crate::view::HANDLE;
 
 /// Icon masks by path data and pixel size. An icon is a few hundred bytes, and there are only a few dozen.
 #[derive(Default)]
@@ -102,6 +103,50 @@ pub fn draw_slider(canvas: &Canvas, rect: Rect, fraction: f32, thumb: f32, scale
     };
     disc(Rgba::BLACK.with_alpha(0.25), thumb + 2.0 * scale, cy + 1.5 * scale);
     disc(Rgba::WHITE, thumb, cy);
+}
+
+/// Material's `Slider` in blossom's colours: a thick track that makes way for a narrow thumb, with a dot for every stop.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_material_slider(canvas: &Canvas, rect: Rect, value: f32, steps: u32, held: bool, enabled: bool, scale: f32, colors: &Colors) {
+    let faint = |alpha| colors.on_surface.with_alpha(alpha);
+    let (active, inactive) = if enabled { (colors.accent, if colors.is_dark { Rgba::argb(0xFF4A4458) } else { Rgba::argb(0xFFE8DEF8) }) } else { (faint(0.38), faint(0.12)) };
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    let mut dot = |x: f32, color: Rgba| {
+        paint.set_color(color.skia());
+        canvas.draw_circle((x, rect.center_y()), 2.0 * scale, &paint);
+    };
+    let thumb = (HANDLE.0 * scale).round();
+    let drawn = if held { (HANDLE.1 * scale).round() } else { thumb };
+    let height = (16.0 * scale).round();
+    let left = rect.left + (thumb / 2.0).floor();
+    let top = rect.top + ((rect.height() - height) / 2.0).floor();
+    let (width, corner, inside) = (rect.width() - thumb, height / 2.0, 2.0 * scale);
+    let at_stop = steps > 0 && value > 0.0 && value < 1.0;
+    let end = if at_stop { (width - corner * 2.0) * value + corner } else { width * value };
+    let gap = drawn / 2.0 + 6.0 * scale;
+    let track = |from: f32, to: f32, (left_corner, right_corner): (f32, f32), color: Rgba| {
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true).set_color(color.skia());
+        let [l, r] = [left_corner, right_corner].map(|r| Point::new(r, r));
+        canvas.draw_rrect(RRect::new_rect_radii(Rect::new(left + from, top, left + to, top + height), &[l, r, r, l]), &paint);
+    };
+    if end < width - gap - corner {
+        track(end + gap, width, (inside, corner), inactive);
+        dot(left + width - corner, active);
+    }
+    if end - gap > corner {
+        track(0.0, end - gap, (corner, inside), active);
+    }
+    for stop in 0..if steps > 0 { steps + 1 } else { 0 } {
+        let x = corner + (width - 2.0 * corner) * stop as f32 / (steps + 1) as f32;
+        if (x - end).abs() > gap {
+            dot(left + x, if x <= end - gap { inactive } else { active });
+        }
+    }
+    let handle = Rect::from_xywh(rect.left + end.round() + ((thumb - drawn) / 2.0).round(), rect.top + ((rect.height() - 44.0 * scale) / 2.0).round(), drawn, (44.0 * scale).round());
+    paint.set_color(if enabled { colors.accent } else { faint(0.38).over(colors.surface) }.skia());
+    canvas.draw_rrect(RRect::new_rect_xy(handle, drawn / 2.0, drawn / 2.0), &paint);
 }
 
 /// Material's `Switch`, width and height in dp.

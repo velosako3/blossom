@@ -14,12 +14,14 @@ use blossom_m0::compare::{Difference, MAX_BLOCK_MEAN, MAX_MEAN, MAX_NOTICEABLE_S
 use blossom_m0::covers;
 use blossom_m0::scene::{CARD, Look, Scene};
 use blossom_lyrics::{LyricAlignment, LyricLine, LyricWord};
+use blossom_player::{EqSettings, Preset};
 use blossom_shell::lyrics::{Lyrics, LyricsPanel};
 use blossom_shell::lyrics::clock::Reading;
 use blossom_shell::model::Message;
+use blossom_shell::settings;
 use blossom_ui::background::{Background, STILL_PHASE, phase_at};
 use blossom_ui::color::Rgba;
-use blossom_ui::components::{IconButton, button, chip, media_card, media_row, sidebar_item, slider};
+use blossom_ui::components::{IconButton, button, chip, material_slider, media_card, media_row, sidebar_item, slider};
 use blossom_ui::glass::{Glass, Quality, tint_alpha};
 use blossom_ui::text::surface_props;
 use blossom_ui::icons;
@@ -192,6 +194,42 @@ fn check_controls(report: &mut Report) {
     }
 }
 
+/// The Kotlin test's `sliders`.
+fn check_sliders(report: &mut Report) {
+    for dark in [true, false] {
+        let colors = if dark { DARK } else { LIGHT };
+        let slider = |value: f32, steps| material_slider("", value, steps, |_| ());
+        let mut rows: Vec<View<()>> = [0.0, 5.0, 12.0].map(|value| slider(value / 12.0, 11)).into();
+        rows.extend([-12.0, -3.5, 12.0].map(|db: f32| slider((db + 12.0) / 24.0, 0)));
+        rows.push(slider(0.75, 0).enabled(false));
+        let theme_ = Theme { colors, palette: DEFAULT_PALETTE, quality: Quality::Full, reduce_motion: true, scale: 1.0 };
+        let mut tree = Tree::new(theme_, (400.0, 420.0));
+        tree.show(column(rows).fill().padding(20.0, 20.0));
+        tree.frame(0);
+        tree.pointer_moved(60.0, 92.0);
+        tree.pointer_down();
+        tree.pointer_moved(90.0, 92.0);
+        tree.frame(FRAME_NANOS);
+        let image = render((400, 420), |c| tree.draw(c, &|c| _ = c.clear(colors.background.skia()), &|_, _| None));
+        report.check(&format!("sliders_{}", theme(dark)), &image);
+    }
+}
+
+/// The Kotlin test's `pages`.
+fn check_pages(report: &mut Report) {
+    let mut check = |name: &str, (w, h): (i32, i32), view: View<Message>| {
+        let theme = Theme { colors: DARK, palette: DEFAULT_PALETTE, quality: Quality::Full, reduce_motion: true, scale: 1.0 };
+        let size = (w as f32, h as f32);
+        let mut tree = Tree::new(theme, size);
+        tree.show(view);
+        tree.frame(0);
+        let image = render((w, h), |c| tree.draw(c, &|c| busy_shapes(c, size), &|_, _| None));
+        report.check(&format!("page_{name}"), &image);
+    };
+    let rock = EqSettings { enabled: true, preamp: -3.5, ..EqSettings::default() }.choose(Preset::Rock);
+    check("equalizer", (700, 1000), settings::equalizer(&rock, 0, &DARK));
+}
+
 /// A song of `reference/lyrics`, read as the Kotlin test does.
 fn song(folder: &Path, name: &str) -> Vec<LyricLine> {
     let path = folder.join(format!("{name}.txt"));
@@ -355,9 +393,11 @@ fn main() -> ExitCode {
             report.check(&format!("background_{}_{ms}ms", theme(dark)), &image);
         }
     }
+    check_sliders(&mut report);
     if text {
         println!("text: contrast {} gamma {}", surface_props().text_contrast(), surface_props().text_gamma());
         check_controls(&mut report);
+        check_pages(&mut report);
         check_m0_scenes(&mut report, covers_dir);
         check_lyrics(&mut report, &reference.join("../lyrics"));
     }

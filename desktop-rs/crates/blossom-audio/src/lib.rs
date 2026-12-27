@@ -2,6 +2,7 @@
 //! Audio without libVLC: an HTTP range reader, symphonia (plus libopus) for decoding, cpal for output.
 
 mod decode;
+mod equalizer;
 mod http;
 mod output;
 mod voice;
@@ -9,4 +10,5 @@ mod voice;
 pub use decode::{Decoder, Error};
 pub use http::HttpRangeReader;
 pub use output::{Player, Stats};
-pub use voice::{Event, Source, Voice};
+pub use equalizer::Equalizer;
+pub use voice::{Begin, Event, Source, Voice};

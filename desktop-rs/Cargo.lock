@@ -278,6 +278,7 @@ version = "0.4.0"
 dependencies = [
  "blossom-audio",
  "blossom-lyrics",
+ "blossom-player",
  "blossom-shell",
  "blossom-ui",
  "blossom-window",
@@ -302,6 +303,7 @@ version = "0.4.0"
 dependencies = [
  "blossom-library",
  "blossom-lyrics",
+ "blossom-player",
  "blossom-sources",
  "blossom-ui",
  "skia-safe",

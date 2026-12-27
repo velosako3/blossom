@@ -104,7 +104,13 @@ pub fn sidebar_entry<M>(label: impl Into<Rc<str>>, leading: Option<View<M>>, sel
 
 /// `GlassSlider`, 32 dp high.
 pub fn slider<M>(name: impl Into<Rc<str>>, value: f32, on_change: impl Fn(f32) -> M + 'static, on_done: Option<M>) -> View<M> {
-    View::new(Kind::Slider(Slider { value: value.clamp(0.0, 1.0), on_change: Rc::new(on_change), on_done })).fill_width().height(32.0).role(Role::Slider, name)
+    View::new(Kind::Slider(Slider { value: value.clamp(0.0, 1.0), on_change: Rc::new(on_change), on_done, material: None })).fill_width().height(32.0).role(Role::Slider, name)
+}
+
+/// Material's `Slider` with `steps` stops between its ends, 48 dp high.
+pub fn material_slider<M>(name: impl Into<Rc<str>>, value: f32, steps: u32, on_change: impl Fn(f32) -> M + 'static) -> View<M> {
+    let slider = Slider { value: value.clamp(0.0, 1.0), on_change: Rc::new(on_change), on_done: None, material: Some(steps) };
+    View::new(Kind::Slider(slider)).fill_width().height(48.0).role(Role::Slider, name)
 }
 
 /// Material's `Switch` in blossom's colours, for a row that toggles it.

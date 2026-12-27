@@ -8,14 +8,14 @@ use std::rc::Rc;
 use blossom_library::Summary;
 use blossom_library::shelf::Sort;
 use blossom_sources as sources;
-use blossom_ui::components::{button, dialog, field, input, list_item, media_row, sheet};
+use blossom_ui::components::{button, chip, dialog, field, input, list_item, media_row, sheet};
 use blossom_ui::icons::{self, Icon};
 use blossom_ui::text::TITLE_LARGE;
 use blossom_ui::theme::Colors;
 use blossom_ui::view::{Input, Kind, Lazy, View, column, icon, row, text};
 
 use crate::library::songs;
-use crate::model::{Arrange, Destination, Library, Message, Naming, Sheet};
+use crate::model::{Arrange, Destination, Library, Message, Naming, Sheet, Sleep};
 use crate::screens::{at, fill, queue};
 use crate::strings::{app, library as l, nowplaying as np};
 
@@ -25,6 +25,7 @@ pub struct Player<'a> {
     pub queue: &'a std::sync::Arc<[sources::Track]>,
     pub index: Option<usize>,
     pub version: u64,
+    pub sleep: Option<Sleep>,
 }
 
 fn title(words: &str, colors: &Colors) -> View<Message> {
@@ -122,11 +123,25 @@ pub fn show(which: &Sheet, state: &Library, player: Player, colors: &Colors) -> 
             let new = Message::Show(Sheet::Name(Naming::NewPlaylist(tracks.clone()), "".into()));
             vec![title(l::ADD_SHEET_TITLE, colors), menu(l::ADD_SHEET_NEW, icons::ADD, new), choices(all, colors)]
         }
+        Sheet::SleepTimer => {
+            let choice = |label: Rc<str>, sleep, chosen| chip(label, None, chosen, colors, Message::Sleep(Some(sleep)));
+            let mut choices: Vec<_> = [5, 10, 15, 30, 45, 60].map(|minutes| choice(fill(app::SLEEP_MINUTES, &[&minutes]).into(), Sleep::In(minutes), false)).into();
+            choices.push(choice(app::SLEEP_END_OF_TRACK.into(), Sleep::EndOfSong, player.sleep == Some(Sleep::EndOfSong)));
+            let (label, message) = if player.sleep.is_some() { (app::SLEEP_OFF, Message::Sleep(None)) } else { (app::SLEEP_CLOSE, Message::Dismiss) };
+            let content = row(choices).gap(8.0).wrapped().fill_width();
+            return dialog(app::SLEEP_TIMER.into(), None, Some(content), vec![button(label, None, false, true, colors, message)], colors, Message::Dismiss);
+        }
         Sheet::Queue => vec![column(vec![queue(player.queue, player.index, player.version, colors).fill()]).fill_width().height(480.0)],
         Sheet::Player => {
             let Some(track) = player.track else { return Vec::new() };
-            let plain = |words, message| item(words, None, None, false, 0.0, colors, message);
+            let plain = |words: &str, message| item(words, None, None, false, 0.0, colors, message);
             let mut items = vec![plain(app::MENU_ADD_TO_PLAYLIST, Message::Show(Sheet::AddTo([track.clone()].into())))];
+            let sleep = match player.sleep {
+                None => app::SLEEP_TIMER.into(),
+                Some(Sleep::EndOfSong) => app::SLEEP_TIMER_END.into(),
+                Some(Sleep::In(minutes)) => fill(app::SLEEP_TIMER_LEFT, &[&minutes]),
+            };
+            items.push(plain(&sleep, Message::Show(Sheet::SleepTimer)));
             items.extend(track.album.as_ref().and_then(|album| album.id.as_deref()).map(|id| plain(np::NP_GO_ALBUM, Message::Open(Destination::Album(id.into())))));
             items.extend(track.artists.first().and_then(|artist| artist.id.as_deref()).map(|id| plain(np::NP_GO_ARTIST, Message::Open(Destination::Artist(id.into())))));
             items.push(plain(np::NP_SHARE, Message::Share));
