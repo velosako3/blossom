@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FloatSpringSpec
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,12 +20,15 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -182,6 +191,51 @@ class DesktopRsReferenceTest {
                 }
             }
         }
+    }
+
+    /** Values of Compose's own animations, floats as their bits, for the tests of `desktop-rs/crates/blossom-ui/src/motion.rs`. */
+    @Test fun motion() {
+        val file = System.getenv("BLOSSOM_RS_MOTION")?.let(::File) ?: return
+        fun Float.bits() = toRawBits().toUInt().toString(16)
+        fun Color.bits() = toArgb().toUInt().toString(16)
+        val lines = mutableListOf<String>()
+
+        val times = listOf(0L, 1, 16, 33, 50, 100, 150, 280, 450, 900)
+        for ((damping, stiffness) in listOf(0.8f to 380f, 0.85f to 380f, 1f to 600f, 1f to 1500f, 0.56f to 228f)) {
+            for ((from, to, velocity) in listOf(Triple(1f, 0.95f, 0f), Triple(0.95f, 1f, -0.6f), Triple(12f, 18f, 0f), Triple(0f, 700f, 0f), Triple(700f, 0f, 900f), Triple(3f, 3f, 40f))) {
+                val spec = FloatSpringSpec(damping, stiffness)
+                val duration = spec.getDurationNanos(from, to, velocity) / 1_000_000
+                val values = times.joinToString(" ") { spec.getValueFromNanos(it * 1_000_000, from, to, velocity).bits() + ":" + spec.getVelocityFromNanos(it * 1_000_000, from, to, velocity).bits() }
+                lines += "spring ${damping.bits()} ${stiffness.bits()} ${from.bits()} ${to.bits()} ${velocity.bits()} $duration $values"
+            }
+        }
+        for (c in listOf(listOf(0.4f, 0f, 0.2f, 1f), listOf(0.41f, 0f, 0.12f, 0.99f))) {
+            val easing = CubicBezierEasing(c[0], c[1], c[2], c[3])
+            lines += "cubic ${c.joinToString(" ") { it.bits() }} ${(0..100).joinToString(" ") { easing.transform(it / 100f).bits() }}"
+        }
+
+        // Animations as they run in a composition, turned round before they have finished.
+        val at = listOf(0, 9, 14, 40)
+        fun <T> follow(kind: String, targets: List<T>, text: (T) -> String, animate: @Composable (T) -> State<T>) = runDesktopComposeUiTest(100, 100) {
+            mainClock.autoAdvance = false
+            val target = mutableStateOf(targets.first())
+            var state: State<T>? = null
+            setContent { state = animate(target.value) }
+            mainClock.advanceTimeByFrame()
+            val values = (0 until 90).map { frame ->
+                at.indexOf(frame).let { if (it >= 0) target.value = targets[(it + 1) % targets.size] }
+                mainClock.advanceTimeByFrame()
+                "${mainClock.currentTime}:${text(state!!.value)}"
+            }
+            lines += "$kind ${targets.joinToString(",") { text(it) }} ${at.joinToString(",")} ${values.joinToString(" ")}"
+        }
+        val spring = spring<Float>(0.8f, 380f)
+        follow("follow-spring", listOf(1f, 0.95f), { it.bits() }) { animateFloatAsState(it, spring) }
+        follow("follow-tween", listOf(0f, 1f), { it.bits() }) { animateFloatAsState(it, tween(280)) }
+        val fills = listOf(Color.Transparent, Color.White.copy(alpha = 0.07f), Color.White.copy(alpha = 0.16f))
+        follow("follow-color", fills, { it.bits() }) { animateColorAsState(it, spring(0.8f, 380f)) }
+        follow("follow-color", listOf(Color(0xFF2A1B3D), Color(0xFFE86A9A)), { it.bits() }) { animateColorAsState(it, spring(0.8f, 380f)) }
+        file.writeText(lines.joinToString("\n", postfix = "\n"))
     }
 
     /**

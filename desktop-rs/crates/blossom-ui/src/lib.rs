@@ -6,6 +6,7 @@ pub mod background;
 pub mod color;
 pub mod glass;
 pub mod icons;
+pub mod motion;
 pub mod painter;
 pub mod text;
 pub mod theme;
