@@ -2,11 +2,11 @@
 //! The pointer, the wheel and the keyboard, with the rules of Compose's `clickable`, `hoverable`, `GlassSlider` and
 //! mouse wheel scrolling.
 
-use skia_safe::Point;
+use skia_safe::{Point, Rect};
 
 use super::{Drag, Element, Id, Place, Tree};
 use crate::motion::NANOS_PER_MS;
-use crate::view::Kind;
+use crate::view::{Kind, SharedWidget};
 
 /// The keys controls react to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +70,7 @@ struct Hit {
 impl<M: Clone> Element<M> {
     /// Takes presses, also while disabled, so that they don't fall through to what is behind.
     fn is_control(&self) -> bool {
-        self.view.on_click.is_some() || matches!(self.view.kind, Kind::Slider(_) | Kind::Input(_)) || self.is_handle()
+        self.view.on_click.is_some() || matches!(self.view.kind, Kind::Slider(_) | Kind::Input(_) | Kind::Widget(_)) || self.is_handle()
     }
 
     fn is_handle(&self) -> bool {
@@ -137,6 +137,9 @@ impl<M: Clone> Tree<M> {
         } else if let Kind::Input(_) = element.view.kind {
             self.set_focus(Some(control));
             self.start_selection(control, clicks);
+        } else if let Kind::Widget(widget) = &element.view.kind {
+            widget.borrow_mut().press();
+            self.pressed = Some(control);
         } else {
             self.pressed = Some(control);
             // Clicking gives the keyboard to the control, as `clickable` does; a slider only takes it from Tab.
@@ -284,11 +287,12 @@ impl<M: Clone> Tree<M> {
         let lists = if sideways { hit.strips } else { hit.lists };
         let can = |id: &Id| {
             let list = self.list(*id).is_some_and(|list| if up { list.first > 0 || list.offset > 0 } else { !list.at_end });
-            list || self.strip(*id).is_some_and(|strip| if up { strip.offset > 0.0 } else { strip.offset < strip.most() })
+            list || self.widget(*id).is_some_and(|(widget, _)| widget.borrow().can_scroll(up)) || self.strip(*id).is_some_and(|strip| if up { strip.offset > 0.0 } else { strip.offset < strip.most() })
         };
         // A list that is scrolling keeps the wheel even when it has reached its end.
         let Some(id) = lists.iter().rev().copied().find(|id| moving == Some(*id) || can(id)) else { return };
-        let height = self.list(id).map_or_else(|| self.strip(id).map_or(0.0, |strip| strip.view), |list| list.size.1);
+        let shown = || self.strip(id).map(|strip| strip.view).or_else(|| Some(self.widget(id)?.1.height()));
+        let height = self.list(id).map(|list| list.size.1).or_else(shown).unwrap_or(0.0);
         let delta = match wheel {
             Wheel::Pixels(v) => {
                 self.scroll(id, -v);
@@ -337,6 +341,11 @@ impl<M: Clone> Tree<M> {
             strip.offset = (strip.offset + whole).clamp(0.0, strip.most());
             self.dirty |= whole != 0.0;
             return self.hover();
+        }
+        if let Some((widget, _)) = self.widget(id) {
+            widget.borrow_mut().scroll(by);
+            self.dirty = true;
+            return;
         }
         let Some(mut list) = self.states.get_mut(&id).and_then(|state| state.list.take()) else { return };
         list.rest += by;
@@ -392,6 +401,10 @@ impl<M: Clone> Tree<M> {
     }
 
     fn click(&mut self, id: Id) {
+        if let Some(Kind::Widget(widget)) = self.find(id).map(|(element, _)| &element.view.kind) {
+            let message = widget.borrow_mut().release();
+            self.messages.extend(message);
+        }
         if let Some(message) = self.find(id).filter(|(e, _)| e.view.enabled).and_then(|(element, _)| element.view.on_click.clone()) {
             self.messages.push(message);
         }
@@ -414,7 +427,7 @@ impl<M: Clone> Tree<M> {
     fn move_focus(&mut self, forward: bool) -> bool {
         let mut order = Vec::new();
         let mut seen = |element: &Element<M>, _: Place| {
-            if element.is_control() && !element.is_handle() && element.view.enabled {
+            if element.is_control() && !element.is_handle() && !matches!(element.view.kind, Kind::Widget(_)) && element.view.enabled {
                 order.push(element.id);
             }
         };
@@ -436,9 +449,19 @@ impl<M: Clone> Tree<M> {
         true
     }
 
+    fn widget(&self, id: Id) -> Option<(&SharedWidget<M>, Rect)> {
+        let (element, _) = self.find(id)?;
+        if let Kind::Widget(widget) = &element.view.kind { Some((widget, element.rect)) } else { None }
+    }
+
     /// Works out anew what the pointer is over.
     pub(super) fn hover(&mut self) {
         let over = self.pointer.map(|point| self.hit(point).over).unwrap_or_default();
+        self.visit(&mut |element, place| {
+            if let Kind::Widget(widget) = &element.view.kind {
+                widget.borrow_mut().hover(self.pointer.filter(|_| over.last() == Some(&element.id)).map(|point| place.local(point)));
+            }
+        });
         if over != self.hovered {
             self.hovered = over;
             self.dirty = true;
@@ -477,6 +500,9 @@ impl<M: Clone> Tree<M> {
         let taker = inside && (element.is_control() || look.fill.is_some_and(|fill| fill.hover != fill.rest));
         if taker {
             hit.over.push(element.id);
+        }
+        if inside && matches!(element.view.kind, Kind::Widget(_)) {
+            hit.lists.push(element.id);
         }
         if list {
             if let Kind::Strip = element.view.kind { &mut hit.strips } else { &mut hit.lists }.push(element.id);

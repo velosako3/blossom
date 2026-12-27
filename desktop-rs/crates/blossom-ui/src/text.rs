@@ -4,7 +4,7 @@
 use skia_safe::font::Edging;
 use skia_safe::font_style::{Slant, Weight, Width};
 use skia_safe::textlayout::{FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, RectHeightStyle, RectWidthStyle, TextAlign, TextHeightBehavior, TextStyle, TypefaceFontProvider};
-use skia_safe::{Canvas, FontHinting, FontMgr, FontStyle, Rect, SurfaceProps, Typeface};
+use skia_safe::{Canvas, Font, FontHinting, FontMgr, FontStyle, Rect, SurfaceProps, Typeface};
 
 use crate::color::Rgba;
 
@@ -100,11 +100,20 @@ impl Fonts {
     /// Lays `text` out in at most `max_width` pixels and `max_lines` lines, ellipsized when it doesn't fit.
     #[allow(clippy::too_many_arguments)]
     pub fn lay_out(&self, text: &str, kind: Type, color: Rgba, scale: f32, max_width: f32, max_lines: usize, center: bool) -> Label {
+        let mut style = self.paragraph_style(kind, color, scale, max_lines);
+        if center {
+            style.set_text_align(TextAlign::Center);
+        }
+        let (paragraph, width) = self.paragraph(text, &style, max_width);
+        Label { width, height: paragraph.height().ceil(), shift: -kind.tracking * kind.size * scale / 2.0, paragraph }
+    }
+
+    pub(crate) fn paragraph_style(&self, kind: Type, color: Rgba, scale: f32, max_lines: usize) -> ParagraphStyle {
         let size = kind.size * scale;
         let mut style = TextStyle::new();
         style
             .set_color(color.skia())
-            .set_font_style(FontStyle::new(Weight::from(kind.weight), Width::NORMAL, Slant::Upright))
+            .set_font_style(font_style(kind))
             .set_font_families(&[INTER])
             .set_font_size(size)
             .set_letter_spacing(kind.tracking * size)
@@ -121,17 +130,30 @@ impl Fonts {
             .set_text_height_behavior(TextHeightBehavior::DisableAll)
             .set_replace_tab_characters(true)
             .set_apply_rounding_hack(false);
-        if center {
-            paragraph_style.set_text_align(TextAlign::Center);
-        }
-        let mut builder = ParagraphBuilder::new(&paragraph_style, &self.collection);
-        builder.push_style(&style).add_text(text);
+        paragraph_style
+    }
+
+    /// The text laid out as wide as it needs or may be, and that width.
+    pub(crate) fn paragraph(&self, text: &str, style: &ParagraphStyle, max_width: f32) -> (Paragraph, f32) {
+        let mut builder = ParagraphBuilder::new(style, &self.collection);
+        builder.push_style(style.text_style()).add_text(text);
         let mut paragraph = builder.build();
         paragraph.layout(f32::INFINITY);
         let width = paragraph.max_intrinsic_width().ceil().min(max_width);
         paragraph.layout(width);
-        Label { width, height: paragraph.height().ceil(), shift: -kind.tracking * size / 2.0, paragraph }
+        (paragraph, width)
     }
+
+    /// How far Inter reaches above and below its baseline.
+    pub(crate) fn metrics(&self, kind: Type, scale: f32) -> (f32, f32) {
+        let face = self.collection.clone().find_typefaces(&[INTER], font_style(kind)).into_iter().next();
+        let (_, metrics) = Font::from_typeface(face.expect("bundled Inter"), kind.size * scale).metrics();
+        (-metrics.ascent, metrics.descent)
+    }
+}
+
+fn font_style(kind: Type) -> FontStyle {
+    FontStyle::new(Weight::from(kind.weight), Width::NORMAL, Slant::Upright)
 }
 
 /// Text ready to draw.

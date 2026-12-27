@@ -71,6 +71,29 @@ impl LyricWord {
         length
     }
 
+    /// Without its brackets, `None` if nothing is left. The syllables keep the letters they had.
+    fn without_brackets(&self) -> Option<Self> {
+        let is_bracket = |c: &char| matches!(c, '(' | ')');
+        // Where each UTF-16 unit goes, and one past the last.
+        let mut moved = Vec::with_capacity(self.text.len() + 1);
+        let mut kept = String::new();
+        let mut units = 0;
+        for c in self.text.chars() {
+            moved.extend(std::iter::repeat_n(units, c.len_utf16()));
+            if !is_bracket(&c) {
+                kept.push(c);
+                units += c.len_utf16();
+            }
+        }
+        moved.push(units);
+        let text = kept.trim();
+        let lead = len16(&kept[..kept.len() - kept.trim_start().len()]);
+        let length = len16(text);
+        let part = |s: &LyricSyllable| LyricSyllable { from: moved[s.from].saturating_sub(lead), to: moved[s.to].saturating_sub(lead).min(length), ..*s };
+        let syllables: Vec<_> = self.syllables.iter().map(part).collect();
+        (!text.is_empty()).then(|| Self { text: text.into(), syllables: LyricSyllable::normalized(&syllables, length), ..self.clone() })
+    }
+
     /// How far up the word goes, as a share of the full lift, from how long it is held.
     fn lift_height(&self) -> f32 {
         let held = (self.end - self.start) as f32;
@@ -142,6 +165,12 @@ impl LyricLine {
         Self { time, text: text.into(), ..Self::default() }
     }
 
+    /// An answering vocal as it is shown, bare of the brackets that only marked it as one.
+    pub fn without_brackets(&self) -> Self {
+        let text = self.text.replace(['(', ')'], "").trim().into();
+        Self { text, words: self.words.iter().filter_map(LyricWord::without_brackets).collect(), ..self.clone() }
+    }
+
     pub fn is_gap(&self) -> bool {
         self.text.is_empty()
     }
@@ -165,6 +194,21 @@ impl LyricLine {
             units += length;
         }
         spans
+    }
+
+    /// The timed pieces the highlight crosses at a steady pace: syllables, or the words nobody split.
+    pub fn sweep_spans(&self, spans: &[Range<usize>]) -> Vec<Range<usize>> {
+        let pieces = self.words.iter().zip(spans).flat_map(|(word, span)| {
+            let whole = word.syllables.is_empty().then(|| span.clone());
+            whole.into_iter().chain(word.syllables.iter().map(|s| span.start + s.from..span.start + s.to))
+        });
+        pieces.collect()
+    }
+
+    /// Whether any word is off the line.
+    pub fn is_lifted(&self, growing: &[GrowingWord], at: i64) -> bool {
+        let (Some(first), Some(last)) = (self.words.first(), self.words.last()) else { return false };
+        at > first.start && (at < last.end + RISE_MS as i64 || growing.iter().any(|word| word.is_growing(at)))
     }
 
     /// Whether anything told us when the singing stops, rather than only when it starts.
@@ -373,6 +417,33 @@ pub fn is_section_header(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_loses_its_brackets_and_keeps_its_syllables_on_their_letters() {
+        let word = |start, text: &str, syllables: &[(usize, usize)]| {
+            let part = |(i, (from, to)): (usize, &(usize, usize))| LyricSyllable { start: start + i as i64 * 100, end: start + 100 + i as i64 * 100, from: *from, to: *to };
+            LyricWord { start, end: start + 200, text: text.into(), syllables: syllables.iter().enumerate().map(part).collect() }
+        };
+        let line = LyricLine { words: vec![word(0, "(ooh", &[(0, 2), (2, 4)]), word(300, "🌸yeah)", &[(0, 4), (4, 7)]), word(600, "()", &[])], ..LyricLine::new(0, "(ooh 🌸yeah) ()") };
+        let bare = line.without_brackets();
+        assert_eq!(bare.text, "ooh 🌸yeah");
+        assert_eq!(bare.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["ooh", "🌸yeah"]);
+        let spans = bare.word_spans();
+        assert_eq!(spans, [0..3, 4..10]);
+        assert_eq!(bare.sweep_spans(&spans), [0..1, 1..3, 4..8, 8..10]);
+        let whole = LyricLine { words: vec![word(0, "ooh", &[])], ..LyricLine::new(0, "ooh") };
+        assert_eq!(whole.sweep_spans(&whole.word_spans()), whole.word_spans(), "a word nobody split is one piece");
+    }
+
+    #[test]
+    fn a_line_is_lifted_until_its_last_word_is_down() {
+        let word = LyricWord { start: 1_000, end: 1_200, text: "hey".into(), syllables: vec![] };
+        let line = LyricLine { words: vec![word], ..LyricLine::new(1_000, "hey") };
+        assert!(!line.is_lifted(&[], 1_000));
+        assert!(line.is_lifted(&[], 1_001));
+        assert!(!line.is_lifted(&[], 1_200 + RISE_MS as i64));
+        assert!(!LyricLine::new(0, "hey").is_lifted(&[], 500), "it has no words that could be");
+    }
 
     #[test]
     fn a_split_word_is_swept_syllable_by_syllable() {

@@ -27,7 +27,7 @@ struct Text {
 }
 
 /// Asked for an unlimited number of lines, Skia would cut the text off after one.
-pub(super) const MANY: usize = 1_000;
+pub(crate) const MANY: usize = 1_000;
 
 /// Half up, as Kotlin's `roundToInt`, forgiving what taffy's additions lose.
 fn round(v: f32) -> f32 {

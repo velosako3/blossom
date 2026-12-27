@@ -2,12 +2,16 @@
 //! What a screen looks like at one moment: a tree of plain values, rebuilt whenever the state behind it changes.
 //! Lengths are dp. [`crate::tree::Tree`] lays it out, draws it, and keeps what has to outlive a rebuild.
 
+use std::cell::RefCell;
 use std::rc::Rc;
+
+use skia_safe::{Canvas, Point};
 
 use crate::color::Rgba;
 use crate::icons::Icon;
 use crate::motion::Spec;
-use crate::text::Type;
+use crate::text::{Fonts, Type};
+use crate::tree::Theme;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Length {
@@ -217,6 +221,31 @@ pub struct Handle<M> {
     pub on_drop: M,
 }
 
+/// A part of the window that lays out, moves and draws what is in it by itself: the lyrics.
+pub trait Widget<M> {
+    /// Moves on to the next frame. True while it goes on changing.
+    fn frame(&mut self, stage: &Stage) -> bool;
+    fn draw(&self, canvas: &Canvas);
+    /// Where the pointer is, None if it isn't over the widget.
+    fn hover(&mut self, at: Option<Point>);
+    fn press(&mut self);
+    fn release(&mut self) -> Option<M>;
+    fn can_scroll(&self, up: bool) -> bool;
+    /// By pixels, down positive.
+    fn scroll(&mut self, by: f32);
+}
+
+pub type SharedWidget<M> = Rc<RefCell<dyn Widget<M>>>;
+
+/// Where and when a [`Widget`] is.
+pub struct Stage<'a> {
+    /// Nanoseconds of the clock of the frames.
+    pub now: i64,
+    pub size: (f32, f32),
+    pub theme: &'a Theme,
+    pub fonts: &'a Fonts,
+}
+
 pub enum Kind<M> {
     Box,
     /// `center` is for texts of several lines; a single one is as wide as its letters and is placed by its parent.
@@ -235,6 +264,7 @@ pub enum Kind<M> {
     /// Material's switch, which the control around it toggles.
     Switch { on: bool },
     Lazy(Lazy<M>),
+    Widget(SharedWidget<M>),
 }
 
 pub struct View<M> {
@@ -466,6 +496,10 @@ pub fn spinner<M>(color: Rgba) -> View<M> {
 
 pub fn icon<M>(icon: Icon, size: f32, tint: Rgba) -> View<M> {
     View::new(Kind::Icon { icon, size, tint }).size(size, size)
+}
+
+pub fn widget<M>(widget: SharedWidget<M>) -> View<M> {
+    View::new(Kind::Widget(widget))
 }
 
 pub fn artwork<M>(url: Option<Rc<str>>, radius: f32, icon_size: f32) -> View<M> {

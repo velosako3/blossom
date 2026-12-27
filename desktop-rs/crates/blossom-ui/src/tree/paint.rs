@@ -58,6 +58,9 @@ impl<M: Clone> Tree<M> {
             Some(appear) if appear.how == How::Fade => look.alpha * self.appeared(element).clamp(0.0, 1.0),
             _ => look.alpha,
         };
+        if alpha <= 0.0 {
+            return;
+        }
         canvas.save();
         canvas.translate((element.rect.left, element.rect.top + self.shift(element)));
         let scale = self.press_scale(element.id);
@@ -148,6 +151,12 @@ impl<M: Clone> Tree<M> {
             Kind::Spinner { color } => {
                 let since = self.states.get(&element.id).and_then(|s| s.since).unwrap_or(self.now);
                 draw_spinner(canvas, bounds, ((self.now - since) / NANOS_PER_MS) as f32, *color, self.theme.scale);
+            }
+            Kind::Widget(widget) => {
+                canvas.save();
+                canvas.clip_rect(bounds, None, true);
+                widget.borrow().draw(canvas);
+                canvas.restore();
             }
             Kind::Strip => {
                 canvas.save();

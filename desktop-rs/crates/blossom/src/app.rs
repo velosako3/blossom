@@ -2,6 +2,7 @@
 //! What the app knows and does, apart from the window it is in: clicks and answers go in, a view comes out.
 
 mod library;
+mod lyrics;
 mod stats;
 
 use std::collections::{HashMap, HashSet};
@@ -17,7 +18,7 @@ use blossom_shell::model::{
     self, Collection, Destination, GlassPreference, Load, Message, Navigator, OwnPlaylist, Page, Panel, Playback, Results, Search, SearchTab, Setting, Settings, Sheet, ThemeMode,
 };
 use blossom_shell::strings::app as strings;
-use blossom_shell::shell::{Sidebar, shell};
+use blossom_shell::shell::{Sidebar, full_screen_lyrics, shell, side_lyrics};
 use blossom_shell::{library as pages, player, screens, settings, sheets, stats as listening};
 use blossom_sources::ytm::{ArtistPage, HomeSection};
 use blossom_sources::{Error, SearchResults, Track, TrackId, names};
@@ -49,6 +50,7 @@ pub enum Event {
     Palette(String, Option<Palette>),
     /// The player has something new.
     Player,
+    Lyrics(TrackId, Option<blossom_lyrics::Lyrics>),
 }
 
 /// Something only the window can do.
@@ -100,6 +102,10 @@ pub struct App {
     /// Songs whose length was written down.
     learnt: HashSet<TrackId>,
     panel: Option<Panel>,
+    sung: lyrics::Sung,
+    /// When the clock of the frames began.
+    started: Instant,
+    library_path: Option<PathBuf>,
     state: State,
     volume: f32,
     /// Where the seek bar is held, and whether it was let go but the player hasn't followed yet.
@@ -110,6 +116,8 @@ pub struct App {
     /// The colours of what plays, once they are known.
     pub palette: Option<Palette>,
     pub maximized: bool,
+    /// Of the window, in dp.
+    pub size: (f32, f32),
     /// Whether the system says it is dark, for the theme that follows it.
     pub system_dark: bool,
     /// What this window has, and what the next one gets.
@@ -123,7 +131,7 @@ pub struct App {
 
 impl App {
     /// Shows something at once; nothing is loaded before [`App::start`].
-    pub fn new(preferences: Properties, system_title_bar: bool, send: impl Fn(Event) + Send + Sync + 'static) -> Self {
+    pub fn new(preferences: Properties, system_title_bar: bool, started: Instant, send: impl Fn(Event) + Send + Sync + 'static) -> Self {
         let search = Search { recents: preferences.recent_searches(), ..Search::default() };
         Self {
             services: None,
@@ -141,6 +149,9 @@ impl App {
             stats: stats::Shown::default(),
             learnt: HashSet::new(),
             panel: None,
+            sung: lyrics::Sung::default(),
+            started,
+            library_path: None,
             state: State::default(),
             volume: 1.0,
             seeking: None,
@@ -149,6 +160,7 @@ impl App {
             palette_of: None,
             palette: None,
             maximized: false,
+            size: (0.0, 0.0),
             system_dark: false,
             system_title_bar,
             next_title_bar: system_title_bar,
@@ -346,6 +358,7 @@ impl App {
                 }
             }
             Event::Player => self.player_changed(),
+            Event::Lyrics(id, found) => self.lyrics_found(&id, found),
         }
     }
 
@@ -443,6 +456,7 @@ impl App {
 
     fn pages_changed(&mut self) {
         let navigator = &self.navigator;
+        self.sung.instead_of_cover &= *navigator.current() == Destination::NowPlaying;
         self.pages.retain(|page, _| navigator.contains(page));
         self.read_stats();
         self.version += 1;
@@ -482,6 +496,9 @@ impl App {
             Message::Back => _ = self.back(),
             Message::TogglePanel(panel) => self.panel = if self.panel == Some(panel) { None } else { Some(panel) },
             Message::ShowPanel(panel) => self.panel = Some(panel),
+            Message::FullScreenLyrics(on) => self.sung.full_screen = on,
+            Message::ToggleLyrics => self.sung.instead_of_cover ^= true,
+            Message::SeekTo(ms) => self.command(Command::SeekTo(ms)),
             Message::PlayPause => self.command(if self.state.playing { Command::Pause } else { Command::Play }),
             Message::Previous => self.command(Command::Previous),
             Message::Next => self.command(Command::Next),
@@ -589,7 +606,9 @@ impl App {
 
     /// Escape closes what lies on top: a sheet, the player, the panel, then the page.
     pub fn escape(&mut self) {
-        if self.sheet.is_some() {
+        if self.sung.full_screen {
+            self.sung.full_screen = false;
+        } else if self.sheet.is_some() {
             self.sheet = None;
         } else if *self.navigator.current() == Destination::NowPlaying {
             self.back();
@@ -642,7 +661,8 @@ impl App {
         }
     }
 
-    pub fn view(&self) -> View<Message> {
+    pub fn view(&mut self) -> View<Message> {
+        self.refresh_lyrics();
         let colors = &self.colors();
         let (current, version) = (self.navigator.current(), self.version);
         let page = match (current, self.pages.get(current)) {
@@ -656,7 +676,12 @@ impl App {
             (Destination::Top(Page::Settings), _) => settings::settings(&self.settings(), version, colors),
             (Destination::NowPlaying, _) => {
                 let artist = self.state.current().and_then(|track| track.artists.first()?.id.as_deref());
-                player::full_player(&self.playback(), artist, colors)
+                let lyrics = self.main_lyrics();
+                let lyrics = match lyrics {
+                    Some(lyrics) if self.lyrics_beside_cover() => player::Sung::Beside(lyrics),
+                    lyrics => player::Sung::Instead(lyrics.filter(|_| self.sung.instead_of_cover)),
+                };
+                player::full_player(&self.playback(), artist, lyrics, colors)
             }
             (Destination::Import, _) => screens::placeholder(strings::DEST_IMPORT, true, colors),
             (_, None) => screens::placeholder(strings::DEST_PLAYLIST, true, colors),
@@ -666,12 +691,19 @@ impl App {
         let panel = self.panel.map(|panel| {
             let content = match panel {
                 Panel::Queue => screens::queue(&self.state.queue, self.state.index, self.queue_version, colors),
-                Panel::Lyrics => screens::no_lyrics(colors),
+                Panel::Lyrics => self.side_lyrics().map_or_else(|| column(vec![]), |lyrics| side_lyrics(lyrics, colors)),
             };
             (panel, content)
         });
         let side = Sidebar { page: self.navigator.top(), playlists: self.shelves.shown.playlists.as_ref(), version, current };
         let mut body = vec![shell(&side, page, panel, &self.playback(), colors)];
+        if self.sung.full_screen
+            && let Some(lyrics) = self.main_lyrics()
+        {
+            // What is behind keeps its place, unseen.
+            body = body.into_iter().map(|shell| shell.alpha(0.0)).collect();
+            body.push(full_screen_lyrics(lyrics, &self.playback(), colors));
+        }
         if let Some(sheet) = &self.sheet {
             let player = sheets::Player { track: self.state.current(), queue: &self.state.queue, index: self.state.index, version: self.queue_version };
             body.extend(sheets::show(sheet, &self.shelves.shown, player, colors));

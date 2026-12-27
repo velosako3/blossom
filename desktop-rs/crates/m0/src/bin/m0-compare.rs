@@ -4,13 +4,19 @@
 //! system rasterises its own way.
 //! Writes `results.md` and, for scenes that aren't identical, the render and a difference map; exits with 1 if a scene fails or is missing.
 
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use blossom_m0::compare::{Difference, MAX_BLOCK_MEAN, MAX_MEAN, MAX_NOTICEABLE_SHARE, NOTICEABLE, Pixels, compare};
 use blossom_m0::covers;
 use blossom_m0::scene::{CARD, Look, Scene};
+use blossom_lyrics::{LyricAlignment, LyricLine, LyricWord};
+use blossom_shell::lyrics::{Lyrics, LyricsPanel};
+use blossom_shell::lyrics::clock::Reading;
+use blossom_shell::model::Message;
 use blossom_ui::background::{Background, STILL_PHASE, phase_at};
 use blossom_ui::color::Rgba;
 use blossom_ui::components::{IconButton, button, chip, media_card, media_row, sidebar_item, slider};
@@ -19,7 +25,7 @@ use blossom_ui::text::surface_props;
 use blossom_ui::icons;
 use blossom_ui::theme::{DARK, DEFAULT_PALETTE, LIGHT, RADIUS_FULL, RADIUS_LARGE};
 use blossom_ui::tree::{Theme, Tree};
-use blossom_ui::view::{Overlay, View, column, row};
+use blossom_ui::view::{Kind, Overlay, View, column, row};
 use skia_safe::{Canvas, Data, EncodedImageFormat, Image, ImageInfo, Paint, PaintStyle, Point, Rect, surfaces};
 
 const QUALITIES: [(Quality, &str); 3] = [(Quality::Off, "off"), (Quality::Reduced, "reduced"), (Quality::Full, "full")];
@@ -186,6 +192,99 @@ fn check_controls(report: &mut Report) {
     }
 }
 
+/// A song of `reference/lyrics`, read as the Kotlin test does.
+fn song(folder: &Path, name: &str) -> Vec<LyricLine> {
+    let path = folder.join(format!("{name}.txt"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let line = |time: Option<i64>, words: &[&str]| {
+        let mut text = Vec::new();
+        let mut timed = Vec::new();
+        for word in words {
+            let (word, at) = word.split_once('@').map_or((*word, None), |(word, at)| (word, at.split_once('-')));
+            text.push(word);
+            if let Some((start, end)) = at {
+                timed.push(LyricWord::new(start.parse().expect("a start"), end.parse().expect("an end"), word));
+            }
+        }
+        let time = time.unwrap_or_else(|| timed[0].start);
+        LyricLine { words: timed, ..LyricLine::new(time, text.join(" ")) }
+    };
+    let mut lines: Vec<LyricLine> = Vec::new();
+    for row in text.lines() {
+        match &row.split_whitespace().collect::<Vec<_>>()[..] {
+            ["B", words @ ..] => lines.last_mut().expect("a line to answer").background = Some(Box::new(line(None, words))),
+            [time, side, words @ ..] => {
+                let alignment = if *side == "E" { LyricAlignment::End } else { LyricAlignment::Start };
+                lines.push(LyricLine { alignment, ..line(Some(time.parse().expect("a time")), words) });
+            }
+            _ => panic!("{}: {row}", path.display()),
+        }
+    }
+    lines
+}
+
+/// A lyrics scene of the Kotlin test.
+#[derive(Clone, Copy, Default)]
+struct Sung<'a> {
+    song: Option<&'a str>,
+    at: i64,
+    jump: Option<i64>,
+    still: bool,
+    off: bool,
+    looking: bool,
+}
+
+fn check_lyrics(report: &mut Report, folder: &Path) {
+    let moments = [(16, 1), (50, 4), (100, 7), (150, 10), (280, 18), (450, 29), (650, 41)];
+    let once = [(0, 0)];
+    let words = |at| Sung { song: Some("words"), at, ..Default::default() };
+    for at in [0, 3_000, 4_000, 5_000, 5_700, 7_650, 10_000, 14_000, 19_000] {
+        check_sung(report, folder, &format!("words_{at}"), words(at), &once);
+    }
+    check_sung(report, folder, "duet", Sung { song: Some("duet"), at: 8_500, ..Default::default() }, &once);
+    check_sung(report, folder, "plain", Sung { song: Some("plain"), ..Default::default() }, &once);
+    check_sung(report, folder, "still", Sung { still: true, ..words(4_000) }, &once);
+    check_sung(report, folder, "off", Sung { off: true, ..words(4_000) }, &once);
+    check_sung(report, folder, "none", Sung::default(), &once);
+    check_sung(report, folder, "looking", Sung { looking: true, ..Default::default() }, &[(0, 0), (320, 20), (960, 60)]);
+    for (name, from, to) in [("next", 18_600, 21_100), ("gap", 10_500, 11_200), ("back", 27_500, 24_500), ("far", 3_000, 33_100)] {
+        check_sung(report, folder, name, Sung { jump: Some(to), ..words(from) }, &moments);
+    }
+}
+
+fn check_sung(report: &mut Report, folder: &Path, name: &str, scene: Sung, moments: &[(u32, i64)]) {
+    let lyrics = match scene.song {
+        Some(name) => Lyrics::Found(song(folder, name)),
+        None if scene.looking => Lyrics::Looking,
+        None => Lyrics::None,
+    };
+    let reading = Reading { position: scene.at, taken_at: 0.0, jumps: 0, playing: false };
+    let panel = Rc::new(RefCell::new(LyricsPanel::new(lyrics, reading)));
+    let quality = if scene.off { Quality::Off } else { Quality::Full };
+    let theme = Theme { colors: DARK, palette: DEFAULT_PALETTE, quality, reduce_motion: scene.still, scale: 1.0 };
+    let mut tree: Tree<Message> = Tree::new(theme, (412.0, 760.0));
+    tree.show(View::new(Kind::Widget(panel.clone())).fill());
+    let mut frame = 0;
+    let mut advance = |tree: &mut Tree<Message>, frames: i64| {
+        for _ in 0..frames {
+            frame += 1;
+            tree.frame(frame * FRAME_NANOS);
+        }
+    };
+    advance(&mut tree, if scene.looking { 1 } else { 130 });
+    if let Some(jump) = scene.jump {
+        panel.borrow_mut().reading = Reading { position: jump, taken_at: 0.0, jumps: 1, playing: false };
+    }
+    let mut done = 0;
+    for (ms, frames) in moments {
+        advance(&mut tree, frames - done);
+        done = *frames;
+        let image = render((412, 760), |c| tree.draw(c, &|c| _ = c.clear(Rgba::argb(0xFF4A2A5E).skia()), &|_, _| None));
+        let name = if moments.len() > 1 { format!("lyrics_{name}_{ms}ms") } else { format!("lyrics_{name}") };
+        report.check(&name, &image);
+    }
+}
+
 struct Report<'a> {
     reference: &'a Path,
     out: &'a Path,
@@ -260,6 +359,7 @@ fn main() -> ExitCode {
         println!("text: contrast {} gamma {}", surface_props().text_contrast(), surface_props().text_gamma());
         check_controls(&mut report);
         check_m0_scenes(&mut report, covers_dir);
+        check_lyrics(&mut report, &reference.join("../lyrics"));
     }
     report.finish()
 }

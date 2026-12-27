@@ -27,7 +27,11 @@ keyboard shortcuts and the colours of the cover. YouTube Music plays as a guest.
   into the preview's own folder, under a new device ID. The Kotlin app's files are only read.
 - Library page (playlists with search, sort, grid, folders, pins, menus; Liked Songs), playlist page (typing a name and
   description, dragging, multi-select, removing), the sheets and dialogs, playlists in the sidebar, the heart.
-- The full player, without lyrics. Its menu is where songs are added to playlists, as in the Kotlin app.
+- The full player. Its menu is where songs are added to playlists, as in the Kotlin app.
+- Lyrics after 0.4.0: thirteen sources with their formats and timing (`crates/lyrics`), the panel that sings along word
+  by word (`shell/src/lyrics`) beside the page, beside or instead of the cover, and over the whole window; saved in the
+  library. 45 scenes are compared with Compose, all pass. Of the sources only YouTube Music could be asked from the
+  container; the CI job `play` prints what each one answers. Differences: a new song's lyrics open at the top.
 - Settings: theme (also following the system), glass, reduced motion, the system's title bar, autoplay, about. Only what
   does something is shown; the other rows come with what they set. The hint under "Glass effects" says Auto steps down
   when the device can't keep up; that needs the frame budget monitor, which is missing, so Auto is FULL.
@@ -37,7 +41,7 @@ keyboard shortcuts and the colours of the cover. YouTube Music plays as a guest.
 **The real app is just over the limit of 80 MB: the user read 84 MB and 1.5 % of the processor in Task Manager for 0.4.0**
 (0.3.1 had 110 idle and 120 playing). See "Memory of the real app".
 
-Not in it yet: Wrapped, the rest of Settings, Local files, Saved, Import, Unreleased (their pages say they are on their way), lyrics,
+Not in it yet: Wrapped, the rest of Settings, Local files, Saved, Import, Unreleased (their pages say they are on their way),
 sign-in, offline songs, sync, Discord, scrobbling, updates. Also missing in what is there: the fade between pages and of
 the error message, the sliding panel, swiping playlist rows away, long titles that scroll in the full player, narrow
 windows (MediumShell), the frame budget monitor, screen readers, crossfade, gapless, the equalizer, and media keys. When
@@ -50,7 +54,7 @@ It keeps its data in `blossom-preview` instead of `blossom` until it can take ov
 there. `BLOSSOM_DATA_DIR` sets another folder (nothing is copied into it unless `BLOSSOM_IMPORT_DIR` names a Kotlin
 app's folder), `BLOSSOM_LOG=1` prints a line of state every second.
 
-Next step: the user's reading for 0.4.0 and the `memory=` lines of their log, then lyrics (about 7,000 lines of Kotlin: providers, clock, panel), crossfade
+Next step: the user's reading for 0.4.0 and the `memory=` lines of their log, then crossfade
 and the equalizer with their settings.
 
 ## Memory of the real app

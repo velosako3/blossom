@@ -14,7 +14,7 @@ mod ttml;
 mod uncensor;
 
 pub use finder::Finder;
-pub use line::{CharGrowth, GrowingWord, LyricAlignment, LyricLine, LyricSyllable, LyricWord, len16};
+pub use line::{CharGrowth, GrowingWord, LyricAlignment, LyricLine, LyricSyllable, LyricWord, is_section_header, len16};
 pub use local::parse as parse_local;
 
 use blossom_sources::{SourceKind, Track, TrackId};

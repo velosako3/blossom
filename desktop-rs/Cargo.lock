@@ -220,6 +220,7 @@ dependencies = [
  "arboard",
  "blossom-audio",
  "blossom-library",
+ "blossom-lyrics",
  "blossom-player",
  "blossom-shell",
  "blossom-sources",
@@ -276,6 +277,7 @@ name = "blossom-m0"
 version = "0.4.0"
 dependencies = [
  "blossom-audio",
+ "blossom-lyrics",
  "blossom-shell",
  "blossom-ui",
  "blossom-window",
@@ -299,8 +301,10 @@ name = "blossom-shell"
 version = "0.4.0"
 dependencies = [
  "blossom-library",
+ "blossom-lyrics",
  "blossom-sources",
  "blossom-ui",
+ "skia-safe",
 ]
 
 [[package]]

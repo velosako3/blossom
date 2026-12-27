@@ -78,6 +78,46 @@ pub struct Library {
     clock: HybridClock,
 }
 
+/// The table `lyrics_cache`, over a connection of its own: lyrics are looked up away from the library's thread.
+///
+/// Every `generation` of the app looks each song up again once, so that a lookup that was put right isn't hidden behind
+/// what a broken one saved.
+pub struct LyricsCache {
+    db: Connection,
+    generation: &'static str,
+}
+
+impl LyricsCache {
+    /// The library itself has to have been opened before.
+    pub fn open(path: &Path, generation: &'static str) -> Result<Self> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        db.busy_timeout(Duration::from_secs(10))?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        Ok(Self { db, generation })
+    }
+
+    fn key(&self, id: &TrackId) -> String {
+        format!("{}:{}", self.generation, id.as_str())
+    }
+
+    /// What was stored, or nothing for "none found", and when, in Unix milliseconds.
+    pub fn get(&self, id: &TrackId) -> Result<Option<(Option<String>, i64)>> {
+        let query = "SELECT json, fetched_at FROM lyrics_cache WHERE track_id = ?";
+        Ok(self.db.query_row(query, [self.key(id)], |row| Ok((row.get(0)?, row.get(1)?))).optional()?)
+    }
+
+    pub fn put(&self, id: &TrackId, json: Option<&str>, at: i64) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO lyrics_cache(track_id, json, fetched_at) VALUES (?, ?, ?)", params![self.key(id), json, at])?;
+        Ok(())
+    }
+
+    /// Drops what other generations saved: it is never read again.
+    pub fn prune(&self) -> Result<()> {
+        self.db.execute("DELETE FROM lyrics_cache WHERE track_id NOT LIKE ?", [format!("{}:%", self.generation)])?;
+        Ok(())
+    }
+}
+
 /// Copies the database of another app, which may be running, to `to`.
 pub fn copy(from: &Path, to: &Path) -> Result<()> {
     let source = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;

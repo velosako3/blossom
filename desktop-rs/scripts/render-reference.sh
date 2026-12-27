@@ -7,6 +7,6 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$here"
 cargo run --quiet -p blossom-m0 --bin m0-fixtures -- out/covers
 cd ..
-BLOSSOM_RS_REFERENCE="$here/reference/compose" BLOSSOM_RS_COVERS="$here/out/covers" \
+BLOSSOM_RS_REFERENCE="$here/reference/compose" BLOSSOM_RS_COVERS="$here/out/covers" BLOSSOM_RS_LYRICS="$here/reference/lyrics" \
   ./gradlew :composeApp:desktopTest --tests '*DesktopRsReferenceTest*' --rerun \
   -x addVlcPlugins -x downloadVlcNatives --max-workers=3

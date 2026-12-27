@@ -22,9 +22,10 @@ use crate::motion::{Animated, BLOSSOM_SPRING, NANOS_PER_MS, Spec};
 use crate::painter::{Icons, switch_thumb};
 use crate::text::{Fonts, Label};
 use crate::theme::{Colors, Palette};
-use crate::view::{Fill, How, Kind, View};
+use crate::view::{Fill, How, Kind, Stage, View};
 pub use edit::Edit;
 pub use input::{Key, Wheel};
+pub(crate) use layout::MANY;
 
 /// Which element this is, from its place in the tree and the keys along the way.
 pub type Id = u64;
@@ -168,6 +169,8 @@ pub struct Tree<M> {
     row_of: Option<Id>,
     /// The time of the last frame.
     now: i64,
+    /// A widget goes on changing.
+    widgets: bool,
     wheel: input::WheelMotion,
     messages: Vec<M>,
     /// Something looks different from the last frame drawn.
@@ -203,6 +206,7 @@ impl<M: Clone> Tree<M> {
             active: true,
             row_of: None,
             now: 0,
+            widgets: false,
             wheel: input::WheelMotion::default(),
             messages: Vec::new(),
             dirty: true,
@@ -435,6 +439,7 @@ impl<M: Clone> Tree<M> {
             }
             self.dirty |= was;
         }
+        self.widgets = false;
         // Compose moves its animations first and starts new ones afterwards.
         self.aim(&root);
         self.root = Some(root);
@@ -442,7 +447,7 @@ impl<M: Clone> Tree<M> {
         for state in self.states.values() {
             moving |= state.running();
         }
-        moving || scrolling || blinking || carrying || holding
+        moving || scrolling || blinking || carrying || holding || self.widgets
     }
 
     fn step_ghosts(&mut self) {
@@ -516,6 +521,12 @@ impl<M: Clone> Tree<M> {
         if let Kind::Spinner { .. } = element.view.kind {
             self.states.entry(id).or_default().since.get_or_insert(self.now);
             self.dirty = true;
+        }
+        if let Kind::Widget(widget) = &element.view.kind {
+            let stage = Stage { now: self.now, size: (element.rect.width(), element.rect.height()), theme: &self.theme, fonts: &self.fonts };
+            let changing = widget.borrow_mut().frame(&stage);
+            self.widgets |= changing;
+            self.dirty |= changing;
         }
         for child in &element.children {
             self.aim(child);

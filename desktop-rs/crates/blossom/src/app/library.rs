@@ -86,7 +86,11 @@ impl App {
             device
         });
         match std::fs::create_dir_all(folder).map_err(Into::into).and_then(|()| Library::open(&path, &device)) {
-            Ok(library) => self.use_library(library, &device),
+            Ok(library) => {
+                super::lyrics::forget_old(&path);
+                self.library_path = Some(path);
+                self.use_library(library, &device);
+            }
             Err(e) => log::line(&format!("no library: {e}")),
         }
     }
@@ -489,7 +493,7 @@ mod tests {
 
     fn app(name: &str) -> (App, Folder) {
         let folder = Folder(std::env::temp_dir().join(format!("blossom-app-{name}-{}", std::process::id())));
-        let mut app = App::new(Properties::open(&folder.0.join("preferences.properties")), true, |_| {});
+        let mut app = App::new(Properties::open(&folder.0.join("preferences.properties")), true, Instant::now(), |_| {});
         std::fs::create_dir_all(&folder.0).unwrap();
         let library = Library::open(&folder.0.join("blossom.db"), "dev").unwrap();
         app.use_library(library, "dev");
@@ -593,7 +597,7 @@ mod tests {
         let preferences = Properties::open(&folder.0.join("preferences.properties"));
         assert!(preferences.get(CHECKPOINT).is_some());
         drop(app);
-        let mut app = App::new(preferences, true, |_| {});
+        let mut app = App::new(preferences, true, Instant::now(), |_| {});
         app.use_library(Library::open(&folder.0.join("blossom.db"), "dev").unwrap(), "dev");
         let plays = app.with_library(|library| library.plays(0, i64::MAX)).unwrap();
         assert!(plays.len() == 1 && plays[0].played_ms > 0 && !plays[0].counted);

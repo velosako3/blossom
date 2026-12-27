@@ -2,6 +2,7 @@
 //! The window's content: what there is to show ([`model`]) and how it looks ([`shell`]).
 
 pub mod library;
+pub mod lyrics;
 pub mod model;
 pub mod player;
 pub mod screens;

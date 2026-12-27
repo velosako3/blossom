@@ -52,13 +52,16 @@ pub struct State {
     pub repeat: Repeat,
     pub volume: f32,
     pub position: Position,
+    /// When the position was that, and how often the song has jumped on purpose: a seek, a skip, another song.
+    pub read_at: Option<Instant>,
+    pub jumps: u64,
     pub error: Option<PlaybackError>,
 }
 
 impl Default for State {
     fn default() -> Self {
         let position = Position::default();
-        Self { queue: Arc::new([]), index: None, playing: false, shuffle: false, repeat: Repeat::Off, volume: 1.0, position, error: None }
+        Self { queue: Arc::new([]), index: None, playing: false, shuffle: false, repeat: Repeat::Off, volume: 1.0, position, read_at: None, jumps: 0, error: None }
     }
 }
 
@@ -133,10 +136,10 @@ impl<E: Engine> Core<E> {
                 self.state.position.buffering = false;
                 self.engine.pause();
             }
-            Command::SeekTo(ms) => self.seek(ms),
+            Command::SeekTo(ms) => self.seek(ms, now),
             Command::Next => self.advance(true, false, now),
             Command::Previous => match self.queue.previous(self.state.position.ms) {
-                Move::Restart => self.seek(0),
+                Move::Restart => self.seek(0, now),
                 Move::To(_) => self.start_over(now),
                 Move::End => {}
             },
@@ -193,7 +196,7 @@ impl<E: Engine> Core<E> {
             }
             Event::Failed { message, .. } => {
                 let Some(track) = self.queue.current().cloned() else { return };
-                self.read_position();
+                self.read_position(now);
                 if self.reresolves < MAX_RERESOLVES {
                     self.reresolves += 1;
                     self.streams.invalidate(&track.id);
@@ -218,11 +221,11 @@ impl<E: Engine> Core<E> {
             return;
         }
         self.next_tick = now + TICK;
-        self.read_position();
+        self.read_position(now);
         self.preload();
     }
 
-    fn read_position(&mut self) {
+    fn read_position(&mut self, now: Instant) {
         let Some(position) = self.engine.position().filter(|_| self.loaded.is_some()) else { return };
         if position.ms > self.state.position.ms {
             // It plays again after a recovery: the next break starts a fresh count.
@@ -230,6 +233,7 @@ impl<E: Engine> Core<E> {
         }
         let duration_ms = if position.duration_ms > 0 { position.duration_ms } else { self.state.position.duration_ms };
         self.state.position = Position { duration_ms, ..position };
+        self.state.read_at = Some(now);
     }
 
     /// Finds the next song's stream as soon as this one plays, so that a skip starts at once.
@@ -246,9 +250,15 @@ impl<E: Engine> Core<E> {
         }
     }
 
-    fn seek(&mut self, ms: i64) {
-        self.state.position.ms = ms;
+    fn seek(&mut self, ms: i64, now: Instant) {
+        self.jump(ms, now);
         self.engine.seek(ms);
+    }
+
+    fn jump(&mut self, ms: i64, now: Instant) {
+        self.state.position.ms = ms;
+        self.state.read_at = Some(now);
+        self.state.jumps += 1;
     }
 
     fn fail(&mut self, message: String) {
@@ -272,7 +282,7 @@ impl<E: Engine> Core<E> {
             return self.start_over(now);
         }
         self.state.playing = false;
-        self.state.position.ms = 0;
+        self.jump(0, now);
         self.engine.pause();
         self.engine.seek(0);
         self.publish();
@@ -294,7 +304,7 @@ impl<E: Engine> Core<E> {
             match self.streams.resolve(&track) {
                 Lookup::Ready(stream) => {
                     self.failures = 0;
-                    self.show(&track, start_ms, false);
+                    self.show(&track, start_ms, false, now);
                     let id = self.engine.load(&stream, start_ms, self.state.playing, self.state.volume);
                     self.loaded = Some((track.id, id));
                     self.next_tick = now;
@@ -303,7 +313,7 @@ impl<E: Engine> Core<E> {
                 Lookup::Failed(message) => {
                     // The song before must not play on under the new one's title.
                     self.engine.pause();
-                    self.show(&track, start_ms, true);
+                    self.show(&track, start_ms, true, now);
                     let Some(delay) = RETRY_DELAYS.get(self.failures as usize) else {
                         self.fail(message);
                         return self.advance(true, true, now);
@@ -324,7 +334,8 @@ impl<E: Engine> Core<E> {
         self.publish();
     }
 
-    fn show(&mut self, track: &Track, ms: i64, buffering: bool) {
+    fn show(&mut self, track: &Track, ms: i64, buffering: bool, now: Instant) {
+        self.jump(ms, now);
         self.state.position = Position { ms, duration_ms: track.duration_ms, buffering };
         self.publish();
     }

@@ -4,9 +4,10 @@
 use blossom_ui::color::Rgba;
 use blossom_ui::components::{IconButton, duration, slider};
 use blossom_ui::icons;
+use blossom_ui::motion::{Easing, Spec};
 use blossom_ui::text::{HEADLINE_SMALL, LABEL_LARGE, LABEL_SMALL, TITLE_MEDIUM};
 use blossom_ui::theme::Colors;
-use blossom_ui::view::{Align, Role, Shadow, View, artwork, column, row, text};
+use blossom_ui::view::{Align, How, Overlay, Role, Shadow, View, artwork, column, row, text};
 
 use crate::model::{Destination, Message, Playback, Repeat, Sheet};
 use crate::strings::nowplaying as np;
@@ -40,8 +41,16 @@ fn seek(playback: &Playback, colors: &Colors) -> View<Message> {
     column(vec![slider(np::NP_SEEK, playback.fraction(), Message::Seeking, Some(Message::Seek)), times.fill_width()]).fill_width().edges(0.0, 12.0, 0.0, 0.0)
 }
 
+/// Where the full player has the lyrics.
+pub enum Sung {
+    /// Half of a wide page.
+    Beside(View<Message>),
+    /// In place of the cover, if the button for that is on.
+    Instead(Option<View<Message>>),
+}
+
 /// `artist` is whose page a click on the names opens.
-pub fn full_player(playback: &Playback, artist: Option<&str>, colors: &Colors) -> View<Message> {
+pub fn full_player(playback: &Playback, artist: Option<&str>, lyrics: Sung, colors: &Colors) -> View<Message> {
     let track = playback.track.as_ref();
     let quiet = colors.on_surface_variant;
     let more = IconButton::new(icons::MORE_HORIZ, np::NP_MORE, colors.on_surface, Message::Show(Sheet::Player)).view();
@@ -65,17 +74,28 @@ pub fn full_player(playback: &Playback, artist: Option<&str>, colors: &Colors) -
         title.push(IconButton::new(glyph, name, tint, Message::ToggleLike).bare().view());
     }
     let queue = IconButton::new(icons::QUEUE_MUSIC, np::NP_QUEUE, quiet, Message::Show(Sheet::Queue)).bare().view();
+    let (beside, cover, words) = match lyrics {
+        Sung::Beside(lyrics) => (Some(lyrics.key(1).weight(1.0).fill_height()), cover, None),
+        Sung::Instead(shown) => {
+            let tint = if shown.is_some() { colors.accent } else { quiet };
+            let toggle = IconButton::new(icons::LYRICS, np::NP_LYRICS, tint, Message::ToggleLyrics).bare().view();
+            // `Crossfade`: each fades over the other.
+            let fade = Spec::Tween { ms: 280, easing: Easing::FAST_OUT_SLOW_IN };
+            let all = Overlay { left: Some(0.0), top: Some(0.0), right: Some(0.0), bottom: Some(0.0) };
+            let (key, view) = shown.map_or((0, row(vec![cover]).main(Align::Center).cross(Align::Center)), |lyrics| (1, row(vec![lyrics])));
+            (None, row(vec![view.key(key).overlay(all).appear(How::Fade, fade, fade)]).fill(), Some(toggle))
+        }
+    };
     let below = column(vec![
         row(title).fill_width().cross(Align::Center),
         seek(playback, colors),
         transport(playback, colors),
-        row(vec![queue]).fill_width().main(Align::End).edges(0.0, 0.0, 0.0, 8.0),
+        row(words.into_iter().chain([row(vec![]).weight(1.0), queue]).collect()).fill_width().edges(0.0, 0.0, 0.0, 8.0),
     ]);
-    column(vec![
-        row(top).fill_width().padding(0.0, 8.0).cross(Align::Center),
+    let player = column(vec![
         row(vec![cover]).fill_width().weight(1.0),
         row(vec![below.weight(1.0).max_width(520.0).edges(0.0, 20.0, 0.0, 0.0)]).fill_width().main(Align::Center),
-    ])
-    .fill()
-    .padding(20.0, 0.0)
+    ]);
+    let halves = [Some(player.key(0).weight(1.0).fill_height()), beside].into_iter().flatten().collect();
+    column(vec![row(top).fill_width().padding(0.0, 8.0).cross(Align::Center), row(halves).gap(32.0).fill_width().weight(1.0)]).fill().padding(20.0, 0.0)
 }

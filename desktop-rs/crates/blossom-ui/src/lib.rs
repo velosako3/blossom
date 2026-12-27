@@ -7,6 +7,7 @@ pub mod color;
 pub mod components;
 pub mod glass;
 pub mod icons;
+pub mod lettering;
 pub mod motion;
 pub mod painter;
 pub mod palette;

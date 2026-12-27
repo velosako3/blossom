@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use blossom_lyrics::{Finder, Lyrics, Query, Unreachable};
 use blossom_player::{Lookup, StreamCache, Streams};
 use blossom_shell::model::SearchTab;
 use blossom_sources::ytm::{AlbumPage, ArtistPage, HomeSection, PlaylistPage, Ytm};
@@ -27,17 +28,23 @@ pub enum Address {
 pub struct Online {
     ytm: Ytm,
     streams: StreamCache,
+    lyrics: Finder,
     /// Go on with similar songs when the queue ends.
     pub autoplay: AtomicBool,
 }
 
 impl Online {
     pub fn new(http: reqwest::blocking::Client) -> Self {
-        Self { ytm: Ytm::new(http), streams: StreamCache::default(), autoplay: AtomicBool::new(true) }
+        let ytm = Ytm::new(http.clone());
+        Self { lyrics: Finder::new(http, ytm.client()), ytm, streams: StreamCache::default(), autoplay: AtomicBool::new(true) }
     }
 
     pub fn home(&self) -> Result<Vec<HomeSection>, Error> {
         self.ytm.home()
+    }
+
+    pub fn lyrics(&self, query: &Query) -> Result<Option<Lyrics>, Unreachable> {
+        self.lyrics.find(query)
     }
 
     pub fn page(&self, address: &Address) -> Result<Page, Error> {

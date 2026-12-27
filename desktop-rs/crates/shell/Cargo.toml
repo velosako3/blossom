@@ -9,5 +9,7 @@ build = "build.rs"
 
 [dependencies]
 blossom-library = { path = "../library" }
+blossom-lyrics = { path = "../lyrics" }
 blossom-sources = { path = "../sources" }
 blossom-ui = { path = "../blossom-ui" }
+skia-safe.workspace = true

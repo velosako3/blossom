@@ -194,6 +194,9 @@ jobs:
       - name: With a song from YouTube, which mostly refuses GitHub's computers
         continue-on-error: true
         run: scripts/try-app.sh target/debug/blossom
+      - name: What each lyrics site answers
+        continue-on-error: true
+        run: cargo test --locked -p blossom-lyrics live -- --ignored --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

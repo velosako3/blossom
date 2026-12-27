@@ -7,7 +7,7 @@ use rusqlite::Connection;
 
 use crate::op::{EntryStatus, Envelope, Hlc, Operation, PlayEvent};
 use crate::testing::{Device, Dice, device, entry, track};
-use crate::{Library, NewEntry, project};
+use crate::{Library, LyricsCache, NewEntry, project};
 
 fn play(n: usize, started_at: i64) -> PlayEvent {
     PlayEvent { id: crate::new_id(), track: track(n), started_at, played_ms: 31_000, counted: true, device_id: "d".into() }
@@ -253,4 +253,25 @@ fn the_kotlin_apps_database_reads_the_same_and_its_operations_write_the_same() {
     assert_eq!(titles, ["Song 2", "Ünï \"code\" 🌸 / \\ \u{1}", "Song 3"]);
     assert_eq!((list.entries[1].confidence, list.entries[2].track.as_ref().unwrap().duration_ms), (Some(0.87), 201_000));
     assert_eq!(kotlin.setting("ui.theme").unwrap().as_deref(), Some("\"DARK\""));
+}
+
+#[test]
+fn saved_lyrics_last_until_the_version_changes() {
+    let folder = std::env::temp_dir().join(format!("blossom-lyrics-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("library.db");
+    drop(Library::open(&path, "a").unwrap());
+    let (one, two) = (track(1).id, track(2).id);
+    let old = LyricsCache::open(&path, "rs-1").unwrap();
+    old.put(&one, Some("{}"), 5).unwrap();
+    old.put(&two, None, 6).unwrap();
+    assert_eq!(old.get(&one).unwrap(), Some((Some("{}".into()), 5)));
+    assert_eq!(old.get(&two).unwrap(), Some((None, 6)), "none found is an answer too");
+    let new = LyricsCache::open(&path, "rs-2").unwrap();
+    assert_eq!(new.get(&one).unwrap(), None);
+    new.put(&two, Some("[]"), 7).unwrap();
+    new.prune().unwrap();
+    assert_eq!((old.get(&one).unwrap(), new.get(&two).unwrap()), (None, Some((Some("[]".into()), 7))));
+    drop((old, new));
+    std::fs::remove_dir_all(folder).unwrap();
 }

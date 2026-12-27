@@ -85,6 +85,11 @@ impl Ytm {
         Self { streams: Arc::new(Streams::new(http, client.clone())), client }
     }
 
+    /// For what else asks YouTube Music: the lyrics.
+    pub fn client(&self) -> Arc<Client> {
+        self.client.clone()
+    }
+
     pub fn search(&self, query: &str, filter: SearchFilter) -> Result<SearchResults, Error> {
         let response = self.client.search(query, Some(params(filter)))?;
         Ok(match filter {

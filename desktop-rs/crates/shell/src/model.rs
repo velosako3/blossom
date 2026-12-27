@@ -327,6 +327,10 @@ pub enum Message {
     Go(Page),
     TogglePanel(Panel),
     ShowPanel(Panel),
+    /// Shows the lyrics over everything, or no longer.
+    FullScreenLyrics(bool),
+    /// In a narrow full player: the lyrics in place of the cover, or the cover again.
+    ToggleLyrics,
     /// Play if paused, pause if playing.
     PlayPause,
     Previous,
@@ -338,6 +342,8 @@ pub enum Message {
     Seeking(f32),
     /// The seek bar was let go.
     Seek,
+    /// A line of the lyrics: its time, in milliseconds.
+    SeekTo(i64),
     Volume(f32),
     OpenNowPlaying,
     /// A song of the queue, by its place.

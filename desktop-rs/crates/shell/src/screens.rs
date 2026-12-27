@@ -307,11 +307,6 @@ pub fn queue(tracks: &Arc<[sources::Track]>, current: Option<usize>, version: u6
     column(vec![title, View::new(Kind::Lazy(lazy)).fill()])
 }
 
-/// The panel of the lyrics until there are any.
-pub fn no_lyrics(colors: &Colors) -> View<Message> {
-    at(16.0, 16.0, 16.0, 16.0, text(app::PLACEHOLDER_COMING, BODY_LARGE, colors.on_surface_variant))
-}
-
 /// `PlaybackErrorBanner`: over everything, 48 dp from the top.
 pub fn error_banner(title: &str, colors: &Colors) -> View<Message> {
     let pill = row(vec![centered(fill(np::NP_FAILED, &[&title]), BODY_MEDIUM, colors.on_surface)]).max_width(480.0).padding(20.0, 12.0).glass(RADIUS_FULL, false);

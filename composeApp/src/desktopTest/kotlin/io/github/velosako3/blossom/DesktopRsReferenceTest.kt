@@ -8,12 +8,14 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -75,6 +77,13 @@ import io.github.velosako3.blossom.core.player.BlossomPlayer
 import io.github.velosako3.blossom.core.player.PlaybackProgress
 import io.github.velosako3.blossom.core.player.PlaybackState
 import io.github.velosako3.blossom.core.player.RepeatMode
+import io.github.velosako3.blossom.feature.lyrics.providers.LyricAlignment
+import io.github.velosako3.blossom.feature.lyrics.providers.LyricLine
+import io.github.velosako3.blossom.feature.lyrics.providers.LyricWord
+import io.github.velosako3.blossom.feature.lyrics.ui.panel.PLAYER_GUTTER
+import io.github.velosako3.blossom.feature.lyrics.ui.panel.PlaybackPosition
+import io.github.velosako3.blossom.feature.lyrics.ui.panel.PlayerSettings
+import io.github.velosako3.blossom.feature.lyrics.ui.panel.SyncedLyricsPanel
 import io.github.velosako3.blossom.feature.nowplaying.PlayerBar
 import io.github.velosako3.blossom.navigation.Navigator
 import io.github.velosako3.blossom.shell.ExpandedShell
@@ -264,6 +273,71 @@ class DesktopRsReferenceTest {
                 MediaCard("A title long enough for two lines", "Frank Ocean", null, {}, Modifier.offset(30.dp, 220.dp))
             }
         }
+    }
+
+    /** A song of `desktop-rs/reference/lyrics`: a line's time and side with its words, `B` before the line that answers it. */
+    private fun song(name: String): List<LyricLine> {
+        val lines = mutableListOf<LyricLine>()
+        fun line(time: Long?, rest: List<String>): LyricLine {
+            val words = rest.map { it.substringBefore('@') to it.substringAfter('@', "").split('-') }
+            val timed = words.filter { it.second.size == 2 }.map { (word, at) -> LyricWord(at[0].toLong(), at[1].toLong(), word) }
+            return LyricLine(time ?: timed.first().startMs, words.joinToString(" ") { it.first }, timed)
+        }
+        for (row in File(System.getenv("BLOSSOM_RS_LYRICS"), "$name.txt").readLines()) {
+            val parts = row.split(' ').filter { it.isNotEmpty() }
+            if (parts[0] == "B") {
+                lines += lines.removeLast().copy(background = line(null, parts.drop(1)))
+            } else {
+                lines += line(parts[0].toLong(), parts.drop(2)).copy(alignment = if (parts[1] == "E") LyricAlignment.End else LyricAlignment.Start)
+            }
+        }
+        return lines
+    }
+
+    /**
+     * The lyrics. The song is paused at a time, so that the frames don't depend on the clock of the machine; the
+     * handovers from one line to the next are jumps while it is paused. `m0-compare` replays the same.
+     */
+    @Test fun lyrics() {
+        if (out == null) return
+        fun scene(name: String, song: String?, at: Long, jump: Long? = null, moments: List<Pair<Int, Int>> = listOf(0 to 0), still: Boolean = false, off: Boolean = false, looking: Boolean = false) =
+            runDesktopComposeUiTest(412, 760) {
+                mainClock.autoAdvance = false
+                PlayerSettings.reduceAnimation.value = still
+                PlayerSettings.reduceDynamicBlur.value = off
+                val position = PlaybackPosition().apply { report(at, 1, false) }
+                val lines = song?.let(::song).orEmpty()
+                setContent {
+                    BlossomTheme(darkTheme = true, palette = ArtworkPalette.Default, glassQuality = if (off) GlassQuality.OFF else GlassQuality.FULL, reduceMotion = still) {
+                        Box(Modifier.fillMaxSize().background(Color(0xFF4A2A5E))) {
+                            SyncedLyricsPanel(lines, "song", position, looking = looking, isPlaying = false, onSeekToLine = {}, modifier = Modifier.fillMaxSize().padding(horizontal = PLAYER_GUTTER))
+                        }
+                    }
+                }
+                mainClock.advanceTimeByFrame()
+                if (!looking) repeat(20) { mainClock.advanceTimeBy(100) }
+                if (jump != null) runOnUiThread { position.seeks++; position.report(jump, 2, false) }
+                var frame = 0
+                for ((ms, frames) in moments) {
+                    while (frame < frames) { mainClock.advanceTimeByFrame(); frame++ }
+                    save("lyrics_$name" + if (moments.size > 1) "_${ms}ms" else "")
+                }
+            }
+        // Not at 0 ms: between two frames the words already read the new time while everything around them has the old.
+        val moments = listOf(16 to 1, 50 to 4, 100 to 7, 150 to 10, 280 to 18, 450 to 29, 650 to 41)
+        for (at in listOf(0L, 3_000, 4_000, 5_000, 5_700, 7_650, 10_000, 14_000, 19_000)) scene("words_$at", "words", at)
+        scene("duet", "duet", 8_500)
+        scene("plain", "plain", 0)
+        scene("still", "words", 4_000, still = true)
+        scene("off", "words", 4_000, off = true)
+        scene("none", null, 0)
+        scene("looking", null, 0, moments = listOf(0 to 0, 320 to 20, 960 to 60), looking = true)
+        scene("next", "words", 18_600, jump = 21_100, moments = moments)
+        scene("gap", "words", 10_500, jump = 11_200, moments = moments)
+        scene("back", "words", 27_500, jump = 24_500, moments = moments)
+        scene("far", "words", 3_000, jump = 33_100, moments = moments)
+        PlayerSettings.reduceAnimation.value = false
+        PlayerSettings.reduceDynamicBlur.value = false
     }
 
     /** Values of Compose's own animations, floats as their bits, for the tests of `desktop-rs/crates/blossom-ui/src/motion.rs`. */

@@ -212,6 +212,7 @@ impl Main {
             scale: window.scale_factor() as f32,
         };
         self.app.maximized = window.is_maximized();
+        self.app.size = (size.width as f32 / theme.scale, size.height as f32 / theme.scale);
         let mut tree = Tree::new(theme, (size.width as f32, size.height as f32));
         tree.show(self.app.view());
         self.shown = Some(Shown {
@@ -449,6 +450,8 @@ impl Main {
         shown.renderer.resize()?;
         shown.tree.resize((size.width as f32, size.height as f32));
         self.app.maximized = shown.renderer.window().is_maximized();
+        let scale = shown.tree.theme().scale;
+        self.app.size = (size.width as f32 / scale, size.height as f32 / scale);
         self.save_at = Some(Instant::now() + REST);
         self.changed = true;
         Ok(())
@@ -462,7 +465,9 @@ impl Main {
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 if let Some(shown) = &mut self.shown {
                     let theme = *shown.tree.theme();
-                    shown.tree.set_theme(Theme { scale: scale_factor as f32, ..theme });
+                    let (scale, size) = (scale_factor as f32, shown.renderer.window().inner_size());
+                    shown.tree.set_theme(Theme { scale, ..theme });
+                    self.app.size = (size.width as f32 / scale, size.height as f32 / scale);
                     self.changed = true;
                 }
             }
@@ -612,7 +617,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let saved = SavedWindow::load(&window_file);
     let event_loop = EventLoop::with_user_event().build()?;
     let send = event_loop.create_proxy();
-    let app = App::new(file("preferences.properties"), saved.system_title_bar, move |event| _ = send.send_event(event));
+    let started = Instant::now();
+    let app = App::new(file("preferences.properties"), saved.system_title_bar, started, move |event| _ = send.send_event(event));
     let mut main = Main {
         app,
         data,
@@ -624,7 +630,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         pointer: Pointer { at: PhysicalPosition::new(-1.0, -1.0), on_title_bar: None, clicks: 0, last_click: None },
         held: ModifiersState::empty(),
         clipboard: SystemClipboard(None),
-        started: Instant::now(),
+        started,
         changed: false,
         log_at: std::env::var_os("BLOSSOM_LOG").map(|_| Instant::now()),
         frames: 0,

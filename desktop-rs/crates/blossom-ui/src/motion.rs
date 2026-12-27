@@ -20,6 +20,8 @@ pub enum Spec {
     /// `damping` above 0 and at most 1.
     Spring { damping: f32, stiffness: f32 },
     Tween { ms: u32, easing: Easing },
+    /// A tween that starts after a while.
+    Late { wait: u32, ms: u32, easing: Easing },
     Snap,
 }
 
@@ -38,6 +40,7 @@ impl Spec {
                 spring_duration(stiffness as f64, damping as f64, (velocity / THRESHOLD) as f64, ((from - to) / THRESHOLD) as f64)
             }
             Spec::Tween { ms, .. } => ms as i64,
+            Spec::Late { wait, ms, .. } => (wait + ms) as i64,
             Spec::Snap => 0,
         }
     }
@@ -57,6 +60,7 @@ impl Spec {
                 let speed = if time == 0 { velocity } else { (value(time) - value(time - NANOS_PER_MS)) * 1000.0 };
                 (value(nanos), speed)
             }
+            Spec::Late { wait, ms, easing } => Spec::Tween { ms, easing }.at((nanos - wait as i64 * NANOS_PER_MS).max(0), from, to, velocity),
             Spec::Snap => (to, 0.0),
         }
     }
@@ -314,6 +318,11 @@ impl<T: Animate> Animated<T> {
         let duration = (0..4).map(|i| spec.duration(from[i], to[i], velocity[i])).max().unwrap_or(0) * NANOS_PER_MS;
         let started = self.run.and_then(|run| run.last_frame);
         self.run = Some(Run { from, to, velocity, spec, duration, started, last_frame: started });
+    }
+
+    /// Counts from another value, keeping the speed: `AnimationState.copy(value)`.
+    pub fn count_from(&mut self, value: T) {
+        (self.value, self.target) = (value, value);
     }
 
     /// Moves on to the frame at `now`. True while there is more to come.
