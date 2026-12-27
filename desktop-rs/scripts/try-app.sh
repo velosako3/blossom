@@ -4,8 +4,10 @@
 # card is given. Needs the network (YouTube Music and *.googlevideo.com), Xvfb, openbox, xdotool, ImageMagick, and
 # PulseAudio with its ALSA plugin.
 #   scripts/try-app.sh PROGRAM [FOLDER FOR SCREENSHOTS AND LOGS]
+# With TRACK=file.webm and SERVER=path/to/m0-server every song is that file, which a debug build of the app accepts:
+# all but YouTube's audio servers is then real.
 set -euo pipefail
-program=$(realpath "$1")
+program=$(realpath "$1") server=$(realpath "${SERVER:-/}") track=$(realpath "${TRACK:-/}")
 out=$(realpath -m "${2:-out/try-app}")
 mkdir -p "$out"
 out=$(mktemp -d "$out/run-XXXXXX")
@@ -23,12 +25,17 @@ printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' >"$out/.asou
 sleep 2
 run openbox
 run parec --device=speaker.monitor --format=s16le --rate=48000 --channels=2
+if [ -n "${TRACK:-}" ]; then
+  mkdir "$out/none"
+  run "$server" "$out/none" "$track" 8793
+  export BLOSSOM_TEST_STREAM=http://127.0.0.1:8793/audio
+fi
 "$program" >"$out/app.log" 2>"$out/app.err" & started+=($!) app=$!
 
 fail() { echo "FAILED: $1"; tail -3 "$out/app.log"; cat "$out/app.err"; exit 1; }
 until window=$(xdotool search --name '^blossom$' 2>/dev/null | tail -1) && [ -n "$window" ]; do sleep 0.5; [ $((++tries)) -lt 40 ] || fail 'no window'; done
 sleep 5
-shot() { import -window "$window" "$out/$1.png"; }
+shot() { import -window root "$out/$1.png" || true; }
 shot home
 xdotool windowactivate --sync "$window" key ctrl+f
 xdotool type --delay 40 "daft punk get lucky"
@@ -51,8 +58,9 @@ samples = array.array("h", sys.stdin.buffer.read())
 loudness = (sum(s * s for s in samples) / max(len(samples), 1)) ** 0.5
 print(f"played, loudness {loudness:.0f} of 32767")
 sys.exit(loudness < 50)' || fail 'it played silence'
-xdotool key space; sleep 1; a=$(tail -1 "$out/app.log"); sleep 2; b=$(tail -1 "$out/app.log")
-grep -q playing=false <<<"$b" || fail 'the space bar did not pause it'
+# Not with the space bar: the song just clicked has the keyboard, and would start over.
+xdotool mousemove --window "$window" 640 730 click 1; sleep 3; a=$(tail -1 "$out/app.log"); sleep 2; b=$(tail -1 "$out/app.log")
+grep -q playing=false <<<"$b" || fail 'the button did not pause it'
 [ "${a#*position=}" = "${b#*position=}" ] || fail 'it moved on while paused'
 xdotool mousemove --window "$window" 1254 20 click 1
 for _ in $(seq 20); do kill -0 "$app" 2>/dev/null || { echo 'ok: found, played, paused and closed'; exit 0; }; sleep 0.5; done

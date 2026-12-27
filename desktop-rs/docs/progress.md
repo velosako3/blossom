@@ -59,6 +59,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 scripts/compare.sh                    # Rust against the committed Compose references, writes results/
 scripts/measure.sh --long --4k        # Linux: RAM, start-up, frame times
 scripts/try-app.sh target/fast/blossom  # searches, clicks a song, listens to what reaches the sound card
+SERVER=target/debug/m0-server TRACK=crates/m0/data/loop.webm scripts/try-app.sh target/debug/blossom  # without YouTube
 scripts/render-reference.sh           # re-renders reference/compose (Gradle, about 3 minutes)
 scripts/render-window-reference.sh    # re-captures reference/compose-gl from a real Compose window
 ```
@@ -88,11 +89,17 @@ and no 8x8 block averages above 2.3. The threshold was set before the first comp
   button's thin rim differently from its CPU one. The Compose window does the same, which is why it has its own
   references.
 
-## Playback in the container
+## Playback
 
-`*.googlevideo.com`, where YouTube's audio comes from, is closed to the container, so no real song has played here. The
-player, the voice and the decoder are tested with local files and fake streams. The workflow's `play` job runs
-`try-app.sh` on a GitHub runner, where that address is open, but YouTube refuses some songs to data centres.
+No real song has played yet anywhere it could be observed. `*.googlevideo.com`, where YouTube's audio comes from, is
+closed to the container, and YouTube answers every song from a GitHub runner with "Sign in to confirm you're not a bot".
+
+Everything after YouTube's answer has been run: `try-app.sh` with `TRACK` and `SERVER` plays a local WebM through the real
+app into PulseAudio's null sink, and what arrives there is sound, not silence. Pausing and closing work as well.
+
+- Through PulseAudio's ALSA plugin the position starts to move 1 to 2 seconds late, so pausing is heard late too: the
+  plugin's default buffer is long. To be fixed by asking for a short one. Windows hasn't been measured.
+- As in the Kotlin app, a clicked song keeps the keyboard, so Space right after the click starts it over.
 
 ## Measurements in the container
 

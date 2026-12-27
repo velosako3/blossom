@@ -19,3 +19,6 @@ blossom-window = { path = "../window" }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls", "http2"] }
 skia-safe.workspace = true
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }

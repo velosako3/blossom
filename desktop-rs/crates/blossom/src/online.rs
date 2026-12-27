@@ -61,6 +61,11 @@ impl Online {
 
 impl Streams for Online {
     fn resolve(&self, track: &Track) -> Lookup {
+        // For scripts/try-app.sh where YouTube doesn't answer. Not in a release.
+        #[cfg(debug_assertions)]
+        if let Ok(url) = std::env::var("BLOSSOM_TEST_STREAM") {
+            return Lookup::Ready(blossom_sources::StreamInfo { url, headers: Vec::new(), mime_type: "audio/webm".into(), bitrate_kbps: None, expires_at: None });
+        }
         let found = self.streams.resolve(&track.id, || self.ytm.stream(&track.id, AudioQuality::High));
         if let Lookup::Unavailable(why) | Lookup::Failed(why) = &found {
             log::line(&format!("no stream for {}: {why}", track.id.as_str()));
