@@ -146,7 +146,8 @@ jobs:
           # A plain start, as by double click: it must be up, load the home page with its covers, and close when asked.
           $env:BLOSSOM_LOG = '1'
           $app = Start-Process "$folder\blossom.exe" -PassThru -RedirectStandardOutput start.log -RedirectStandardError start.err
-          Start-Sleep 20
+          # The app writes down what its memory goes to after 20 seconds.
+          Start-Sleep 26
           Get-Content start.err
           Get-Content start.log -Tail 3
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing

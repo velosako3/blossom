@@ -21,7 +21,7 @@ blossom-m0 [--base URL] [options]
   --scroll DP         start scrolled
   --backend B         gl (default) or raster
   --cover-cache-mb N  limit for covers (default 8)
-  --gpu-cache-mb N    limit for Skia's own GPU resources (default 24)
+  --gpu-cache-mb N    limit for Skia's own GPU resources (default: from the window)
   --log-every S       print statistics every S seconds
   --screenshot FILE   save a PNG once all covers in view have loaded, then quit
   --exit-after S      quit after S seconds";
@@ -46,7 +46,7 @@ pub struct Options {
     pub scroll: f32,
     pub backend: Backend,
     pub cover_cache: usize,
-    pub gpu_cache: usize,
+    pub gpu_cache: Option<usize>,
     pub log_every: Option<Duration>,
     pub screenshot: Option<PathBuf>,
     pub exit_after: Option<Duration>,
@@ -68,7 +68,7 @@ impl Options {
             scroll: 0.0,
             backend: Backend::Gl,
             cover_cache: 8 * MB,
-            gpu_cache: 24 * MB,
+            gpu_cache: None,
             log_every: None,
             screenshot: None,
             exit_after: None,
@@ -111,7 +111,7 @@ impl Options {
                     }
                 }
                 "--cover-cache-mb" => options.cover_cache = number::<usize>(&value()?)? * MB,
-                "--gpu-cache-mb" => options.gpu_cache = number::<usize>(&value()?)? * MB,
+                "--gpu-cache-mb" => options.gpu_cache = Some(number::<usize>(&value()?)? * MB),
                 "--log-every" => options.log_every = Some(Duration::from_secs(number(&value()?)?)),
                 "--screenshot" => options.screenshot = Some(value()?.into()),
                 "--exit-after" => options.exit_after = Some(Duration::from_secs(number(&value()?)?)),

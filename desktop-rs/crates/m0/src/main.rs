@@ -230,7 +230,7 @@ impl App {
 
     fn log(&mut self) {
         let mb = |bytes: usize| bytes as f32 / 1024.0 / 1024.0;
-        let gpu = self.running.as_ref().map_or(0, |r| r.renderer.gpu_cache_bytes());
+        let gpu = self.running.as_ref().map_or(0, |r| r.renderer.gpu_cache().0);
         println!(
             "t={:.0}s frames={} drawing: {}; between: {}; skia_gpu={:.1}MB fonts={:.1}MB skia_cpu={:.1}MB covers={:.1}MB loaded={} failed={} audio={:?}",
             process::age().unwrap_or_default().as_secs_f32(),

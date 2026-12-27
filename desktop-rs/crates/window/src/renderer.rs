@@ -5,6 +5,7 @@ use std::error::Error;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use glutin::config::{ConfigTemplateBuilder, GlConfig};
 use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext};
@@ -14,6 +15,7 @@ use glutin_winit::{DisplayBuilder, GlWindow};
 use blossom_ui::text::surface_props;
 use skia_safe::gpu::{self, Budgeted, DirectContext, Mipmapped, SurfaceOrigin, ganesh};
 use skia_safe::{Canvas, ColorType, Image, ImageInfo, Surface, surfaces};
+use winit::dpi::PhysicalSize;
 use winit::event_loop::ActiveEventLoop;
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Window, WindowAttributes};
@@ -21,6 +23,17 @@ use winit::window::{Window, WindowAttributes};
 const GL_RGBA8: u32 = 0x8058;
 /// Glyphs on the GPU; the default is 8 MB.
 const GLYPH_ATLAS: usize = 2 * 1024 * 1024;
+const MB: usize = 1024 * 1024;
+/// What a frame has not used for this long is let go.
+const UNUSED: Duration = Duration::from_secs(5);
+
+/// The most Skia may keep on the graphics card for a window of this size: about 37 MB are in use at 1920x1080. Too little is
+/// far worse than too much. A cache that can't hold a frame makes every texture anew in every frame, and the driver keeps
+/// tens of megabytes of main memory for those it has yet to delete.
+fn cache_limit(size: PhysicalSize<u32>) -> usize {
+    let screens = size.width as f32 * size.height as f32 / (1920.0 * 1080.0);
+    (64.0 * screens.max(1.0)) as usize * MB
+}
 
 pub enum Renderer {
     Gl(Box<Gl>),
@@ -36,6 +49,9 @@ pub struct Gl {
     stencil: usize,
     /// What the driver calls itself.
     name: String,
+    /// None: from the size of the window.
+    cache: Option<usize>,
+    tidied: Instant,
     window: Rc<Window>,
 }
 
@@ -53,7 +69,7 @@ pub struct Raster {
 }
 
 impl Renderer {
-    pub fn gl(event_loop: &ActiveEventLoop, attributes: WindowAttributes, cache: usize) -> Result<Self, Box<dyn Error>> {
+    pub fn gl(event_loop: &ActiveEventLoop, attributes: WindowAttributes, cache: Option<usize>) -> Result<Self, Box<dyn Error>> {
         let template = ConfigTemplateBuilder::new().with_alpha_size(8).with_depth_size(0).with_stencil_size(8);
         let (window, config) = DisplayBuilder::new().with_window_attributes(Some(attributes)).build(event_loop, template, |configs| {
             configs.min_by_key(|c| (c.num_samples(), c.depth_size(), c.stencil_size())).expect("an OpenGL configuration")
@@ -82,10 +98,10 @@ impl Renderer {
         // Analytic anti-aliasing everywhere; multisampled targets would take four times the memory.
         options.internal_multisample_count = 0;
         let mut skia = gpu::direct_contexts::make_gl(interface, &options).ok_or("Skia found no usable OpenGL")?;
-        skia.set_resource_cache_limit(cache);
+        skia.set_resource_cache_limit(cache.unwrap_or_else(|| cache_limit(window.inner_size())));
         let stencil = config.stencil_size() as usize;
         let target = target(&mut skia, &window, stencil)?;
-        Ok(Self::Gl(Box::new(Gl { target, skia, surface, context, stencil, name, window })))
+        Ok(Self::Gl(Box::new(Gl { target, skia, surface, context, stencil, name, cache, tidied: Instant::now(), window })))
     }
 
     pub fn raster(event_loop: &ActiveEventLoop, attributes: WindowAttributes) -> Result<Self, Box<dyn Error>> {
@@ -115,6 +131,7 @@ impl Renderer {
             Self::Gl(gl) => {
                 gl.window.resize_surface(&gl.surface, &gl.context);
                 gl.target = target(&mut gl.skia, &gl.window, gl.stencil)?;
+                gl.skia.set_resource_cache_limit(gl.cache.unwrap_or_else(|| cache_limit(gl.window.inner_size())));
                 Ok(())
             }
             Self::Raster(raster) => resize_raster(&mut raster.surface, &raster.window),
@@ -137,6 +154,10 @@ impl Renderer {
                 gl.skia.flush_and_submit();
                 gl.window.pre_present_notify();
                 gl.surface.swap_buffers(&gl.context)?;
+                if gl.tidied.elapsed() > Duration::from_secs(1) {
+                    gl.tidied = Instant::now();
+                    gl.skia.perform_deferred_cleanup(UNUSED, None);
+                }
             }
             Self::Raster(raster) => {
                 let size = raster.window.inner_size();
@@ -170,11 +191,14 @@ impl Renderer {
         }
     }
 
-    /// Bytes in Skia's GPU cache, uploaded covers not included.
-    pub fn gpu_cache_bytes(&self) -> usize {
+    /// Bytes in Skia's GPU cache, uploaded covers not included, and how many things they are.
+    pub fn gpu_cache(&self) -> (usize, usize) {
         match self {
-            Self::Gl(gl) => gl.skia.resource_cache_usage().resource_bytes,
-            Self::Raster(_) => 0,
+            Self::Gl(gl) => {
+                let usage = gl.skia.resource_cache_usage();
+                (usage.resource_bytes, usage.resource_count)
+            }
+            Self::Raster(_) => (0, 0),
         }
     }
 }

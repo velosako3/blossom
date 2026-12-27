@@ -19,7 +19,7 @@ use blossom_ui::color::Rgba;
 use blossom_ui::motion::{Animated, Easing, Spec};
 use blossom_ui::theme::{DEFAULT_PALETTE, Palette};
 use blossom_ui::tree::{Theme, Tree, Wheel};
-use blossom_window::process;
+use blossom_window::{memory, process};
 use blossom_window::renderer::Renderer;
 use files::{MIN_SIZE, Properties, SavedWindow};
 use skia_safe::{AlphaType, ColorType, Data, FilterMode, Image, ImageInfo, MipmapMode, SamplingOptions};
@@ -30,12 +30,12 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::ModifiersState;
 use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowAttributes, WindowId};
 
-/// Skia's cache on the graphics card.
-const GPU_CACHE: usize = 24 * 1024 * 1024;
 /// The edge of the undecorated window that resizes it, in dp.
 const BORDER: f64 = 8.0;
 /// The window's place is written down once it has rested this long.
 const REST: Duration = Duration::from_millis(500);
+/// When the log gets a line on what the memory goes to, in seconds after the start.
+const MEMORY_REPORTS: [u64; 5] = [20, 60, 300, 900, 1_800];
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// How far apart two clicks can be, and how far a press may wander before it moves the window, in dp.
 const NEAR: f64 = 4.0;
@@ -133,6 +133,8 @@ struct Main {
     /// Print a line a second with what is going on.
     log_at: Option<Instant>,
     frames: u32,
+    /// How many of [`MEMORY_REPORTS`] have been written.
+    reports: usize,
 }
 
 fn window_icon() -> Option<Icon> {
@@ -178,7 +180,7 @@ impl Main {
     }
 
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
-        let renderer = Renderer::gl(event_loop, self.attributes(event_loop), GPU_CACHE).or_else(|e| {
+        let renderer = Renderer::gl(event_loop, self.attributes(event_loop), None).or_else(|e| {
             log::line(&format!("no OpenGL, drawing on the processor: {e}"));
             Renderer::raster(event_loop, self.attributes(event_loop))
         })?;
@@ -534,8 +536,15 @@ impl ApplicationHandler<Event> for Main {
             self.save_window();
         }
         if self.log_at.is_some_and(|at| now >= at) {
-            println!("frames={} {}", std::mem::take(&mut self.frames), self.app.status());
+            let (bytes, count) = self.shown.as_ref().map_or((0, 0), |shown| shown.renderer.gpu_cache());
+            println!("frames={} gpu={}KB/{count} {}", std::mem::take(&mut self.frames), bytes / 1024, self.app.status());
             self.log_at = Some(now + Duration::from_secs(1));
+        }
+        let mut report_at = MEMORY_REPORTS.get(self.reports).map(|after| self.started + Duration::from_secs(*after));
+        if report_at.is_some_and(|at| now >= at) {
+            log::line(&format!("{} | {}", memory::report(), self.app.status()));
+            self.reports += 1;
+            report_at = None;
         }
         let next_frame = self.shown.as_ref().filter(|shown| shown.animating && shown.visible).map(|shown| shown.last_frame + shown.pace);
         if let (Some(at), Some(shown)) = (next_frame, &self.shown)
@@ -543,7 +552,7 @@ impl ApplicationHandler<Event> for Main {
         {
             shown.renderer.window().request_redraw();
         }
-        let next = [self.app.wakes_at(), self.save_at, self.log_at, next_frame.filter(|at| now < *at)].into_iter().flatten().min();
+        let next = [self.app.wakes_at(), self.save_at, self.log_at, report_at, next_frame.filter(|at| now < *at)].into_iter().flatten().min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
@@ -574,6 +583,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         changed: false,
         log_at: std::env::var_os("BLOSSOM_LOG").map(|_| Instant::now()),
         frames: 0,
+        reports: 0,
     };
     event_loop.run_app(&mut main)?;
     Ok(())

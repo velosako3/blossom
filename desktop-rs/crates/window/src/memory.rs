@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What this process's memory goes to, for the log: which part is ours and which the graphics driver's.
+
+use std::collections::HashMap;
+
+/// Kilobytes that count, by what they are for: private working set on Windows, PSS on Linux. Largest first.
+pub fn report() -> String {
+    let mut parts: Vec<_> = parts().into_iter().filter(|(_, kb)| *kb > 0).collect();
+    parts.sort_by_key(|(name, kb)| (std::cmp::Reverse(*kb), name.clone()));
+    let mb = |kb: usize| kb as f32 / 1024.0;
+    let total: usize = parts.iter().map(|(_, kb)| kb).sum();
+    let mut line = format!("memory={:.1}MB", mb(total));
+    for (name, kb) in parts.iter().take(14) {
+        line += &format!(" | {name} {:.1}", mb(*kb));
+    }
+    line
+}
+
+#[cfg(target_os = "linux")]
+fn parts() -> HashMap<String, usize> {
+    let mut parts = HashMap::new();
+    let mut name = String::new();
+    for line in std::fs::read_to_string("/proc/self/smaps").unwrap_or_default().lines() {
+        if let Some(size) = line.strip_prefix("Pss:") {
+            let kb: usize = size.trim().trim_end_matches(" kB").parse().unwrap_or(0);
+            *parts.entry(name.clone()).or_default() += kb;
+        } else if line.split(' ').next().is_some_and(|range| range.contains('-')) {
+            let file = line.split_whitespace().nth(5).unwrap_or("unnamed");
+            name = file.rsplit('/').next().unwrap_or(file).to_owned();
+        }
+    }
+    parts
+}
+
+#[cfg(windows)]
+fn parts() -> HashMap<String, usize> {
+    use windows_sys::Win32::System::Memory::{
+        GetProcessHeaps, HeapLock, HeapUnlock, HeapWalk, MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PROCESS_HEAP_ENTRY,
+        VirtualQuery,
+    };
+    use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
+    use windows_sys::Win32::System::ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    const PAGE: usize = 4096;
+    const VALID: usize = 1;
+    const SHARED: usize = 1 << 15;
+    let query = |at: usize| {
+        // SAFETY: the structure is plain data and lives through the call; any address may be asked about.
+        unsafe {
+            let mut region: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            (VirtualQuery(at as _, &mut region, size_of_val(&region)) != 0).then_some(region)
+        }
+    };
+
+    // Which reservations are heaps. Their addresses are looked up after the walk: nothing may allocate while a heap is locked.
+    let mut heaps = [std::ptr::null_mut(); 64];
+    // SAFETY: the array is as long as said.
+    let count = unsafe { GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) } as usize;
+    let mut blocks = vec![0usize; 100_000];
+    let mut found = 0;
+    let mut used = 0;
+    for &heap in &heaps[..count.min(heaps.len())] {
+        // SAFETY: a heap of this process, locked while it is walked; the entry is plain data that starts zeroed.
+        unsafe {
+            if HeapLock(heap) == 0 {
+                continue;
+            }
+            let mut entry: PROCESS_HEAP_ENTRY = std::mem::zeroed();
+            let mut last = 0;
+            while found < blocks.len() && HeapWalk(heap, &mut entry) != 0 {
+                used += if entry.wFlags & 4 != 0 { entry.cbData as usize } else { 0 };
+                // One address per 64 KB is enough to find the reservation.
+                if entry.lpData as usize >> 16 != last {
+                    last = entry.lpData as usize >> 16;
+                    blocks[found] = entry.lpData as usize;
+                    found += 1;
+                }
+            }
+            HeapUnlock(heap);
+        }
+    }
+    let heaps: std::collections::HashSet<usize> = blocks[..found].iter().filter_map(|&at| query(at)).map(|region| region.AllocationBase as usize).collect();
+
+    let mut parts: HashMap<String, usize> = HashMap::new();
+    let mut stacks = std::collections::HashSet::new();
+    let mut private = Vec::new();
+    let mut at = 0usize;
+    while let Some(region) = query(at) {
+        let (start, base) = (region.BaseAddress as usize, region.AllocationBase as usize);
+        at = start + region.RegionSize;
+        if region.State != MEM_COMMIT {
+            continue;
+        }
+        if region.Protect & PAGE_GUARD != 0 {
+            stacks.insert(base);
+            continue;
+        }
+        let mut resident = 0;
+        let mut pages: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = Vec::new();
+        for chunk in (start..at).step_by(PAGE * 512) {
+            pages.clear();
+            // SAFETY: an array of plain data, filled in by the call; `Flags` is one view of a union of integers.
+            unsafe {
+                pages.extend((chunk..at.min(chunk + PAGE * 512)).step_by(PAGE).map(|page| {
+                    let mut info: PSAPI_WORKING_SET_EX_INFORMATION = std::mem::zeroed();
+                    info.VirtualAddress = page as _;
+                    info
+                }));
+                if K32QueryWorkingSetEx(GetCurrentProcess(), pages.as_mut_ptr().cast(), size_of_val(&*pages) as u32) != 0 {
+                    resident += pages.iter().filter(|page| page.VirtualAttributes.Flags & (VALID | SHARED) == VALID).count() * PAGE / 1024;
+                }
+            }
+        }
+        if resident == 0 {
+            continue;
+        }
+        if region.Type == MEM_IMAGE {
+            let mut path = [0u16; 512];
+            // SAFETY: the base of a loaded module is its handle, and the length is the array's.
+            let length = unsafe { GetModuleFileNameW(base as _, path.as_mut_ptr(), path.len() as u32) } as usize;
+            let path = String::from_utf16_lossy(&path[..length]);
+            *parts.entry(path.rsplit('\\').next().unwrap_or_default().to_lowercase()).or_default() += resident;
+        } else if region.Type == MEM_MAPPED {
+            *parts.entry("mapped".into()).or_default() += resident;
+        } else {
+            private.push((base, resident));
+        }
+    }
+    let mut other: HashMap<usize, usize> = HashMap::new();
+    for (base, resident) in private {
+        if heaps.contains(&base) {
+            *parts.entry(format!("heap (in use {:.1})", used as f32 / 1048576.0)).or_default() += resident;
+        } else if stacks.contains(&base) {
+            *parts.entry("stacks".into()).or_default() += resident;
+        } else {
+            *other.entry(base).or_default() += resident;
+        }
+    }
+    let count = other.len();
+    let largest = other.values().max().copied().unwrap_or(0) / 1024;
+    parts.insert(format!("other ({count} blocks, largest {largest})"), other.values().sum());
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_parts_add_up_to_something() {
+        let report = super::report();
+        let total: f32 = report.strip_prefix("memory=").unwrap().split("MB").next().unwrap().parse().unwrap();
+        assert!(total > 0.5, "{report}");
+    }
+}
