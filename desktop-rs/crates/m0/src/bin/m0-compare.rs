@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! `m0-compare COMPOSE_DIR COVERS_DIR OUT_DIR [--without-text]`: renders every reference scene and compares it with
+//! Compose's picture. The references were made on Linux; `--without-text` leaves out the scenes with text, which every
+//! system rasterises its own way.
+//! Writes `results.md` and, for scenes that aren't identical, the render and a difference map; exits with 1 if a scene fails or is missing.
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use blossom_m0::compare::{Difference, MAX_BLOCK_MEAN, MAX_MEAN, MAX_NOTICEABLE_SHARE, NOTICEABLE, Pixels, compare};
+use blossom_m0::covers;
+use blossom_m0::scene::{CARD, Look, Scene};
+use blossom_ui::background::{Background, STILL_PHASE, phase_at};
+use blossom_ui::color::Rgba;
+use blossom_ui::glass::{Glass, Quality, tint_alpha};
+use blossom_ui::theme::{DARK, DEFAULT_PALETTE, LIGHT, RADIUS_FULL, RADIUS_LARGE};
+use skia_safe::{Canvas, Data, EncodedImageFormat, Image, ImageInfo, Paint, PaintStyle, Point, Rect, surfaces};
+
+const QUALITIES: [(Quality, &str); 3] = [(Quality::Off, "off"), (Quality::Reduced, "reduced"), (Quality::Full, "full")];
+
+/// The variants the Kotlin test renders: quality, dark, scroll positions.
+const M0_SCENES: [(Quality, bool, &[i32]); 4] =
+    [(Quality::Full, true, &[0, 130, 1_777]), (Quality::Full, false, &[130]), (Quality::Reduced, true, &[130]), (Quality::Off, true, &[130])];
+
+fn theme(dark: bool) -> &'static str {
+    if dark { "dark" } else { "light" }
+}
+
+fn render(size: (i32, i32), draw: impl FnOnce(&Canvas)) -> Image {
+    let mut surface = surfaces::raster(&ImageInfo::new_n32_premul(size, None), None, None).expect("surface");
+    draw(surface.canvas());
+    surface.image_snapshot()
+}
+
+/// The stripes, discs and white bar of the Kotlin test's `BusyShapes`.
+fn busy_shapes(canvas: &Canvas, (w, h): (f32, f32)) {
+    let hues = [0xFFE53935, 0xFFFFB300, 0xFF43A047, 0xFF1E88E5, 0xFF8E24AA].map(Rgba::argb);
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true).set_color(Rgba::argb(0xFF14121C).skia());
+    canvas.draw_rect(Rect::from_wh(w, h), &paint);
+    paint.set_style(PaintStyle::Stroke).set_stroke_width(18.0);
+    let mut x = -h;
+    let mut i = 0;
+    while x < w {
+        paint.set_color(hues[i % 5].with_alpha(0.55).skia());
+        canvas.draw_line(Point::new(x, h), Point::new(x + h, 0.0), &paint);
+        x += 36.0;
+        i += 1;
+    }
+    paint.set_style(PaintStyle::Fill);
+    for k in 0..9usize {
+        let third = (k % 3) as f32;
+        paint.set_color(hues[k % 5].skia());
+        canvas.draw_circle((90.0 + k as f32 * 120.0, 160.0 + 220.0 * third), 70.0 + 18.0 * third, &paint);
+    }
+    paint.set_color(Rgba::WHITE.skia());
+    canvas.draw_rect(Rect::from_xywh(w * 0.62, h * 0.12, 28.0, h * 0.76), &paint);
+}
+
+fn glass_scene(quality: Quality, dark: bool) -> Image {
+    let colors = if dark { DARK } else { LIGHT };
+    let tint = colors.surface.with_alpha(tint_alpha(quality, dark, colors.surface, colors.on_surface, DEFAULT_PALETTE.dominant));
+    let size = (900.0, 640.0);
+    render((900, 640), |canvas| {
+        busy_shapes(canvas, size);
+        for (x, y, w, h, radius) in [
+            (60.0, 50.0, 560.0, 340.0, RADIUS_LARGE),
+            (60.0, 430.0, 300.0, 60.0, RADIUS_FULL),
+            (420.0, 430.0, 88.0, 88.0, RADIUS_FULL),
+            (660.0, 40.0, 200.0, 560.0, RADIUS_LARGE),
+            (60.0, 540.0, 44.0, 44.0, RADIUS_FULL),
+        ] {
+            Glass::new(Rect::from_xywh(x, y, w, h), radius, 1.0, quality, tint).draw(canvas, &|c| busy_shapes(c, size), &|_| {});
+        }
+    })
+}
+
+struct Report<'a> {
+    reference: &'a Path,
+    out: &'a Path,
+    table: String,
+    passed: usize,
+    failed: Vec<String>,
+}
+
+impl Report<'_> {
+    fn check(&mut self, name: &str, image: &Image) {
+        let png = |image: &Image, dir: &str| {
+            let dir = self.out.join(dir);
+            std::fs::create_dir_all(&dir).expect("output folder");
+            let data = image.encode(None, EncodedImageFormat::PNG, None).expect("PNG");
+            std::fs::write(dir.join(format!("{name}.png")), data.as_bytes()).expect("write PNG");
+        };
+        let outcome = Pixels::load(&self.reference.join(format!("{name}.png"))).map_err(|e| e.to_string()).and_then(|reference| compare(&reference, &Pixels::from_image(image)));
+        let row = match &outcome {
+            Ok((d, _)) if d.max == 0.0 => "identical | 0 | 0 | 0 % | 0".to_string(),
+            Ok((d, map)) => {
+                png(image, "rust");
+                png(&map.to_image(), "diff");
+                let Difference { mean, max, noticeable_share, worst_block, worst_at } = d;
+                format!("{} | {mean:.4} | {max:.2} | {:.4} % | {worst_block:.2} at {},{}", if d.passes() { "pass" } else { "**FAIL**" }, noticeable_share * 100.0, worst_at.0, worst_at.1)
+            }
+            Err(e) => {
+                png(image, "rust");
+                format!("**FAIL** ({e}) | | | |")
+            }
+        };
+        println!("{name:<34} {row}");
+        writeln!(self.table, "| {name} | {row} |").expect("string");
+        if outcome.is_ok_and(|(d, _)| d.passes()) { self.passed += 1 } else { self.failed.push(name.into()) }
+    }
+
+    fn finish(self) -> ExitCode {
+        let total = self.passed + self.failed.len();
+        let results = format!(
+            "# Rust renders against Compose\n\nRendered by `m0-compare` with Skia's CPU backend on both sides. A scene passes when at most {} % of its pixels \
+             differ by more than {NOTICEABLE} (CIEDE2000), the mean is at most {MAX_MEAN}, and no 8x8 block averages above {MAX_BLOCK_MEAN}.\n\n\
+             {} of {total} scenes pass.\n\n| scene | result | mean | max | past {NOTICEABLE} | worst block |\n|---|---|---|---|---|---|\n{}",
+            MAX_NOTICEABLE_SHARE * 100.0, self.passed, self.table,
+        );
+        std::fs::write(self.out.join("results.md"), results).expect("results");
+        println!("{} of {total} pass; failed: {:?}", self.passed, self.failed);
+        if self.failed.is_empty() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    }
+}
+
+fn main() -> ExitCode {
+    let mut args: Vec<PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
+    let text = args.pop_if(|a| a == "--without-text").is_none();
+    let [reference, covers_dir, out] = args.as_slice() else {
+        eprintln!("usage: m0-compare COMPOSE_DIR COVERS_DIR OUT_DIR [--without-text]");
+        return ExitCode::from(2);
+    };
+    let mut report = Report { reference, out, table: String::new(), passed: 0, failed: Vec::new() };
+
+    for dark in [true, false] {
+        for (quality, name) in QUALITIES {
+            report.check(&format!("glass_{name}_{}", theme(dark)), &glass_scene(quality, dark));
+        }
+    }
+    let background = Background::new();
+    for dark in [true, false] {
+        for ms in [0, 48, 96, 144, 288, 448, 5_008, 12_336, 19_984] {
+            let image = render((1280, 720), |c| background.draw(c, (1280.0, 720.0), &DEFAULT_PALETTE, dark, phase_at(ms as f64)));
+            report.check(&format!("background_{}_{ms}ms", theme(dark)), &image);
+        }
+    }
+    if text {
+        check_m0_scenes(&mut report, covers_dir);
+    }
+    report.finish()
+}
+
+fn check_m0_scenes(report: &mut Report, covers_dir: &Path) {
+    let covers: Vec<Image> = (0..covers::COUNT)
+        .map(|i| {
+            let path = covers_dir.join(format!("cover_{i:03}.jpg"));
+            let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            covers::decode(Data::new_copy(&data), CARD as i32).expect("cover")
+        })
+        .collect();
+    for (quality, dark, scrolls) in M0_SCENES {
+        let mut scene = Scene::new((1920.0, 1080.0), Look { quality, dark, scale: 1.0 }, covers::COUNT);
+        for &scroll in scrolls {
+            scene.scroll_to(scroll as f32);
+            let image = render((1920, 1080), |c| scene.draw(c, STILL_PHASE, &|i| covers.get(i).cloned(), covers.first()));
+            let quality = QUALITIES.iter().find(|q| q.0 == quality).expect("quality").1;
+            report.check(&format!("m0_{quality}_{}_scroll{scroll}", theme(dark)), &image);
+        }
+    }
+}

@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What the operating system knows about this process.
+
+use std::time::Duration;
+
+/// Time since the system started this process, loading of the executable included.
+#[cfg(target_os = "linux")]
+pub fn age() -> Option<Duration> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // The name in brackets may hold spaces; the start time is field 22, the 20th after it.
+    let started: f64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    // SAFETY: `now` is a valid timespec to write to, and sysconf takes a plain value.
+    let (now, ticks) = unsafe {
+        let mut now = std::mem::zeroed::<libc::timespec>();
+        libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now);
+        (now, libc::sysconf(libc::_SC_CLK_TCK) as f64)
+    };
+    Duration::try_from_secs_f64(now.tv_sec as f64 + now.tv_nsec as f64 / 1e9 - started / ticks).ok()
+}
+
+#[cfg(windows)]
+pub fn age() -> Option<Duration> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut exited, mut kernel, mut user, mut now) = (zero, zero, zero, zero, zero);
+    // SAFETY: every pointer is to a live FILETIME, and the pseudo handle needs no closing.
+    unsafe {
+        if GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) == 0 {
+            return None;
+        }
+        GetSystemTimePreciseAsFileTime(&mut now);
+    }
+    let ticks = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+    Some(Duration::from_nanos(ticks(now).checked_sub(ticks(created))? * 100))
+}
+
+/// glibc keeps an arena per thread and grows its mmap threshold after the first large free, so every decoded cover
+/// would stay on some thread's heap. One arena pair and a fixed threshold give that memory back at once.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn tune_allocator() {
+    // SAFETY: called before any other thread exists; plain values.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+pub fn tune_allocator() {}

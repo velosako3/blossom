@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "blossom-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cpal = "0.18.2"
+# Opus: symphonia 0.6 reads WebM and Ogg but has no Opus decoder. Same libopus as every other player.
+opusic-sys = "0.7.9"
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls", "http2"] }
+rtrb = "0.3"
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }

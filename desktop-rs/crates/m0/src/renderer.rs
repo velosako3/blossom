@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Where frames go: an OpenGL window through Skia's Ganesh, or a CPU buffer handed to the window system.
+
+use std::error::Error;
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::num::NonZeroU32;
+use std::rc::Rc;
+
+use glutin::config::{ConfigTemplateBuilder, GlConfig};
+use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext};
+use glutin::display::{GetGlDisplay, GlDisplay};
+use glutin::surface::{GlSurface, Surface as GlWindowSurface, SwapInterval, WindowSurface};
+use glutin_winit::{DisplayBuilder, GlWindow};
+use skia_safe::gpu::{self, Budgeted, DirectContext, Mipmapped, SurfaceOrigin, ganesh};
+use skia_safe::{Canvas, ColorType, Image, ImageInfo, Surface, surfaces};
+use winit::event_loop::ActiveEventLoop;
+use winit::raw_window_handle::HasWindowHandle;
+use winit::window::{Window, WindowAttributes};
+
+const GL_RGBA8: u32 = 0x8058;
+/// Glyphs on the GPU; the default is 8 MB.
+const GLYPH_ATLAS: usize = 2 * 1024 * 1024;
+
+pub enum Renderer {
+    Gl(Box<Gl>),
+    Raster(Raster),
+}
+
+pub struct Gl {
+    // Dropped in this order: Skia's surface and context need the GL context, which needs the window.
+    target: Surface,
+    skia: DirectContext,
+    surface: GlWindowSurface<WindowSurface>,
+    context: PossiblyCurrentContext,
+    stencil: usize,
+    /// What the driver calls itself.
+    name: String,
+    window: Rc<Window>,
+}
+
+pub struct Raster {
+    surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+    window: Rc<Window>,
+}
+
+impl Renderer {
+    pub fn gl(event_loop: &ActiveEventLoop, attributes: WindowAttributes, cache: usize) -> Result<Self, Box<dyn Error>> {
+        let template = ConfigTemplateBuilder::new().with_alpha_size(8).with_depth_size(0).with_stencil_size(8);
+        let (window, config) = DisplayBuilder::new().with_window_attributes(Some(attributes)).build(event_loop, template, |configs| {
+            configs.min_by_key(|c| (c.num_samples(), c.depth_size(), c.stencil_size())).expect("an OpenGL configuration")
+        })?;
+        let window = Rc::new(window.ok_or("no window")?);
+        let display = config.display();
+        let attributes = ContextAttributesBuilder::new().with_context_api(ContextApi::OpenGl(None)).build(Some(window.window_handle()?.as_raw()));
+        // SAFETY: the window handle is valid, and `Gl` keeps the window for longer than the context and surface.
+        let (context, surface) = unsafe {
+            let context = display.create_context(&config, &attributes)?;
+            let surface = display.create_window_surface(&config, &window.build_surface_attributes(Default::default())?)?;
+            (context, surface)
+        };
+        let context = context.make_current(&surface)?;
+        // Not every driver offers vsync control; frames then come as fast as the window system asks for them.
+        let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
+        // GLX answers every name with a pointer, so Skia would take its EGL extras for present and call them.
+        let load = |name: &str| match CString::new(name) {
+            Ok(function) if !name.starts_with("egl") => display.get_proc_address(&function),
+            _ => std::ptr::null(),
+        };
+        let interface = gpu::gl::Interface::new_load_with(load).ok_or("incomplete OpenGL")?;
+        let name = driver_name(&load);
+        let mut options = gpu::ContextOptions::new();
+        options.glyph_cache_texture_maximum_bytes = GLYPH_ATLAS;
+        // Analytic anti-aliasing everywhere; multisampled targets would take four times the memory.
+        options.internal_multisample_count = 0;
+        let mut skia = gpu::direct_contexts::make_gl(interface, &options).ok_or("Skia found no usable OpenGL")?;
+        skia.set_resource_cache_limit(cache);
+        let stencil = config.stencil_size() as usize;
+        let target = target(&mut skia, &window, stencil)?;
+        Ok(Self::Gl(Box::new(Gl { target, skia, surface, context, stencil, name, window })))
+    }
+
+    pub fn raster(event_loop: &ActiveEventLoop, attributes: WindowAttributes) -> Result<Self, Box<dyn Error>> {
+        let window = Rc::new(event_loop.create_window(attributes)?);
+        let context = softbuffer::Context::new(window.clone())?;
+        let mut surface = softbuffer::Surface::new(&context, window.clone())?;
+        resize_raster(&mut surface, &window)?;
+        Ok(Self::Raster(Raster { surface, window }))
+    }
+
+    pub fn window(&self) -> &Rc<Window> {
+        match self {
+            Self::Gl(gl) => &gl.window,
+            Self::Raster(raster) => &raster.window,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Gl(gl) => &gl.name,
+            Self::Raster(_) => "CPU",
+        }
+    }
+
+    pub fn resize(&mut self) -> Result<(), Box<dyn Error>> {
+        match self {
+            Self::Gl(gl) => {
+                gl.window.resize_surface(&gl.surface, &gl.context);
+                gl.target = target(&mut gl.skia, &gl.window, gl.stencil)?;
+                Ok(())
+            }
+            Self::Raster(raster) => resize_raster(&mut raster.surface, &raster.window),
+        }
+    }
+
+    /// Moves a decoded picture to where it will be drawn from.
+    pub fn upload(&mut self, image: Image) -> Image {
+        match self {
+            Self::Gl(gl) => gpu::images::texture_from_image(&mut gl.skia, &image, Mipmapped::No, Budgeted::No).unwrap_or(image),
+            Self::Raster(_) => image,
+        }
+    }
+
+    /// Draws and shows one frame.
+    pub fn frame(&mut self, draw: impl FnOnce(&Canvas)) -> Result<(), Box<dyn Error>> {
+        match self {
+            Self::Gl(gl) => {
+                draw(gl.target.canvas());
+                gl.skia.flush_and_submit();
+                gl.window.pre_present_notify();
+                gl.surface.swap_buffers(&gl.context)?;
+            }
+            Self::Raster(raster) => {
+                let size = raster.window.inner_size();
+                let mut buffer = raster.surface.buffer_mut()?;
+                let info = ImageInfo::new((size.width as i32, size.height as i32), ColorType::BGRA8888, skia_safe::AlphaType::Premul, None);
+                // SAFETY: u32 pixels viewed as their own bytes.
+                let bytes = unsafe { std::slice::from_raw_parts_mut(buffer.as_mut_ptr().cast::<u8>(), buffer.len() * 4) };
+                draw(surfaces::wrap_pixels(&info, bytes, None, None).ok_or("frame buffer")?.canvas());
+                raster.window.pre_present_notify();
+                buffer.present()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A frame as a picture, for the screenshot.
+    pub fn capture(&mut self, draw: impl FnOnce(&Canvas)) -> Option<Image> {
+        let size = self.window().inner_size();
+        let info = ImageInfo::new_n32_premul((size.width as i32, size.height as i32), None);
+        match self {
+            Self::Gl(gl) => {
+                let mut surface = ganesh::surface_ganesh::render_target(&mut gl.skia, Budgeted::No, &info, None, SurfaceOrigin::BottomLeft, None, false, None)?;
+                draw(surface.canvas());
+                surface.image_snapshot().make_raster_image(&mut gl.skia, None)
+            }
+            Self::Raster(_) => {
+                let mut surface = surfaces::raster(&info, None, None)?;
+                draw(surface.canvas());
+                Some(surface.image_snapshot())
+            }
+        }
+    }
+
+    /// Bytes in Skia's GPU cache, uploaded covers not included.
+    pub fn gpu_cache_bytes(&self) -> usize {
+        match self {
+            Self::Gl(gl) => gl.skia.resource_cache_usage().resource_bytes,
+            Self::Raster(_) => 0,
+        }
+    }
+}
+
+fn driver_name(load: &dyn Fn(&str) -> *const c_void) -> String {
+    const GL_RENDERER: u32 = 0x1F01;
+    const GL_VERSION: u32 = 0x1F02;
+    let function = load("glGetString");
+    if function.is_null() {
+        return "unknown".into();
+    }
+    // SAFETY: glGetString's own signature; the context is current, and the strings it returns live as long.
+    let get = |name| unsafe {
+        let get: extern "system" fn(u32) -> *const c_char = std::mem::transmute(function);
+        let text = get(name);
+        if text.is_null() { "?".into() } else { CStr::from_ptr(text).to_string_lossy() }
+    };
+    format!("{}, OpenGL {}", get(GL_RENDERER), get(GL_VERSION))
+}
+
+fn target(skia: &mut DirectContext, window: &Window, stencil: usize) -> Result<Surface, Box<dyn Error>> {
+    let size = window.inner_size();
+    let framebuffer = gpu::gl::FramebufferInfo { fboid: 0, format: GL_RGBA8, ..Default::default() };
+    let target = gpu::backend_render_targets::make_gl((size.width.max(1) as i32, size.height.max(1) as i32), 0, stencil, framebuffer);
+    Ok(gpu::surfaces::wrap_backend_render_target(skia, &target, SurfaceOrigin::BottomLeft, ColorType::RGBA8888, None, None).ok_or("window surface")?)
+}
+
+fn resize_raster(surface: &mut softbuffer::Surface<Rc<Window>, Rc<Window>>, window: &Window) -> Result<(), Box<dyn Error>> {
+    let size = window.inner_size();
+    surface.resize(size.width.try_into().unwrap_or(NonZeroU32::MIN), size.height.try_into().unwrap_or(NonZeroU32::MIN))?;
+    Ok(())
+}
