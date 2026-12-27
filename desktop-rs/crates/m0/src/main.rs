@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use blossom_audio::{Decoder, HttpRangeReader, Player};
 use blossom_m0::scene::{CARD, Look, Scene};
 use blossom_ui::background::{STILL_PHASE, phase_at};
+use blossom_ui::tree::Wheel;
 use demo::Server;
 use loader::{Loader, Request};
 use options::{Backend, Options, USAGE};
@@ -25,11 +26,8 @@ use winit::event::{MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
-/// The cover of the track that is playing.
-const PLAYING: usize = 0;
 /// Speed of `--sweep` in dp a second.
 const SWEEP: f32 = 2_400.0;
-const WHEEL_LINE: f32 = 64.0;
 
 enum Event {
     Cover(Request, Option<Image>),
@@ -61,9 +59,16 @@ impl Covers {
     }
 }
 
-/// The playing track's cover, which the bar shows from the same picture as the grid, and the cards in view.
-fn wanted(scene: &Scene) -> impl Iterator<Item = usize> {
-    std::iter::once(PLAYING).chain(scene.visible().filter(|i| *i != PLAYING))
+/// The covers in view, each at the size of a card; the bar shows the playing one from the same picture as the grid.
+fn wanted(scene: &Scene, scale: f32) -> Vec<Request> {
+    let mut found: Vec<Request> = scene.tree.artworks().iter().filter_map(|(url, _)| request(url, scale)).collect();
+    found.sort_by_key(|r| r.index);
+    found.dedup();
+    found
+}
+
+fn request(url: &str, scale: f32) -> Option<Request> {
+    Some(Request { index: url.parse().ok()?, edge: (CARD * scale).round() as i32 })
 }
 
 fn bytes(request: Request) -> usize {
@@ -105,6 +110,8 @@ struct App {
     animation_start: Instant,
     last_frame: Option<Instant>,
     sweeping_since: Option<Instant>,
+    /// Pixels swept so far.
+    swept: f32,
     next_log: Option<Instant>,
     all_loaded: bool,
 }
@@ -126,7 +133,7 @@ impl App {
         let size = renderer.window().inner_size();
         let look = Look { quality: self.options.quality, dark: self.options.dark, scale };
         let mut scene = Scene::new((size.width as f32, size.height as f32), look, self.options.covers);
-        scene.scroll_to(self.options.scroll);
+        scene.tree.scroll_to(0, (self.options.scroll * scale).round() as i32);
         self.running = Some(Running { scene, renderer, scale });
         self.animation_start = Instant::now();
         self.draw()?;
@@ -175,23 +182,26 @@ impl App {
         let Some(Running { scene, renderer, scale }) = &mut self.running else { return Ok(()) };
         let started = Instant::now();
         if let Some(since) = self.sweeping_since {
-            scene.scroll_to(since.elapsed().as_secs_f32() * SWEEP);
-            if scene.scroll() >= scene.max_scroll() {
+            let to = since.elapsed().as_secs_f32() * SWEEP * *scale;
+            let at_end = !scene.tree.scroll_by(to - self.swept);
+            self.swept = to;
+            if at_end {
                 self.sweeping_since = None;
                 println!("sweep_done covers_loaded={}", self.covers.loaded);
             }
         }
         self.frame += 1;
-        let card = |index| Request { index, edge: (CARD * *scale).round() as i32 };
-        for request in wanted(scene).map(card) {
+        scene.tree.frame(self.animation_start.elapsed().as_nanos() as i64);
+        for request in wanted(scene, *scale) {
             if let Some((_, used)) = self.covers.images.get_mut(&request) {
                 *used = self.frame;
             }
         }
         let images = &self.covers.images;
         let phase = if self.options.still { STILL_PHASE } else { phase_at(self.animation_start.elapsed().as_secs_f64() * 1000.0) };
-        let image = |request| images.get(&request).map(|(image, _)| image);
-        renderer.frame(|canvas| scene.draw(canvas, phase, &|i| image(card(i)).cloned(), image(card(PLAYING))))?;
+        let image = |url: &std::rc::Rc<str>, _: i32| images.get(&request(url, *scale)?).map(|(image, _)| image.clone());
+        renderer.frame(|canvas| scene.draw(canvas, phase, &image))?;
+        scene.tree.drawn();
         self.times.drawing.push(started.elapsed());
         if let Some(last) = self.last_frame.replace(started) {
             self.times.between.push(started - last);
@@ -202,8 +212,7 @@ impl App {
     /// Asks for the covers in view that aren't there yet.
     fn request_covers(&mut self) {
         let (Some(Running { scene, scale, .. }), Some(loader)) = (&self.running, &self.loader) else { return };
-        let requests = wanted(scene).map(|index| Request { index, edge: (CARD * scale).round() as i32 });
-        let missing: Vec<Request> = requests.filter(|r| !self.covers.images.contains_key(r) && !self.covers.failed.contains(r)).collect();
+        let missing: Vec<Request> = wanted(scene, *scale).into_iter().filter(|r| !self.covers.images.contains_key(r) && !self.covers.failed.contains(r)).collect();
         if missing.is_empty() && !self.all_loaded {
             self.all_loaded = true;
             println!("covers_in_view_ms={:.0}", process::age().unwrap_or_default().as_secs_f64() * 1000.0);
@@ -213,8 +222,9 @@ impl App {
 
     fn screenshot(&mut self) -> Result<(), Box<dyn Error>> {
         let (Some(path), Some(Running { scene, renderer, scale })) = (&self.options.screenshot, &mut self.running) else { return Ok(()) };
-        let card = |index| self.covers.images.get(&Request { index, edge: (CARD * *scale).round() as i32 }).map(|(image, _)| image);
-        let picture = renderer.capture(|canvas| scene.draw(canvas, STILL_PHASE, &|i| card(i).cloned(), card(PLAYING))).ok_or("screenshot")?;
+        let images = &self.covers.images;
+        let image = |url: &std::rc::Rc<str>, _: i32| images.get(&request(url, *scale)?).map(|(image, _)| image.clone());
+        let picture = renderer.capture(|canvas| scene.draw(canvas, STILL_PHASE, &image)).ok_or("screenshot")?;
         std::fs::write(path, picture.encode(None, EncodedImageFormat::PNG, None).ok_or("PNG")?.as_bytes())?;
         Ok(())
     }
@@ -305,23 +315,24 @@ impl ApplicationHandler<Event> for App {
                 self.redraw();
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if let Some(Running { scene, scale, .. }) = &mut self.running {
-                    let by = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => y * WHEEL_LINE,
-                        MouseScrollDelta::PixelDelta(p) => p.y as f32 / *scale,
-                    };
-                    scene.scroll_to(scene.scroll() - by);
+                if let Some(Running { scene, .. }) = &mut self.running {
+                    scene.tree.wheel(match delta {
+                        MouseScrollDelta::LineDelta(_, y) => Wheel::Notches(y),
+                        MouseScrollDelta::PixelDelta(p) => Wheel::Pixels(p.y as f32),
+                    });
                 }
                 self.request_covers();
                 self.redraw();
             }
+            WindowEvent::CursorMoved { position, .. } => {
+                if let Some(Running { scene, .. }) = &mut self.running {
+                    scene.tree.pointer_moved(position.x as f32, position.y as f32);
+                }
+            }
             WindowEvent::RedrawRequested => {
-                let sweeping = self.sweeping_since.is_some();
                 let result = self.draw();
                 check(event_loop, result);
-                if sweeping {
-                    self.request_covers();
-                }
+                self.request_covers();
                 if self.animating() {
                     self.redraw();
                 }
@@ -372,6 +383,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         animation_start: now,
         last_frame: None,
         sweeping_since: None,
+        swept: 0.0,
         next_log: None,
         all_loaded: false,
     };

@@ -7,6 +7,8 @@ cd "$(dirname "$0")/.."
 export CARGO_TERM_QUIET=true
 cargo build --profile fast -p blossom-m0 --bins || exit 2
 bin=target/fast
+freetype="$(scripts/freetype.sh)" || exit 2
+export LD_LIBRARY_PATH="$freetype${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 "$bin/m0-fixtures" out/covers >/dev/null
 status=0
 rm -rf results/cpu && mkdir -p results/cpu

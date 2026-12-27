@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The pointer, the wheel and the keyboard, with the rules of Compose's `clickable`, `hoverable`, `GlassSlider` and
+//! mouse wheel scrolling.
+
+use skia_safe::Point;
+
+use super::{Drag, Element, Id, Place, Tree};
+use crate::motion::NANOS_PER_MS;
+use crate::view::Kind;
+
+/// The keys controls react to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Tab,
+    BackTab,
+    Enter,
+    Space,
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wheel {
+    /// Notches of a wheel, up and left positive. Scrolls smoothly.
+    Notches(f32),
+    /// Pixels from a touchpad, which moves smoothly by itself.
+    Pixels(f32),
+}
+
+/// Lines a notch scrolls, unless the system says otherwise.
+const LINES: f32 = 3.0;
+/// Up to this many dp a wheel scrolls at once; the rest follows at [`SPEED`].
+const AT_ONCE: f32 = 6.0;
+/// dp per millisecond.
+const SPEED: f32 = 1.0;
+const LONGEST: f32 = 100.0;
+/// A mouse has to move this many dp for a press to become a drag.
+const SLOP: f32 = 0.125;
+/// How far an arrow key moves a slider.
+const STEP: f32 = 0.05;
+
+/// The rest of what the wheel asked for, on its way.
+#[derive(Default)]
+pub(super) struct WheelMotion {
+    list: Option<Id>,
+    target: f32,
+    done: f32,
+    from: f32,
+    duration: f32,
+    started: Option<i64>,
+}
+
+/// What is under a point.
+struct Hit {
+    /// Everything there that can be hovered, outermost first.
+    over: Vec<Id>,
+    /// The control a press would reach.
+    control: Option<Id>,
+    lists: Vec<Id>,
+}
+
+impl<M: Clone> Element<M> {
+    /// Takes presses, also while disabled, so that they don't fall through to what is behind.
+    fn is_control(&self) -> bool {
+        self.view.on_click.is_some() || matches!(self.view.kind, Kind::Slider(_))
+    }
+}
+
+impl<M: Clone> Tree<M> {
+    pub fn pointer_moved(&mut self, x: f32, y: f32) {
+        self.pointer = Some(Point::new(x, y));
+        self.hover();
+        if let Some(pressed) = self.pressed.filter(|id| !self.contains(*id, Point::new(x, y))) {
+            // Leaving a control lets go of it for good.
+            debug_assert!(self.is_pressed(pressed));
+            self.pressed = None;
+            self.dirty = true;
+        }
+        if let Some(drag) = &mut self.drag {
+            if !drag.moving && (x - drag.from.x).abs() > SLOP * self.theme.scale {
+                drag.moving = true;
+            }
+            if drag.moving {
+                let id = drag.id;
+                self.slide_to(id, x);
+            }
+        }
+    }
+
+    pub fn pointer_left(&mut self) {
+        self.pointer = None;
+        self.hover();
+    }
+
+    pub fn pointer_down(&mut self) {
+        let Some(point) = self.pointer else { return };
+        let Some(control) = self.hit(point).control else { return };
+        let Some((element, _)) = self.find(control) else { return };
+        if !element.view.enabled {
+            return;
+        }
+        if let Kind::Slider(_) = element.view.kind {
+            self.drag = Some(Drag { id: control, from: point, moving: false });
+        } else {
+            self.pressed = Some(control);
+            // Clicking gives the keyboard to the control, as `clickable` does; a slider only takes it from Tab.
+            self.focused = Some(control);
+        }
+        self.dirty = true;
+    }
+
+    pub fn pointer_up(&mut self) {
+        if let Some(drag) = self.drag.take() {
+            if !drag.moving {
+                self.slide_to(drag.id, drag.from.x);
+            }
+            self.slider_done(drag.id);
+            self.dirty = true;
+        }
+        if let Some(pressed) = self.pressed.take() {
+            self.click(pressed);
+            self.dirty = true;
+        }
+    }
+
+    /// The window lost the keyboard or the pointer: nothing stays held.
+    pub fn release_all(&mut self) {
+        self.pressed = None;
+        self.pressed_by_key = None;
+        if let Some(drag) = self.drag.take().filter(|drag| drag.moving) {
+            self.slider_done(drag.id);
+        }
+        self.dirty = true;
+    }
+
+    /// True if a control used the key.
+    pub fn key_down(&mut self, key: Key) -> bool {
+        match key {
+            Key::Tab | Key::BackTab => return self.move_focus(key == Key::Tab),
+            _ => {}
+        }
+        let Some((element, _)) = self.focused.and_then(|id| self.find(id)) else { return false };
+        let id = element.id;
+        if !element.view.enabled {
+            return false;
+        }
+        match (&element.view.kind, key) {
+            (Kind::Slider(slider), Key::Left | Key::Down | Key::Right | Key::Up) => {
+                let step = if matches!(key, Key::Right | Key::Up) { STEP } else { -STEP };
+                let message = (slider.on_change)((slider.value + step).clamp(0.0, 1.0));
+                self.messages.push(message);
+                self.slider_done(id);
+                true
+            }
+            (_, Key::Enter | Key::Space) if element.view.on_click.is_some() => {
+                self.pressed_by_key.get_or_insert((id, key));
+                self.dirty = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// True if a control used the key.
+    pub fn key_up(&mut self, key: Key) -> bool {
+        let Some((id, _)) = self.pressed_by_key.take_if(|(_, held)| *held == key) else { return false };
+        self.click(id);
+        self.dirty = true;
+        true
+    }
+
+    pub fn wheel(&mut self, wheel: Wheel) {
+        let Some(point) = self.pointer else { return };
+        let up = match wheel {
+            Wheel::Notches(v) | Wheel::Pixels(v) => v > 0.0,
+        };
+        let moving = self.wheel.list;
+        let lists = self.hit(point).lists;
+        let can = |id: &Id| self.list(*id).is_some_and(|list| if up { list.first > 0 || list.offset > 0 } else { !list.at_end });
+        // A list that is scrolling keeps the wheel even when it has reached its end.
+        let Some(id) = lists.iter().rev().copied().find(|id| moving == Some(*id) || can(id)) else { return };
+        let height = self.list(id).map_or(0.0, |list| list.size.1);
+        let delta = match wheel {
+            Wheel::Pixels(v) => {
+                self.scroll(id, -v);
+                return;
+            }
+            Wheel::Notches(v) => -v * LINES * if cfg!(windows) { height / 20.0 } else { height.sqrt() },
+        };
+        if moving != Some(id) {
+            self.wheel = WheelMotion { list: Some(id), ..Default::default() };
+        }
+        let at_once = AT_ONCE * self.theme.scale;
+        self.wheel.target += delta;
+        let left = self.wheel.target - self.wheel.done;
+        let now = if left.abs() < at_once { left } else { at_once.copysign(left) };
+        self.scroll(id, now);
+        let wheel = &mut self.wheel;
+        wheel.done += now;
+        wheel.from = wheel.done;
+        wheel.duration = ((wheel.target - wheel.done).abs() / (SPEED * self.theme.scale)).round().min(LONGEST);
+        wheel.started = None;
+        self.dirty = true;
+    }
+
+    /// Scrolls on to the frame at `now`. True while there is more.
+    pub(super) fn step_wheel(&mut self, now: i64) -> bool {
+        let Some(id) = self.wheel.list else { return false };
+        let wheel = &mut self.wheel;
+        let time = (now - *wheel.started.get_or_insert(now)) as f32 / NANOS_PER_MS as f32;
+        let done = time >= wheel.duration;
+        let value = if done { wheel.target } else { wheel.from + (wheel.target - wheel.from) * time / wheel.duration };
+        let delta = value - wheel.done;
+        wheel.done = value;
+        if done {
+            wheel.list = None;
+        }
+        self.scroll(id, delta);
+        !done
+    }
+
+    /// Scrolls a list by pixels, down positive.
+    fn scroll(&mut self, id: Id, by: f32) {
+        let Some(mut list) = self.states.get_mut(&id).and_then(|state| state.list.take()) else { return };
+        list.rest += by;
+        let whole = if list.rest.abs() > 0.5 { list.rest.round() } else { 0.0 };
+        list.rest -= whole;
+        if whole != 0.0
+            && let Some(root) = self.root.take()
+        {
+            list.offset += whole as i32;
+            if let Some(Kind::Lazy(lazy)) = find_view(&root, id).map(|element| &element.view.kind) {
+                self.fill_list(id, lazy, &mut list);
+            }
+            self.root = Some(root);
+            self.labels.retain(|_, label| std::rc::Rc::strong_count(label) > 1);
+            self.dirty = true;
+        }
+        self.states.entry(id).or_default().list = Some(list);
+        self.hover();
+    }
+
+    fn first_list(&self) -> Option<Id> {
+        let mut found = None;
+        self.visit(&mut |element, _| {
+            if let (None, Kind::Lazy(_)) = (found, &element.view.kind) {
+                found = Some(element.id);
+            }
+        });
+        found
+    }
+
+    /// Scrolls the first list on screen to `row` with `offset` pixels of it gone.
+    pub fn scroll_to(&mut self, row: usize, offset: i32) {
+        let Some(id) = self.first_list() else { return };
+        if let Some(list) = self.states.get_mut(&id).and_then(|state| state.list.as_mut()) {
+            list.first = row.min(list.count.saturating_sub(1));
+            list.offset = offset;
+            // A pixel there and back lays the rows out.
+            self.scroll(id, 1.0);
+            self.scroll(id, -1.0);
+        }
+    }
+
+    /// Scrolls the first list on screen by pixels. False once it is at its end.
+    pub fn scroll_by(&mut self, pixels: f32) -> bool {
+        let Some(id) = self.first_list() else { return false };
+        self.scroll(id, pixels);
+        self.list(id).is_some_and(|list| !list.at_end)
+    }
+
+    fn click(&mut self, id: Id) {
+        if let Some(message) = self.find(id).filter(|(e, _)| e.view.enabled).and_then(|(element, _)| element.view.on_click.clone()) {
+            self.messages.push(message);
+        }
+    }
+
+    fn slide_to(&mut self, id: Id, x: f32) {
+        let Some((element, place)) = self.find(id) else { return };
+        let Kind::Slider(slider) = &element.view.kind else { return };
+        let message = (slider.on_change)((place.local(Point::new(x, 0.0)).x / element.rect.width()).clamp(0.0, 1.0));
+        self.messages.push(message);
+    }
+
+    fn slider_done(&mut self, id: Id) {
+        if let Some(Kind::Slider(slider)) = self.find(id).map(|(element, _)| &element.view.kind) {
+            let message = slider.on_done.clone();
+            self.messages.extend(message);
+        }
+    }
+
+    fn move_focus(&mut self, forward: bool) -> bool {
+        let mut order = Vec::new();
+        self.visit(&mut |element, _| {
+            if element.is_control() && element.view.enabled {
+                order.push(element.id);
+            }
+        });
+        let count = order.len();
+        if count == 0 {
+            return false;
+        }
+        let at = self.focused.and_then(|id| order.iter().position(|other| *other == id));
+        self.focused = Some(match (at, forward) {
+            (Some(at), true) => order[(at + 1) % count],
+            (Some(at), false) => order[(at + count - 1) % count],
+            (None, true) => order[0],
+            (None, false) => order[count - 1],
+        });
+        self.dirty = true;
+        true
+    }
+
+    /// Works out anew what the pointer is over.
+    pub(super) fn hover(&mut self) {
+        let over = self.pointer.map(|point| self.hit(point).over).unwrap_or_default();
+        if over != self.hovered {
+            self.hovered = over;
+            self.dirty = true;
+        }
+    }
+
+    /// Whether the pointer is over something to click.
+    pub fn over_control(&self) -> bool {
+        self.pointer.is_some_and(|point| self.hit(point).control.is_some())
+    }
+
+    fn hit(&self, point: Point) -> Hit {
+        let mut hit = Hit { over: Vec::new(), control: None, lists: Vec::new() };
+        if let Some(root) = &self.root {
+            self.hit_from(root, Place::default(), point, &mut hit);
+        }
+        hit
+    }
+
+    /// True if the element or something in it takes the pointer; siblings behind it then don't.
+    fn hit_from(&self, element: &Element<M>, parent: Place, point: Point, hit: &mut Hit) -> bool {
+        let place = self.place(element, parent);
+        let inside = is_inside(element, place, point);
+        let look = &element.view.look;
+        let list = matches!(element.view.kind, Kind::Lazy(_));
+        if !inside && (list || look.radius.is_some() || look.alpha < 1.0) {
+            return false;
+        }
+        let before = hit.over.len();
+        let taker = inside && (element.is_control() || look.fill.is_some_and(|fill| fill.hover != fill.rest));
+        if taker {
+            hit.over.push(element.id);
+        }
+        if list {
+            hit.lists.push(element.id);
+        }
+        let deeper = self.children(element).rev().any(|child| self.hit_from(child, place, point, hit));
+        if !deeper && inside && element.is_control() {
+            hit.control = Some(element.id);
+        }
+        debug_assert!(hit.over.len() >= before);
+        deeper || taker || list
+    }
+
+    fn contains(&self, id: Id, point: Point) -> bool {
+        self.find(id).is_some_and(|(element, place)| is_inside(element, place, point))
+    }
+
+    fn find(&self, id: Id) -> Option<(&Element<M>, Place)> {
+        let mut found = None;
+        self.visit(&mut |element, place| {
+            if element.id == id {
+                found = Some((element, place));
+            }
+        });
+        found
+    }
+}
+
+fn is_inside<M>(element: &Element<M>, place: Place, point: Point) -> bool {
+    let p = place.local(point);
+    (0.0..element.rect.width()).contains(&p.x) && (0.0..element.rect.height()).contains(&p.y)
+}
+
+/// Lists inside the rows of another list aren't found; blossom's rows that scroll sideways come with the screens.
+fn find_view<M>(element: &Element<M>, id: Id) -> Option<&Element<M>> {
+    if element.id == id { Some(element) } else { element.children.iter().find_map(|child| find_view(child, id)) }
+}

@@ -11,6 +11,7 @@ use skia_safe::gradient::shaders;
 
 use crate::background::premul_gradient;
 use crate::color::Rgba;
+use crate::icons::Icon;
 use crate::theme::{Colors, Palette};
 
 /// Icon masks by path data and pixel size. An icon is a few hundred bytes, and there are only a few dozen.
@@ -22,7 +23,7 @@ pub struct Icons {
 impl Icons {
     /// Draws a 24x24 Material icon into a square of `size` pixels, as Compose does: rasterised once to an alpha mask
     /// of that size, then tinted.
-    pub fn draw(&self, canvas: &Canvas, icon: &'static [&'static str], x: f32, y: f32, size: f32, tint: Rgba) {
+    pub fn draw(&self, canvas: &Canvas, icon: Icon, x: f32, y: f32, size: f32, tint: Rgba) {
         let mut masks = self.masks.borrow_mut();
         let mask = masks.entry((icon.as_ptr(), size.to_bits())).or_insert_with(|| rasterize(icon, size));
         let mut paint = Paint::default();
@@ -53,10 +54,8 @@ fn rasterize(icon: &[&str], size: f32) -> Image {
     surface.image_snapshot()
 }
 
-/// Album art in a rounded square, over the gradient that stands in until it has loaded.
-pub fn draw_artwork(canvas: &Canvas, icons: &Icons, image: Option<&Image>, rect: Rect, radius: f32, icon_size: f32, palette: &Palette) {
-    canvas.save();
-    canvas.clip_rrect(RRect::new_rect_xy(rect, radius, radius), None, true);
+/// Album art over the gradient that stands in until it has loaded. The caller clips the corners.
+pub fn draw_artwork(canvas: &Canvas, icons: &Icons, image: Option<&Image>, rect: Rect, icon_size: f32, palette: &Palette) {
     let colors = [palette.vibrant.with_alpha(0.55).skia4f(), palette.muted.with_alpha(0.75).skia4f()];
     let ends = (Point::new(rect.left, rect.top), Point::new(rect.right, rect.bottom));
     let mut paint = Paint::default();
@@ -75,11 +74,10 @@ pub fn draw_artwork(canvas: &Canvas, icons: &Icons, image: Option<&Image>, rect:
             icons.draw(canvas, crate::icons::MUSIC_NOTE, x, y, icon_size, Rgba::WHITE.with_alpha(0.7));
         }
     }
-    canvas.restore();
 }
 
-/// `GlassSlider` at rest: a frosted track, the fill up to `fraction`, and the thumb.
-pub fn draw_slider(canvas: &Canvas, rect: Rect, fraction: f32, scale: f32, colors: &Colors) {
+/// `GlassSlider`: a frosted track, the fill up to `fraction`, and a thumb of `thumb` dp.
+pub fn draw_slider(canvas: &Canvas, rect: Rect, fraction: f32, thumb: f32, scale: f32, colors: &Colors) {
     let (w, h) = (rect.width(), rect.height());
     let track_height = 6.0 * scale;
     let y = rect.top + (h - track_height) / 2.0;
@@ -92,7 +90,7 @@ pub fn draw_slider(canvas: &Canvas, rect: Rect, fraction: f32, scale: f32, color
     bar(if colors.is_dark { Rgba::WHITE.with_alpha(0.18) } else { Rgba::BLACK.with_alpha(0.12) }, w, track_height);
     bar(Rgba::WHITE.with_alpha(0.35), w, track_height / 2.0);
     bar(if colors.is_dark { Rgba::WHITE.with_alpha(0.92) } else { colors.accent }, w * fraction, track_height);
-    let thumb = 12.0 * scale / 2.0;
+    let thumb = thumb * scale / 2.0;
     let cx = rect.left + (w * fraction).clamp(thumb, w - thumb);
     let cy = rect.top + h / 2.0;
     let disc = |color: Rgba, radius: f32, y: f32| {

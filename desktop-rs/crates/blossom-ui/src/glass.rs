@@ -40,7 +40,7 @@ thread_local! {
 }
 
 /// Compose's `BlurEffect` radius to a Skia sigma.
-fn sigma(radius: f32) -> f32 {
+pub(crate) fn sigma(radius: f32) -> f32 {
     if radius > 0.0 { 0.57735 * radius + 0.5 } else { 0.0 }
 }
 
@@ -56,7 +56,8 @@ pub fn tint_alpha(quality: Quality, dark: bool, tint: Rgba, text: Rgba, dominant
 
 /// One glass panel. Filters and shaders are built once per size and reused every frame.
 pub struct Glass {
-    rect: Rect,
+    /// In pixels.
+    size: (f32, f32),
     quality: Quality,
     tint: Rgba,
     scale: f32,
@@ -70,13 +71,13 @@ pub struct Glass {
 }
 
 impl Glass {
-    /// `rect` and `radius` in pixels; `scale` is pixels per dp; `tint` carries its final alpha (see [`tint_alpha`]).
-    pub fn new(rect: Rect, radius: f32, scale: f32, quality: Quality, tint: Rgba) -> Self {
-        let (w, h) = (rect.width(), rect.height());
+    /// `size` and `radius` in pixels; `scale` is pixels per dp; `tint` carries its final alpha (see [`tint_alpha`]).
+    pub fn new(size: (f32, f32), radius: f32, scale: f32, quality: Quality, tint: Rgba) -> Self {
+        let (w, h) = size;
         let radius = radius.min(w.min(h) / 2.0);
         let shape = RRect::new_rect_xy(Rect::from_wh(w, h), radius, radius);
         let mut glass = Self {
-            rect,
+            size,
             quality,
             tint,
             scale,
@@ -97,8 +98,9 @@ impl Glass {
         glass
     }
 
-    pub fn rect(&self) -> Rect {
-        self.rect
+    /// Whether [`Glass::new`] with the same arguments would give the same panel.
+    pub fn fits(&self, size: (f32, f32), radius: f32, quality: Quality, tint: Rgba) -> bool {
+        self.size == size && self.radius == radius.min(size.0.min(size.1) / 2.0) && self.quality == quality && self.tint == tint
     }
 
     /// `vibrancy(); blur(); lens()` and the padding those leave.
@@ -114,7 +116,7 @@ impl Glass {
         let padding = (blur - height).max(0.0);
         let mut shader = RuntimeShaderBuilder::new(REFRACTION_EFFECT.with(|e| e.get_or_init(|| effect(REFRACTION)).clone()));
         let mut set = |name: &str, v: &[f32]| shader.set_uniform_float(name, v).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-        set("size", &[self.rect.width(), self.rect.height()]);
+        set("size", &[self.size.0, self.size.1]);
         set("offset", &[-padding, -padding]);
         set("cornerRadii", &[self.radius; 4]);
         set("refractionHeight", &[height]);
@@ -127,7 +129,7 @@ impl Glass {
 
     /// `Highlight.Default`: a half-dp rim lit from 45 degrees.
     fn highlight_paint(&self) -> Paint {
-        let (w, h) = (self.rect.width(), self.rect.height());
+        let (w, h) = (self.size.0, self.size.1);
         let mut shader = RuntimeShaderBuilder::new(HIGHLIGHT_EFFECT.with(|e| e.get_or_init(|| effect(HIGHLIGHT)).clone()));
         let mut set = |name: &str, v: &[f32]| shader.set_uniform_float(name, v).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         set("size", &[w, h]);
@@ -156,26 +158,23 @@ impl Glass {
         paint
     }
 
-    /// Draws the panel. `backdrop` draws what is behind it, in the canvas's own coordinates; `content` draws what is
-    /// on it, relative to the panel's top left corner.
-    pub fn draw(&self, canvas: &Canvas, backdrop: &dyn Fn(&Canvas), content: &dyn Fn(&Canvas)) {
-        canvas.save();
-        canvas.translate((self.rect.left, self.rect.top));
+    /// Draws the panel at the canvas's origin, which lies at `place` in the window. `backdrop` draws what is behind it
+    /// in the window's coordinates; `content` draws what is on it.
+    pub fn draw(&self, canvas: &Canvas, place: (f32, f32), backdrop: &dyn Fn(&Canvas), content: &dyn Fn(&Canvas)) {
         if self.quality == Quality::Off {
             self.draw_solid(canvas, content);
         } else {
             self.draw_shadow(canvas);
-            self.draw_body(canvas, backdrop, content);
+            self.draw_body(canvas, place, backdrop, content);
             self.draw_highlight(canvas);
         }
-        canvas.restore();
     }
 
     /// The shadow, with the panel's own area cut out so it never darkens the glass.
     fn draw_shadow(&self, canvas: &Canvas) {
         let radius = SHADOW_RADIUS * self.scale;
         let offset = radius / 6.0;
-        let bounds = Rect::from_wh((self.rect.width() + radius * 4.0).ceil(), (self.rect.height() + radius * 4.0 + offset).ceil());
+        let bounds = Rect::from_wh((self.size.0 + radius * 4.0).ceil(), (self.size.1 + radius * 4.0 + offset).ceil());
         let mut clear = Paint::default();
         clear.set_anti_alias(true).set_blend_mode(BlendMode::Clear);
         canvas.save();
@@ -189,8 +188,8 @@ impl Glass {
         canvas.restore();
     }
 
-    fn draw_body(&self, canvas: &Canvas, backdrop: &dyn Fn(&Canvas), content: &dyn Fn(&Canvas)) {
-        let (w, h) = (self.rect.width(), self.rect.height());
+    fn draw_body(&self, canvas: &Canvas, place: (f32, f32), backdrop: &dyn Fn(&Canvas), content: &dyn Fn(&Canvas)) {
+        let (w, h) = (self.size.0, self.size.1);
         let pad = self.padding.trunc();
         canvas.save();
         canvas.clip_rrect(self.shape, None, true);
@@ -199,7 +198,7 @@ impl Glass {
         canvas.save();
         canvas.translate((-pad, -pad));
         canvas.save_layer(&SaveLayerRec::default().bounds(&Rect::from_wh(w.trunc() + pad * 2.0, h.trunc() + pad * 2.0)).paint(&self.backdrop));
-        canvas.translate((self.padding - self.rect.left, self.padding - self.rect.top));
+        canvas.translate((self.padding - place.0, self.padding - place.1));
         backdrop(canvas);
         canvas.restore();
         canvas.restore();
@@ -213,11 +212,11 @@ impl Glass {
     fn draw_tint(&self, canvas: &Canvas) {
         let mut tint = Paint::default();
         tint.set_anti_alias(true).set_color(self.tint.skia());
-        canvas.draw_rect(Rect::from_wh(self.rect.width(), self.rect.height()), &tint);
+        canvas.draw_rect(Rect::from_wh(self.size.0, self.size.1), &tint);
     }
 
     fn draw_highlight(&self, canvas: &Canvas) {
-        let bounds = Rect::from_wh(self.rect.width().ceil() + 2.0, self.rect.height().ceil() + 2.0);
+        let bounds = Rect::from_wh(self.size.0.ceil() + 2.0, self.size.1.ceil() + 2.0);
         let mut plus = Paint::default();
         plus.set_blend_mode(BlendMode::Plus);
         canvas.save();
@@ -248,7 +247,7 @@ impl Glass {
             .set_style(PaintStyle::Stroke)
             .set_stroke_width(stroke)
             .set_color(Rgba::WHITE.with_alpha(HAIRLINE_ALPHA).skia());
-        let inner = Rect::from_wh(self.rect.width(), self.rect.height()).with_inset((stroke / 2.0, stroke / 2.0));
+        let inner = Rect::from_wh(self.size.0, self.size.1).with_inset((stroke / 2.0, stroke / 2.0));
         let r = (self.radius - stroke / 2.0).max(0.0);
         canvas.draw_rrect(RRect::new_rect_xy(inner, r, r), &hairline);
         canvas.restore();

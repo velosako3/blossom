@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Views to elements: taffy does the flexbox, and every place and size is rounded where Compose rounds it.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use skia_safe::Rect;
+use taffy::compute_leaf_layout;
+use taffy::prelude::*;
+
+use super::{Element, Id, List, Theme, Tree, child_id};
+use crate::color::Rgba;
+use crate::glass::{Glass, tint_alpha};
+use crate::text::Type;
+use crate::view::{self, Direction, Kind, Length, View};
+
+/// Text, size and weight in bits, colour, width in bits, lines.
+pub(super) type LabelKey = (Rc<str>, [u32; 4], Rgba, u32, usize);
+
+/// Text taffy asks the size of.
+struct Text {
+    text: Rc<str>,
+    kind: Type,
+    color: Rgba,
+    max_lines: usize,
+}
+
+/// Half up, as Kotlin's `roundToInt`, forgiving what taffy's additions lose.
+fn round(v: f32) -> f32 {
+    (v + 0.5 + 1.0 / 1024.0).floor()
+}
+
+impl<M: Clone> Tree<M> {
+    /// Lays `view` out in `size` pixels; a height of infinity means as high as the content.
+    pub(super) fn lay_out(&mut self, view: View<M>, id: Id, size: (f32, f32)) -> Element<M> {
+        let mut taffy: TaffyTree<Text> = TaffyTree::new();
+        taffy.disable_rounding();
+        let root = self.build(&mut taffy, &view, None);
+        let mut style = taffy.style(root).expect("node").clone();
+        style.size.width = length(size.0);
+        if size.1.is_finite() {
+            style.size.height = length(size.1);
+        }
+        taffy.set_style(root, style).expect("node");
+        let space = Size { width: AvailableSpace::Definite(size.0), height: if size.1.is_finite() { AvailableSpace::Definite(size.1) } else { AvailableSpace::MaxContent } };
+        taffy
+            .compute_layout_with_measure(root, space, |input, _, text, style| {
+                compute_leaf_layout(input, style, |_, _| 0.0, |known, available| {
+                let Some(text) = &text else { return Size::ZERO };
+                let max_width = known.width.unwrap_or(match available.width {
+                    AvailableSpace::Definite(width) => width.max(0.0),
+                    AvailableSpace::MaxContent | AvailableSpace::MinContent => f32::INFINITY,
+                });
+                let label = self.label(text, max_width);
+                Size { width: known.width.unwrap_or(label.width), height: known.height.unwrap_or(label.height) }
+                })
+            })
+            .expect("layout");
+        self.element(&taffy, root, view, id)
+    }
+
+    fn build(&self, taffy: &mut TaffyTree<Text>, view: &View<M>, parent: Option<Direction>) -> NodeId {
+        let style = style(&self.theme, &view.layout, parent);
+        if let Kind::Text { text, kind, color, max_lines } = &view.kind {
+            let text = Text { text: text.clone(), kind: *kind, color: *color, max_lines: *max_lines };
+            return taffy.new_leaf_with_context(style, text).expect("node");
+        }
+        let children: Vec<NodeId> = view.children.iter().map(|child| self.build(taffy, child, Some(view.layout.direction))).collect();
+        taffy.new_with_children(style, &children).expect("node")
+    }
+
+    fn label(&mut self, text: &Text, max_width: f32) -> Rc<crate::text::Label> {
+        let Text { text, kind, color, max_lines } = text;
+        let style = [kind.weight as u32, kind.size.to_bits(), kind.line.to_bits(), kind.tracking.to_bits()];
+        let key = (text.clone(), style, *color, max_width.to_bits(), *max_lines);
+        let (fonts, scale) = (&self.fonts, self.theme.scale);
+        self.labels.entry(key).or_insert_with(|| Rc::new(fonts.lay_out(text, *kind, *color, scale, max_width, *max_lines))).clone()
+    }
+
+    fn element(&mut self, taffy: &TaffyTree<Text>, node: NodeId, mut view: View<M>, id: Id) -> Element<M> {
+        let layout = taffy.layout(node).expect("layout");
+        let rect = Rect::from_xywh(round(layout.location.x), round(layout.location.y), round(layout.size.width), round(layout.size.height));
+        let label = taffy.get_node_context(node).map(|text| self.label(text, rect.width()));
+        let glass = view.look.glass.map(|_| self.glass(rect, view.look.radius.unwrap_or(0.0)));
+        let nodes = taffy.children(node).expect("node");
+        let children = std::mem::take(&mut view.children);
+        let children = children.into_iter().zip(nodes).enumerate().map(|(i, (child, node))| {
+            let id = child_id(id, child.key.unwrap_or(i as u64));
+            self.element(taffy, node, child, id)
+        });
+        let children = children.collect();
+        let element = Element { id, rect, view, label, glass, children };
+        if let Kind::Lazy(_) = element.view.kind {
+            self.open_list(&element);
+        }
+        element
+    }
+
+    /// The panel from before if it still fits, else a new one.
+    fn glass(&mut self, rect: Rect, radius: f32) -> Glass {
+        let Theme { colors, palette, quality, scale, .. } = self.theme;
+        let tint = colors.surface.with_alpha(tint_alpha(quality, colors.is_dark, colors.surface, colors.on_surface, palette.dominant));
+        let size = (rect.width(), rect.height());
+        match self.glasses.iter().position(|glass| glass.fits(size, radius * scale, quality, tint)) {
+            Some(old) => self.glasses.swap_remove(old),
+            None => Glass::new(size, radius * scale, scale, quality, tint),
+        }
+    }
+
+    fn open_list(&mut self, element: &Element<M>) {
+        let Kind::Lazy(lazy) = &element.view.kind else { return };
+        let size = (element.rect.width(), element.rect.height());
+        let old = self.states.get_mut(&element.id).and_then(|state| state.list.take());
+        let mut list = old.unwrap_or_else(|| List { version: lazy.version, first: 0, offset: 0, rest: 0.0, size, count: 0, at_end: false, rows: BTreeMap::new() });
+        if list.version != lazy.version || list.size.0 != size.0 {
+            list.rows.clear();
+        }
+        list.version = lazy.version;
+        list.size = size;
+        list.count = (lazy.count)(size.0 / self.theme.scale);
+        list.first = list.first.min(list.count.saturating_sub(1));
+        self.fill_list(element.id, lazy, &mut list);
+        self.states.entry(element.id).or_default().list = Some(list);
+    }
+
+    /// Lays out the rows the view shows and lets go of the others; keeps the position within the content.
+    pub(super) fn fill_list(&mut self, id: Id, lazy: &view::Lazy<M>, list: &mut List<M>) {
+        let gap = self.theme.px(lazy.gap) as i32;
+        let height = list.size.1 as i32;
+        while list.offset < 0 && list.first > 0 {
+            list.first -= 1;
+            list.offset += self.row(id, lazy, list, list.first) + gap;
+        }
+        list.offset = list.offset.max(0);
+        let last = loop {
+            // Rows above the edge, then rows until the view is full.
+            while list.first + 1 < list.count {
+                let row = self.row(id, lazy, list, list.first) + gap;
+                if list.offset < row {
+                    break;
+                }
+                list.offset -= row;
+                list.first += 1;
+            }
+            let (mut y, mut row) = (-list.offset, list.first);
+            while row < list.count && y < height {
+                y += self.row(id, lazy, list, row) + gap;
+                row += 1;
+            }
+            let bottom = y - gap + self.theme.px(lazy.end) as i32;
+            list.at_end = row == list.count && bottom <= height;
+            let short = height - bottom;
+            if row < list.count || short <= 0 || (list.first == 0 && list.offset == 0) {
+                break row;
+            }
+            // Past the end: back until the last row rests on the bottom edge, or the first on the top.
+            list.offset -= short;
+            while list.offset < 0 && list.first > 0 {
+                list.first -= 1;
+                list.offset += self.row(id, lazy, list, list.first) + gap;
+            }
+            list.offset = list.offset.max(0);
+        };
+        list.rows.retain(|row, _| (list.first..last).contains(row));
+        let mut y = -list.offset;
+        for row in list.rows.values_mut() {
+            row.rect = Rect::from_xywh(0.0, y as f32, row.rect.width(), row.rect.height());
+            y += row.rect.height() as i32 + gap;
+        }
+    }
+
+    /// The height of a row, which is laid out if it isn't yet.
+    fn row(&mut self, id: Id, lazy: &view::Lazy<M>, list: &mut List<M>, row: usize) -> i32 {
+        if !list.rows.contains_key(&row) {
+            let view = (lazy.row)(list.size.0 / self.theme.scale, row);
+            let id = child_id(id, view.key.unwrap_or(row as u64));
+            let element = self.lay_out(view, id, (list.size.0, f32::INFINITY));
+            list.rows.insert(row, element);
+        }
+        list.rows[&row].rect.height() as i32
+    }
+}
+
+fn style(theme: &Theme, layout: &view::Layout, parent: Option<Direction>) -> Style {
+    let px = |dp: f32| theme.px(dp);
+    let align = |align| match align {
+        view::Align::Start => AlignItems::START,
+        view::Align::Center => AlignItems::CENTER,
+        view::Align::End => AlignItems::END,
+    };
+    let mut style = Style {
+        display: Display::Flex,
+        flex_direction: match layout.direction {
+            Direction::Row => FlexDirection::Row,
+            Direction::Column => FlexDirection::Column,
+        },
+        size: Size { width: dimension(theme, layout.width), height: dimension(theme, layout.height) },
+        min_size: Size { width: zero(), height: length(px(layout.min_height)) },
+        max_size: Size { width: layout.max_width.map_or(auto(), |dp| length(px(dp))), height: auto() },
+        padding: taffy::Rect {
+            left: length(px(layout.padding.left)),
+            right: length(px(layout.padding.right)),
+            top: length(px(layout.padding.top)),
+            bottom: length(px(layout.padding.bottom)),
+        },
+        gap: Size { width: length(px(layout.gap)), height: length(px(layout.gap)) },
+        align_items: align(layout.cross),
+        justify_content: match layout.main {
+            view::Align::Start => JustifyContent::START,
+            view::Align::Center => JustifyContent::CENTER,
+            view::Align::End => JustifyContent::END,
+        },
+        ..Default::default()
+    };
+    if let Some(at) = layout.overlay {
+        let inset = |dp: Option<f32>| dp.map_or(auto(), |dp| length(px(dp)));
+        style.position = Position::Absolute;
+        style.inset = taffy::Rect { left: inset(at.left), right: inset(at.right), top: inset(at.top), bottom: inset(at.bottom) };
+        return style;
+    }
+    let (along, across) = match parent {
+        Some(Direction::Column) => (layout.height, layout.width),
+        _ => (layout.width, layout.height),
+    };
+    let weight = if along == Length::Fill { layout.weight.max(1.0) } else { layout.weight };
+    if weight > 0.0 {
+        style.flex_grow = weight;
+        style.flex_basis = length(0.0);
+    }
+    // Text gives way in a row; nothing does in a column, where Compose lets content run over.
+    style.flex_shrink = if parent == Some(Direction::Column) && weight == 0.0 || matches!(along, Length::Dp(_)) { 0.0 } else { 1.0 };
+    if across == Length::Fill {
+        style.align_self = Some(AlignItems::STRETCH);
+    }
+    style
+}
+
+fn dimension(theme: &Theme, along: Length) -> Dimension {
+    match along {
+        Length::Dp(dp) => length(theme.px(dp)),
+        Length::Auto | Length::Fill => auto(),
+    }
+}

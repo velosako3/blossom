@@ -10,30 +10,40 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asSkiaBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.DesktopComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.MouseInjectionScope
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
 import coil3.EventListener
@@ -45,7 +55,13 @@ import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import io.github.velosako3.blossom.core.designsystem.background.BlossomBackground
 import io.github.velosako3.blossom.core.designsystem.color.ArtworkPalette
+import io.github.velosako3.blossom.core.designsystem.components.GlassButton
+import io.github.velosako3.blossom.core.designsystem.components.GlassChip
+import io.github.velosako3.blossom.core.designsystem.components.GlassIconButton
+import io.github.velosako3.blossom.core.designsystem.components.GlassSidebarItem
+import io.github.velosako3.blossom.core.designsystem.components.GlassSlider
 import io.github.velosako3.blossom.core.designsystem.components.MediaCard
+import io.github.velosako3.blossom.core.designsystem.components.MediaRow
 import io.github.velosako3.blossom.core.designsystem.glass.GlassQuality
 import io.github.velosako3.blossom.core.designsystem.glass.GlassSurface
 import io.github.velosako3.blossom.core.designsystem.glass.LocalBarsPadding
@@ -63,10 +79,6 @@ import io.github.velosako3.blossom.feature.nowplaying.PlayerBar
 import io.github.velosako3.blossom.navigation.Navigator
 import io.github.velosako3.blossom.shell.ExpandedShell
 import io.github.velosako3.blossom.shell.ShellSlots
-import kotlinx.coroutines.flow.MutableStateFlow
-import org.jetbrains.skia.EncodedImageFormat
-import org.jetbrains.skia.Image
-import org.jetbrains.skiko.GraphicsApi
 import java.awt.Rectangle
 import java.awt.Robot
 import java.io.File
@@ -76,6 +88,10 @@ import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Image
+import org.jetbrains.skiko.GraphicsApi
 
 /**
  * Reference images for the native desktop app in `desktop-rs/`, which renders the same scenes and compares them.
@@ -189,6 +205,63 @@ class DesktopRsReferenceTest {
                     assertEquals(0, failed.get(), "covers that failed to load")
                     save("m0_${quality.name.lowercase()}_${if (dark) "dark" else "light"}_scroll$scroll")
                 }
+            }
+        }
+    }
+
+    /**
+     * Controls while they are used, some milliseconds after the pointer did something. `m0-compare` replays the same
+     * steps, frame by frame.
+     */
+    @Test fun controls() {
+        if (out == null) return
+        val steps: List<Pair<String, MouseInjectionScope.() -> Unit>> = listOf(
+            "press_icon" to { moveTo(Offset(52f, 52f)); press() },
+            "press_button" to { moveTo(Offset(170f, 52f)); press() },
+            "press_prominent" to { moveTo(Offset(300f, 52f)); press() },
+            "press_chip" to { moveTo(Offset(430f, 52f)); press() },
+            "press_chosen_chip" to { moveTo(Offset(540f, 52f)); press() },
+            "hover_item" to { moveTo(Offset(100f, 170f)) },
+            "click_item" to { moveTo(Offset(100f, 170f)); press(); release() },
+            "drag_slider" to { moveTo(Offset(400f, 128f)); press(); moveTo(Offset(480f, 128f)) },
+            "hover_row" to { moveTo(Offset(400f, 200f)) },
+            "press_row" to { moveTo(Offset(400f, 200f)); press() },
+            "press_card" to { moveTo(Offset(100f, 300f)); press() },
+        )
+        for ((name, step) in steps) runDesktopComposeUiTest(640, 460) {
+            mainClock.autoAdvance = false
+            setContent { Controls() }
+            mainClock.advanceTimeBy(1_000)
+            onRoot().performMouseInput(step)
+            var frame = 0
+            for ((ms, frames) in listOf(0 to 0, 16 to 1, 50 to 4, 100 to 7, 150 to 10, 280 to 18, 450 to 29)) {
+                while (frame < frames) { mainClock.advanceTimeByFrame(); frame++ }
+                save("control_${name}_${ms}ms")
+            }
+        }
+    }
+
+    @Composable
+    private fun Controls() {
+        var item by remember { mutableStateOf(0) }
+        var value by remember { mutableStateOf(0.3f) }
+        BlossomTheme(darkTheme = true, palette = ArtworkPalette.Default, glassQuality = GlassQuality.FULL, reduceMotion = false) {
+            BusyShapes(Modifier.glassBackdropSource())
+            Box(Modifier.fillMaxSize()) {
+                GlassIconButton({}, Icons.Rounded.PlayArrow, "Play", Modifier.offset(30.dp, 30.dp))
+                GlassButton({}, Modifier.offset(100.dp, 30.dp)) { Text("Import playlist") }
+                GlassButton({}, Modifier.offset(260.dp, 30.dp), prominent = true) { Text("Play all") }
+                GlassChip(false, {}, "Artists", Modifier.offset(390.dp, 34.dp))
+                GlassChip(true, {}, "Songs", Modifier.offset(500.dp, 34.dp))
+                Column(Modifier.offset(30.dp, 100.dp).width(200.dp)) {
+                    GlassSidebarItem("Home", item == 0, { item = 0 }, icon = Icons.Rounded.MusicNote)
+                    GlassSidebarItem("Library", item == 1, { item = 1 }, icon = Icons.Rounded.MusicNote)
+                }
+                GlassSlider(value, { value = it }, Modifier.offset(300.dp, 112.dp).width(300.dp))
+                Box(Modifier.offset(260.dp, 170.dp).width(350.dp)) {
+                    MediaRow("Pink + White", "Frank Ocean", null, trailingText = "3:04", onClick = {})
+                }
+                MediaCard("A title long enough for two lines", "Frank Ocean", null, {}, Modifier.offset(30.dp, 220.dp))
             }
         }
     }

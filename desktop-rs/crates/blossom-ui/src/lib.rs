@@ -4,9 +4,12 @@
 
 pub mod background;
 pub mod color;
+pub mod components;
 pub mod glass;
 pub mod icons;
 pub mod motion;
 pub mod painter;
 pub mod text;
 pub mod theme;
+pub mod tree;
+pub mod view;

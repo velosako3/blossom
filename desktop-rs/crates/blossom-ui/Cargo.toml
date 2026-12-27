@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 skia-safe.workspace = true
+taffy = { version = "0.17.0", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_Graphics_DirectWrite"] }

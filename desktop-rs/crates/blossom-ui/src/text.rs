@@ -23,12 +23,21 @@ const fn style(weight: i32, size: f32, line: f32, tracking: f32) -> Type {
     Type { weight, size, line, tracking }
 }
 
+pub const DISPLAY_LARGE: Type = style(700, 48.0, 54.0, -0.02);
+pub const DISPLAY_MEDIUM: Type = style(700, 36.0, 42.0, -0.02);
+pub const DISPLAY_SMALL: Type = style(700, 30.0, 38.0, -0.015);
+pub const HEADLINE_LARGE: Type = style(700, 28.0, 34.0, -0.01);
 pub const HEADLINE_MEDIUM: Type = style(600, 24.0, 30.0, -0.01);
+pub const HEADLINE_SMALL: Type = style(600, 20.0, 26.0, 0.0);
+pub const TITLE_LARGE: Type = style(600, 20.0, 26.0, -0.005);
+pub const TITLE_MEDIUM: Type = style(600, 16.0, 22.0, 0.0);
 pub const TITLE_SMALL: Type = style(600, 14.0, 20.0, 0.0);
+pub const BODY_LARGE: Type = style(400, 16.0, 24.0, 0.0);
 pub const BODY_MEDIUM: Type = style(400, 14.0, 20.0, 0.0);
 pub const BODY_SMALL: Type = style(400, 12.0, 16.0, 0.0);
 pub const LABEL_LARGE: Type = style(500, 14.0, 18.0, 0.005);
 pub const LABEL_MEDIUM: Type = style(500, 12.0, 16.0, 0.01);
+pub const LABEL_SMALL: Type = style(500, 11.0, 14.0, 0.02);
 
 /// Properties for every surface text is drawn on. The Skia inside Compose is built to smooth text on Windows with the
 /// system's gamma and contrast; the one here isn't, so a surface has to carry them.

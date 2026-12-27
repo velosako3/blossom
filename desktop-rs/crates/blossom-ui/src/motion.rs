@@ -62,7 +62,7 @@ impl Spec {
     }
 }
 
-const NANOS_PER_MS: i64 = 1_000_000;
+pub const NANOS_PER_MS: i64 = 1_000_000;
 
 /// `SpringSimulation.updateValues`.
 fn spring(damping: f32, stiffness: f32, from: f32, to: f32, velocity: f32, ms: i64) -> (f32, f32) {

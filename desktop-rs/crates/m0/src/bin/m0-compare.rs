@@ -13,9 +13,13 @@ use blossom_m0::covers;
 use blossom_m0::scene::{CARD, Look, Scene};
 use blossom_ui::background::{Background, STILL_PHASE, phase_at};
 use blossom_ui::color::Rgba;
+use blossom_ui::components::{IconButton, button, chip, media_card, media_row, sidebar_item, slider};
 use blossom_ui::glass::{Glass, Quality, tint_alpha};
 use blossom_ui::text::surface_props;
+use blossom_ui::icons;
 use blossom_ui::theme::{DARK, DEFAULT_PALETTE, LIGHT, RADIUS_FULL, RADIUS_LARGE};
+use blossom_ui::tree::{Theme, Tree};
+use blossom_ui::view::{Overlay, View, column, row};
 use skia_safe::{Canvas, Data, EncodedImageFormat, Image, ImageInfo, Paint, PaintStyle, Point, Rect, surfaces};
 
 const QUALITIES: [(Quality, &str); 3] = [(Quality::Off, "off"), (Quality::Reduced, "reduced"), (Quality::Full, "full")];
@@ -72,9 +76,114 @@ fn glass_scene(quality: Quality, dark: bool) -> Image {
             (660.0, 40.0, 200.0, 560.0, RADIUS_LARGE),
             (60.0, 540.0, 44.0, 44.0, RADIUS_FULL),
         ] {
-            Glass::new(Rect::from_xywh(x, y, w, h), radius, 1.0, quality, tint).draw(canvas, &|c| busy_shapes(c, size), &|_| {});
+            canvas.save();
+            canvas.translate((x, y));
+            Glass::new((w, h), radius, 1.0, quality, tint).draw(canvas, (x, y), &|c| busy_shapes(c, size), &|_| {});
+            canvas.restore();
         }
     })
+}
+
+/// What the pointer does before the frames of a scene, as in the Kotlin test's `controls`.
+enum Step {
+    Move(f32, f32),
+    Press,
+    Release,
+}
+
+/// Milliseconds after the steps, and the frames Compose drew by then.
+const MOMENTS: [(u32, i64); 7] = [(0, 0), (16, 1), (50, 4), (100, 7), (150, 10), (280, 18), (450, 29)];
+const FRAME_NANOS: i64 = 16_000_000;
+
+/// The Kotlin test's `Controls`.
+struct Gallery {
+    item: usize,
+    value: f32,
+}
+
+#[derive(Clone)]
+enum Used {
+    Nothing,
+    Item(usize),
+    Value(f32),
+}
+
+impl Gallery {
+    fn view(&self) -> View<Used> {
+        let colors = DARK;
+        let at = |x: f32, y: f32, view: View<Used>| view.overlay(Overlay { left: Some(x), top: Some(y), ..Default::default() });
+        let item = |i: usize, label: &'static str| sidebar_item(label, Some(icons::MUSIC_NOTE), self.item == i, &colors, Used::Item(i));
+        row(vec![
+            at(30.0, 30.0, IconButton::new(icons::PLAY_ARROW, "Play", colors.on_surface, Used::Nothing).view()),
+            at(100.0, 30.0, button("Import playlist", None, false, true, &colors, Used::Nothing)),
+            at(260.0, 30.0, button("Play all", None, true, true, &colors, Used::Nothing)),
+            at(390.0, 34.0, chip("Artists", None, false, &colors, Used::Nothing)),
+            at(500.0, 34.0, chip("Songs", None, true, &colors, Used::Nothing)),
+            at(30.0, 100.0, column(vec![item(0, "Home"), item(1, "Library")]).width(200.0)),
+            at(300.0, 112.0, column(vec![slider("", self.value, Used::Value, None)]).width(300.0)),
+            at(260.0, 170.0, column(vec![media_row("Pink + White".into(), Some("Frank Ocean".into()), None, Some("3:04".into()), vec![], &colors, Used::Nothing)]).width(350.0)),
+            at(30.0, 220.0, media_card("A title long enough for two lines".into(), Some("Frank Ocean".into()), None, false, CARD, &colors, Used::Nothing)),
+        ])
+        .fill()
+    }
+
+    fn update(&mut self, tree: &mut Tree<Used>) {
+        for message in tree.take_messages() {
+            match message {
+                Used::Nothing => continue,
+                Used::Item(i) => self.item = i,
+                Used::Value(v) => self.value = v,
+            }
+            tree.show(self.view());
+        }
+    }
+}
+
+fn check_controls(report: &mut Report) {
+    use Step::{Move, Press, Release};
+    let scenes: [(&str, &[Step]); 11] = [
+        ("press_icon", &[Move(52.0, 52.0), Press]),
+        ("press_button", &[Move(170.0, 52.0), Press]),
+        ("press_prominent", &[Move(300.0, 52.0), Press]),
+        ("press_chip", &[Move(430.0, 52.0), Press]),
+        ("press_chosen_chip", &[Move(540.0, 52.0), Press]),
+        ("hover_item", &[Move(100.0, 170.0)]),
+        ("click_item", &[Move(100.0, 170.0), Press, Release]),
+        ("drag_slider", &[Move(400.0, 128.0), Press, Move(480.0, 128.0)]),
+        ("hover_row", &[Move(400.0, 200.0)]),
+        ("press_row", &[Move(400.0, 200.0), Press]),
+        ("press_card", &[Move(100.0, 300.0), Press]),
+    ];
+    let size = (640.0, 460.0);
+    for (name, steps) in scenes {
+        let mut gallery = Gallery { item: 0, value: 0.3 };
+        let theme = Theme { colors: DARK, palette: DEFAULT_PALETTE, quality: Quality::Full, reduce_motion: false, scale: 1.0 };
+        let mut tree = Tree::new(theme, size);
+        tree.show(gallery.view());
+        tree.frame(0);
+        // What the pointer did shows from the next frame on; at 0 ms the window still has the last one.
+        let mut check = |tree: &Tree<Used>, ms| {
+            let image = render((640, 460), |c| tree.draw(c, &|c| busy_shapes(c, size), &|_, _| None));
+            report.check(&format!("control_{name}_{ms}ms"), &image);
+        };
+        check(&tree, 0);
+        for step in steps {
+            match step {
+                Move(x, y) => tree.pointer_moved(*x, *y),
+                Press => tree.pointer_down(),
+                Release => tree.pointer_up(),
+            }
+            gallery.update(&mut tree);
+        }
+        let mut frame = 0;
+        for (ms, frames) in &MOMENTS[1..] {
+            while frame < *frames {
+                frame += 1;
+                tree.frame(frame * FRAME_NANOS);
+            }
+            check(&tree, *ms);
+        }
+    }
 }
 
 struct Report<'a> {
@@ -149,6 +258,7 @@ fn main() -> ExitCode {
     }
     if text {
         println!("text: contrast {} gamma {}", surface_props().text_contrast(), surface_props().text_gamma());
+        check_controls(&mut report);
         check_m0_scenes(&mut report, covers_dir);
     }
     report.finish()
@@ -165,8 +275,9 @@ fn check_m0_scenes(report: &mut Report, covers_dir: &Path) {
     for (quality, dark, scrolls) in M0_SCENES {
         let mut scene = Scene::new((1920.0, 1080.0), Look { quality, dark, scale: 1.0 }, covers::COUNT);
         for &scroll in scrolls {
-            scene.scroll_to(scroll as f32);
-            let image = render((1920, 1080), |c| scene.draw(c, STILL_PHASE, &|i| covers.get(i).cloned(), covers.first()));
+            scene.tree.scroll_to(0, scroll);
+            let cover = |url: &std::rc::Rc<str>, _| covers.get(url.parse::<usize>().ok()?).cloned();
+            let image = render((1920, 1080), |c| scene.draw(c, STILL_PHASE, &cover));
             let quality = QUALITIES.iter().find(|q| q.0 == quality).expect("quality").1;
             report.check(&format!("m0_{quality}_{}_scroll{scroll}", theme(dark)), &image);
         }
