@@ -5,8 +5,11 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+
 /// The prefix is the first part of every [`TrackId`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SourceKind {
     YoutubeMusic,
     Youtube,
@@ -64,13 +67,26 @@ impl TrackId {
     }
 }
 
+impl Serialize for TrackId {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for TrackId {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(from)?;
+        Self::parse(&text).ok_or_else(|| de::Error::custom(format!("not a track ID: {text}")))
+    }
+}
+
 impl fmt::Debug for TrackId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtistRef {
     pub id: Option<String>,
     pub name: String,
@@ -82,13 +98,15 @@ impl ArtistRef {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlbumRef {
     pub id: Option<String>,
     pub title: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Its JSON is what the Kotlin apps store and sync, so names and nulls are theirs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Track {
     pub id: TrackId,
     pub title: String,
@@ -97,6 +115,7 @@ pub struct Track {
     /// 0 when the source didn't say.
     pub duration_ms: i64,
     pub artwork_url: Option<String>,
+    #[serde(default)]
     pub explicit: bool,
 }
 
