@@ -257,6 +257,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "blossom-lyrics"
+version = "0.4.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "blossom-sources",
+ "icu_normalizer",
+ "regex-lite",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "blossom-m0"
 version = "0.4.0"
 dependencies = [

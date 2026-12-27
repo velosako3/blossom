@@ -7,6 +7,7 @@
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
+use base64::Engine;
 use regex_lite::Regex;
 use reqwest::blocking::Client as Http;
 use serde_json::{Value, json};
@@ -16,9 +17,16 @@ use crate::model::Error;
 pub const WEB_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 const MUSIC_BASE: &str = "https://music.youtube.com/youtubei/v1";
 const MUSIC_ORIGIN: &str = "https://music.youtube.com";
-const WEB_REMIX_VERSION: &str = "1.20250101.01.00";
-const WEB_REMIX_CLIENT_ID: &str = "67";
+const WEB_REMIX: Asker = Asker { id: "67", name: "WEB_REMIX", version: "1.20250101.01.00" };
+const ANDROID_MUSIC: Asker = Asker { id: "21", name: "ANDROID_MUSIC", version: "7.21.50" };
 const ATTEMPTS: u32 = 3;
+
+/// Which of YouTube Music's own clients a request is made as.
+struct Asker {
+    id: &'static str,
+    name: &'static str,
+    version: &'static str,
+}
 
 pub struct Client {
     http: Http,
@@ -54,6 +62,21 @@ impl Client {
         self.post("browse", &[], json!({ "browseId": id }))
     }
 
+    pub fn browse_with(&self, id: &str, params: Option<&str>) -> Result<Value, Error> {
+        self.post("browse", &[], json!({ "browseId": id, "params": params }))
+    }
+
+    /// [`Self::browse_with`] as the YouTube Music Android app: only that client is answered with a lyrics page's timed lines.
+    pub fn browse_mobile(&self, id: &str, params: Option<&str>) -> Result<Value, Error> {
+        self.post_as(&ANDROID_MUSIC, "browse", &[], json!({ "browseId": id, "params": params }))
+    }
+
+    /// The video's captions with their times. The params are a tiny protobuf: field 1 is the video's ID.
+    pub fn transcript(&self, video: &str) -> Result<Value, Error> {
+        let params = [&[10, video.len() as u8], video.as_bytes()].concat();
+        self.post("get_transcript", &[], json!({ "params": base64::engine::general_purpose::STANDARD.encode(params) }))
+    }
+
     pub fn browse_continuation(&self, token: &str) -> Result<Value, Error> {
         self.post("browse", &[("ctoken", token), ("continuation", token), ("type", "next")], json!({ "continuation": token }))
     }
@@ -79,13 +102,17 @@ impl Client {
     }
 
     fn post(&self, endpoint: &str, query: &[(&str, &str)], body: Value) -> Result<Value, Error> {
+        self.post_as(&WEB_REMIX, endpoint, query, body)
+    }
+
+    fn post_as(&self, asker: &Asker, endpoint: &str, query: &[(&str, &str)], body: Value) -> Result<Value, Error> {
         let visitor = self.visitor();
-        let mut client = json!({ "clientName": "WEB_REMIX", "clientVersion": WEB_REMIX_VERSION, "hl": self.language, "gl": self.region });
+        let mut client = json!({ "clientName": asker.name, "clientVersion": asker.version, "hl": self.language, "gl": self.region });
         if let Some(visitor) = &visitor {
             client["visitorData"] = visitor.as_str().into();
         }
         let mut full = json!({ "context": { "client": client, "user": { "lockedSafetyMode": false }, "request": { "useSsl": true } } });
-        for (key, value) in body.as_object().into_iter().flatten() {
+        for (key, value) in body.as_object().into_iter().flatten().filter(|(_, value)| !value.is_null()) {
             full[key] = value.clone();
         }
         let full = full.to_string();
@@ -101,8 +128,8 @@ impl Client {
                 .header("X-Origin", MUSIC_ORIGIN)
                 .header("Origin", MUSIC_ORIGIN)
                 .header("Referer", format!("{MUSIC_ORIGIN}/"))
-                .header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
-                .header("X-YouTube-Client-Version", WEB_REMIX_VERSION);
+                .header("X-YouTube-Client-Name", asker.id)
+                .header("X-YouTube-Client-Version", asker.version);
             if let Some(visitor) = &visitor {
                 request = request.header("X-Goog-Visitor-Id", visitor);
             }
