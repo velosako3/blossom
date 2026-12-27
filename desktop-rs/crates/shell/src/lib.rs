@@ -8,6 +8,7 @@ pub mod screens;
 pub mod settings;
 pub mod sheets;
 pub mod shell;
+pub mod stats;
 /// The app's texts by the names they have in `strings.xml`.
 pub mod strings {
     #![allow(dead_code)]

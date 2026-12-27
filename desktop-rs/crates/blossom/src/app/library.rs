@@ -103,7 +103,7 @@ impl App {
     }
 
     /// Reads or changes the library, and reports what goes wrong.
-    fn with_library<T>(&mut self, work: impl FnOnce(&mut Library) -> Result<T>) -> Option<T> {
+    pub(super) fn with_library<T>(&mut self, work: impl FnOnce(&mut Library) -> Result<T>) -> Option<T> {
         work(self.shelves.db.as_mut()?).inspect_err(|e| log::line(&format!("library: {e}"))).ok()
     }
 
@@ -407,6 +407,7 @@ impl App {
             self.preferences.set(CHECKPOINT, serde_json::json!(kept));
         }
         self.save_preferences();
+        self.read_stats();
     }
 
     /// Takes note of what the player does.

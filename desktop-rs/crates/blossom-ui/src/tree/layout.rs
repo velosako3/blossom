@@ -226,6 +226,7 @@ fn style(theme: &Theme, layout: &view::Layout, parent: Option<Direction>) -> Sty
             Direction::Row => FlexDirection::Row,
             Direction::Column => FlexDirection::Column,
         },
+        flex_wrap: if layout.wrap { FlexWrap::Wrap } else { FlexWrap::NoWrap },
         size: Size { width: dimension(theme, layout.width), height: dimension(theme, layout.height) },
         min_size: Size { width: zero(), height: length(px(layout.min_height)) },
         max_size: Size { width: layout.max_width.map_or(auto(), |dp| length(px(dp))), height: auto() },

@@ -31,12 +31,13 @@ keyboard shortcuts and the colours of the cover. YouTube Music plays as a guest.
 - Settings: theme (also following the system), glass, reduced motion, the system's title bar, autoplay, about. Only what
   does something is shown; the other rows come with what they set. The hint under "Glass effects" says Auto steps down
   when the device can't keep up; that needs the frame budget monitor, which is missing, so Auto is FULL.
-- What was listened to is recorded for Stats, also after a crash (`library/src/plays.rs`).
+- Stats: week, month and year, without Wrapped. Names of months and days are English; the Kotlin app takes the system's.
+- What was listened to is recorded for them, also after a crash (`library/src/plays.rs`).
 
 **The real app takes too much memory: the user read 110 MB idle and 120 MB playing in Task Manager** (0.3.1, before the fix
 below). The limit is 80. See "Memory of the real app".
 
-Not in it yet: Stats, the rest of Settings, Local files, Saved, Import, Unreleased (their pages say they are on their way), lyrics,
+Not in it yet: Wrapped, the rest of Settings, Local files, Saved, Import, Unreleased (their pages say they are on their way), lyrics,
 sign-in, offline songs, sync, Discord, scrobbling, updates. Also missing in what is there: the fade between pages and of
 the error message, the sliding panel, swiping playlist rows away, long titles that scroll in the full player, narrow
 windows (MediumShell), the frame budget monitor, screen readers, crossfade, gapless, the equalizer, and media keys. When
@@ -49,7 +50,7 @@ It keeps its data in `blossom-preview` instead of `blossom` until it can take ov
 there. `BLOSSOM_DATA_DIR` sets another folder (nothing is copied into it unless `BLOSSOM_IMPORT_DIR` names a Kotlin
 app's folder), `BLOSSOM_LOG=1` prints a line of state every second.
 
-Next step: the user's reading for 0.4.0 and the `memory=` lines of their log, then lyrics (about 7,000 lines of Kotlin: providers, clock, panel), Stats, crossfade
+Next step: the user's reading for 0.4.0 and the `memory=` lines of their log, then lyrics (about 7,000 lines of Kotlin: providers, clock, panel), crossfade
 and the equalizer with their settings.
 
 ## Memory of the real app
@@ -58,8 +59,10 @@ and the equalizer with their settings.
   about 2,700 in 11 seconds; now about 72. Drivers keep freed textures for a while, so this may be a large part of the
   user's figure. **Its effect on a real graphics driver has not been measured.**
 - Skia's cache now settles at 34 to 37 MB at 1920x1080 with a limit of 64 MB; on a graphics card most of that is video memory.
-- "Rewrite what isn't Rust" would not help: the app is Rust, and what isn't (Skia, libopus, SQLite) adds about 0.1 MB of
-  private data. The rest is the graphics driver, Skia's caches, covers (8 MB at most) and audio buffers.
+- `heaptrack` on the real app, 32 seconds with a search and a song, 1920x1080, OpenGL in software: 137.5 MB of heap at the
+  peak, of which **6.1 MB belong to the app and Skia together** and 131.4 MB to Mesa and X11. (A debug build, because only
+  that plays a local file; the trace doesn't say when the peak was.) So "rewrite what isn't Rust" would not help: Skia,
+  libopus and SQLite are part of those 6 MB. What counts is how much the graphics driver is asked for.
 - `blossom.log` gets a `memory=` line after 20 s, 1, 5, 15 and 30 minutes that says what kind of memory it is.
 - Ideas if that isn't enough, unmeasured: Direct3D instead of OpenGL, one HTTP client instead of two, fewer threads.
 

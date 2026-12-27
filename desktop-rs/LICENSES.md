@@ -14,6 +14,7 @@ The Rust desktop app is AGPL-3.0-or-later, like the rest of blossom. It contains
 | ICU data, © Unicode, Inc. | linked with Skia | Unicode-3.0 |
 | libopus, © Xiph.Org and contributors, through opusic-sys | linked | BSD-3-Clause |
 | SQLite (public domain), through rusqlite | linked | MIT (rusqlite) |
+| Time zone database (public domain), through jiff | linked on Windows | Unlicense or MIT (jiff) |
 | Symphonia, © Philip Deljanov | linked | MPL-2.0 |
 
 `cargo tree --workspace --prefix none --format "{p} {l}"` lists every crate with its licence.

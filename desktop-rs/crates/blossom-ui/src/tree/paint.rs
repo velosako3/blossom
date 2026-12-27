@@ -5,7 +5,7 @@ use skia_safe::{BlurStyle, Canvas, M44, MaskFilter, Paint, RRect, Rect, paint};
 
 use super::{Element, FindImage, Place, THUMB, Tree};
 use crate::glass::{rounded, sigma};
-use crate::painter::{draw_artwork, draw_slider, draw_switch, switch_thumb};
+use crate::painter::{draw_artwork, draw_bars, draw_slider, draw_switch, switch_thumb};
 use crate::motion::{Easing, NANOS_PER_MS};
 use crate::color::Rgba;
 use crate::view::{How, Kind, Shadow};
@@ -134,6 +134,7 @@ impl<M: Clone> Tree<M> {
                 let thumb = self.states.get(&element.id).and_then(|s| s.thumb.as_ref()).map_or(THUMB, |thumb| thumb.value());
                 draw_slider(canvas, bounds, slider.value, thumb, self.theme.scale, &self.theme.colors);
             }
+            Kind::Bars { values, most, rest } => draw_bars(canvas, bounds, values, *most, *rest, self.theme.scale),
             Kind::Switch { on } => {
                 let thumb = self.states.get(&element.id).and_then(|s| s.switch.as_ref()).map_or(switch_thumb(*on), |[at, size]| (at.value(), size.value()));
                 draw_switch(canvas, bounds, *on, thumb, self.theme.scale, &self.theme.colors);

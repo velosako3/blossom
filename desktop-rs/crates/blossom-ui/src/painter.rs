@@ -131,3 +131,19 @@ pub fn draw_switch(canvas: &Canvas, rect: Rect, on: bool, (at, size): (f32, f32)
         canvas.draw_rrect(RRect::new_rect_xy(rect.with_inset((inset, inset)), half - inset, half - inset), &paint);
     }
 }
+
+/// `Bars` of `Charts.kt`.
+pub fn draw_bars(canvas: &Canvas, rect: Rect, values: &[i64], most: Rgba, rest: Rgba, scale: f32) {
+    let max = values.iter().copied().max().filter(|&max| max > 0).unwrap_or(1);
+    let top = values.iter().position(|&value| value == max);
+    let gap = 3.0 * scale;
+    let width = (rect.width() - gap * (values.len() as f32 - 1.0)) / values.len() as f32;
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    for (i, &value) in values.iter().enumerate() {
+        let height = (rect.height() * value as f32 / max as f32).max(if value > 0 { 3.0 } else { 1.0 } * scale);
+        let bar = Rect::from_xywh(rect.left + i as f32 * (width + gap), rect.bottom - height, width, height);
+        paint.set_color(if Some(i) == top { most } else { rest }.skia());
+        canvas.draw_rrect(RRect::new_rect_xy(bar, width / 3.0, width / 3.0), &paint);
+    }
+}

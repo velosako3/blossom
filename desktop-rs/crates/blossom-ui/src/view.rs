@@ -53,6 +53,8 @@ pub struct Layout {
     pub square: Option<f32>,
     /// Gives way when there is too little room, even with a size of its own.
     pub shrink: bool,
+    /// Children that don't fit go on another line: `FlowRow`.
+    pub wrap: bool,
     /// Share of the space the unweighted siblings leave, as `Modifier.weight`.
     pub weight: f32,
     pub padding: Edges,
@@ -228,6 +230,8 @@ pub enum Kind<M> {
     Icon { icon: Icon, size: f32, tint: Rgba },
     Artwork { url: Option<Rc<str>>, icon_size: f32 },
     Slider(Slider<M>),
+    /// `Charts.kt`: a bar for each value, the largest in a colour of its own.
+    Bars { values: Rc<[i64]>, most: Rgba, rest: Rgba },
     /// Material's switch, which the control around it toggles.
     Switch { on: bool },
     Lazy(Lazy<M>),
@@ -307,6 +311,10 @@ impl<M> View<M> {
     }
     pub fn shrink(mut self) -> Self {
         self.layout.shrink = true;
+        self
+    }
+    pub fn wrapped(mut self) -> Self {
+        self.layout.wrap = true;
         self
     }
     pub fn weight(mut self, weight: f32) -> Self {

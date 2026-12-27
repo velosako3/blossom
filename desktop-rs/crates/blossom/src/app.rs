@@ -2,6 +2,7 @@
 //! What the app knows and does, apart from the window it is in: clicks and answers go in, a view comes out.
 
 mod library;
+mod stats;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
@@ -18,7 +19,7 @@ use blossom_shell::model::{
 };
 use blossom_shell::strings::app as strings;
 use blossom_shell::shell::{Sidebar, shell};
-use blossom_shell::{library as pages, player, screens, settings, sheets};
+use blossom_shell::{library as pages, player, screens, settings, sheets, stats as listening};
 use blossom_sources::ytm::{ArtistPage, HomeSection};
 use blossom_sources::{Error, SearchResults, Track, TrackId, names};
 use blossom_ui::glass::Quality;
@@ -96,6 +97,7 @@ pub struct App {
     search_at: Option<Instant>,
     shelves: library::Shelves,
     sheet: Option<Sheet>,
+    stats: stats::Shown,
     /// Songs whose length was written down.
     learnt: HashSet<TrackId>,
     panel: Option<Panel>,
@@ -137,6 +139,7 @@ impl App {
             search_at: None,
             shelves: library::Shelves::default(),
             sheet: None,
+            stats: stats::Shown::default(),
             learnt: HashSet::new(),
             panel: None,
             state: State::default(),
@@ -442,6 +445,7 @@ impl App {
     fn pages_changed(&mut self) {
         let navigator = &self.navigator;
         self.pages.retain(|page, _| navigator.contains(page));
+        self.read_stats();
         self.version += 1;
     }
 
@@ -527,6 +531,9 @@ impl App {
                 self.preferences.remove_recent_search(&query);
                 self.save_preferences();
             }
+            Message::StatsOf(kind) => self.stats_of(kind),
+            Message::StatsStep(by) => self.step_stats(by),
+            Message::Nothing => {}
             Message::Set(setting) => self.set(setting),
             Message::OpenUrl(url) => self.wishes.push(Wish::OpenUrl(url)),
             Message::Minimize => self.wishes.push(Wish::Minimize),
@@ -646,7 +653,7 @@ impl App {
             (Destination::Top(Page::Search), _) => screens::search(&self.search, version, colors),
             (_, Some(Content::Own(page))) => pages::own_playlist(page, version, colors),
             (Destination::Top(Page::Library), _) => pages::library(&self.shelves.shown, version, colors),
-            (Destination::Top(Page::Stats), _) => screens::placeholder(strings::NAV_STATS, false, colors),
+            (Destination::Top(Page::Stats), _) => listening::stats(&self.stats_page(), version, colors),
             (Destination::Top(Page::Settings), _) => settings::settings(&self.settings(), version, colors),
             (Destination::NowPlaying, _) => {
                 let artist = self.state.current().and_then(|track| track.artists.first()?.id.as_deref());

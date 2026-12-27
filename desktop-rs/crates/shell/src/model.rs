@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use blossom_library::shelf::{Organization, Sort};
+use blossom_library::stats::{PeriodKind, PeriodStats};
 use blossom_library::{Playlist, Summary};
 use blossom_sources as sources;
 
@@ -209,6 +210,18 @@ pub enum Arrange {
     DeleteFolder(Rc<str>),
 }
 
+/// The page of the stats.
+#[derive(Clone)]
+pub struct Stats {
+    pub kind: PeriodKind,
+    /// The period, in words.
+    pub label: Rc<str>,
+    /// False for the period today is in.
+    pub has_next: bool,
+    /// None if nothing was listened to.
+    pub stats: Option<Rc<PeriodStats>>,
+}
+
 /// `ThemeMode`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -360,6 +373,12 @@ pub enum Message {
     /// Copy the link of what plays.
     Share,
     Set(Setting),
+    /// The week, month or year of today.
+    StatsOf(PeriodKind),
+    /// This many periods on, or back.
+    StatsStep(i32),
+    /// From what can be clicked but does nothing.
+    Nothing,
     /// Shows a page in the browser.
     OpenUrl(&'static str),
     PlayAll { tracks: Arc<[sources::Track]>, index: usize, shuffle: bool },

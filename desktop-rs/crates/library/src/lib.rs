@@ -7,6 +7,7 @@ pub mod order;
 pub mod plays;
 mod project;
 pub mod shelf;
+pub mod stats;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -14,6 +15,7 @@ use std::time::Duration;
 
 use blossom_sources::{Track, TrackId};
 use op::{EntryStatus, Envelope, Hlc, HybridClock, Operation, PlayEvent, PlaylistOrigin, now_ms};
+use stats::{Period, PeriodStats, artist_key, compute};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -311,6 +313,26 @@ impl Library {
             plays.push(PlayEvent { id: row.get(0)?, track, started_at: row.get(2)?, played_ms: row.get(3)?, counted: row.get::<_, i64>(4)? == 1, device_id: row.get(5)? });
         }
         Ok(plays)
+    }
+
+    /// `StatsViewModel.statsFor`: None if nothing was listened to in the period.
+    pub fn stats(&self, period: &Period) -> Result<Option<PeriodStats>> {
+        let plays = self.plays(period.start(), period.end())?;
+        if plays.is_empty() {
+            return Ok(None);
+        }
+        let mut firsts = HashMap::new();
+        let mut query = self.db.prepare_cached("SELECT track_json, min(started_at) FROM play_event WHERE counted = 1 GROUP BY track_id")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let (Some(track), at) = (read_track(&row.get::<_, String>(0)?), row.get::<_, i64>(1)?) else { continue };
+            for artist in &track.artists {
+                firsts.entry(artist_key(artist)).and_modify(|first| *first = at.min(*first)).or_insert(at);
+            }
+        }
+        let before = "SELECT coalesce(sum(played_ms), 0) FROM play_event WHERE started_at >= ? AND started_at < ?";
+        let before = self.db.prepare_cached(before)?.query_row([period.previous().start(), period.start()], |row| row.get(0))?;
+        Ok(Some(compute(period, &plays, &firsts, before)))
     }
 
     /// A synced setting, as the JSON string it is stored as.
