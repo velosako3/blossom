@@ -96,7 +96,7 @@ jobs:
       - name: Try the measuring script (software OpenGL, so over the limit is expected)
         run: |
           mesa-run\scripts\measure.ps1
-          if (-not (Select-String -Path mesa-run\measure-*.md -Pattern '\(d\) after scrolling 1,000 covers, playing \| \d')) { throw 'the script measured nothing' }
+          if (-not (Select-String -Path mesa-run\measure-*.md -Pattern '\(d\) after scrolling 1,000 covers, playing \| \d.*loaded=1000 failed=0 \| drawing')) { throw 'the script measured nothing' }
           exit 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -105,3 +105,32 @@ jobs:
           path: |
             desktop-rs/window.png
             desktop-rs/mesa-run/measure-*.md
+
+  # Windows draws text its own way, so Compose renders the references for this job on Windows too.
+  windows-text:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: cargo build --locked --profile fast -p blossom-m0 --bins
+      - run: target\fast\m0-fixtures.exe out\covers
+        shell: pwsh
+      - name: Render the references with Compose
+        shell: pwsh
+        working-directory: .
+        env:
+          BLOSSOM_RS_REFERENCE: ${{ github.workspace }}\desktop-rs\out\compose
+          BLOSSOM_RS_COVERS: ${{ github.workspace }}\desktop-rs\out\covers
+        run: .\gradlew.bat :composeApp:desktopTest --tests '*DesktopRsReferenceTest*' -x addVlcPlugins -x downloadVlcNatives --console=plain
+      - run: target\fast\m0-compare.exe out\compose out\covers out\compare
+        shell: pwsh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-text
+          path: desktop-rs/out/compare

@@ -64,10 +64,10 @@ function Get-Memory([int]$id) {
 }
 
 function Measure-State([string]$label, [int]$wait, [bool]$limited, [string[]]$more = @()) {
-    $script:app = Start-App ($more + @('--log-every', "$($wait - 1)"))
+    $script:app = Start-App ($more + @('--log-every', "$($wait - 4)"))
     Start-Sleep $wait
     if ($script:app.HasExited) {
-        Say "| $label | the app quit: $(Get-Content "$work\err" -Tail 1) | | | | | |"
+        Say "| $label | the app quit: $(Get-Content "$work\err" -Tail 1) | | | | | | |"
         $script:failed = $true
         return
     }
@@ -76,11 +76,13 @@ function Measure-State([string]$label, [int]$wait, [bool]$limited, [string[]]$mo
     if ($limited) { if ($m.Private -gt 0 -and $m.Private -lt 80) { $verdict = 'pass' } else { $verdict = '**over 80 MB**'; $script:failed = $true } }
     $log = Get-Content "$work\log"
     $frames = ($log | Select-String 'drawing: [^;]*; between: [^;]*' | Select-Object -Last 1).Matches.Value
+    $covers = ($log | Select-String 'loaded=\d+ failed=\d+' | Select-Object -Last 1).Matches.Value
+    if (($more -contains '--play') -and -not ($log -match 'audio=Some')) { $verdict = "no sound, doesn't count"; $script:failed = $true }
     $script:window = $log | Where-Object { $_ -like 'window=*' } | Select-Object -Last 1
     $sound = ($log | Select-String 'audio=.*' | Select-Object -Last 1).Matches.Value
     if ($sound) { $script:sound = $sound }
     $numbers = @($m.Private, $m.Full, $m.Commit, $m.Gpu) | ForEach-Object { $_.ToString('F1', $inv) }
-    Say "| $label | $($numbers -join ' | ') | $verdict | $frames |"
+    Say "| $label | $($numbers -join ' | ') | $verdict | $covers | $frames |"
     Stop-Process $script:app
     $script:app.WaitForExit()
 }
@@ -108,8 +110,8 @@ try {
     $uptime = [int]((Get-Date) - $os.LastBootUpTime).TotalMinutes
     Say "First frame: $($starts -join ', ') ms (limit 500). Windows started $uptime minutes ago; the first value is a cold start only if nothing ran the app since."
     Say ''
-    Say '| state | private working set MB | working set MB | private bytes MB | GPU memory MB | limit | frame times |'
-    Say '|---|---|---|---|---|---|---|'
+    Say '| state | private working set MB | working set MB | private bytes MB | GPU memory MB | limit | covers | frame times |'
+    Say '|---|---|---|---|---|---|---|---|'
     Measure-State '(a) idle on Home, FULL glass, 1080p' 15 $true
     Measure-State '(b) playing' 15 $true @('--play')
     Measure-State '(d) after scrolling 1,000 covers, playing' 25 $true @('--play', '--covers', '1000', '--sweep')

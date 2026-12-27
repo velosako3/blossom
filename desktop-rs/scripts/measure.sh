@@ -39,15 +39,16 @@ failed=0
 # state LABEL SECONDS LIMIT args...
 state() {
   local label="$1" wait="$2" limit="$3"; shift 3
-  "$bin/blossom-m0" --base "http://127.0.0.1:$port" --scale 1 --log-every "$((wait - 1))" "$@" >"$work/log" 2>&1 & app=$!
+  "$bin/blossom-m0" --base "http://127.0.0.1:$port" --scale 1 --log-every "$((wait - 4))" "$@" >"$work/log" 2>&1 & app=$!
   sleep "$wait"
-  if ! kill -0 "$app" 2>/dev/null; then say "| $label | the app quit: $(tail -1 "$work/log") | | | |"; failed=1; return; fi
+  if ! kill -0 "$app" 2>/dev/null; then say "| $label | the app quit: $(tail -1 "$work/log") | | | | |"; failed=1; return; fi
   local pss rss verdict=""
   pss=$(sum "$app" Pss); rss=$(sum "$app" Rss)
   if [ "$limit" = yes ]; then
     if awk "BEGIN{exit !($pss < 80)}"; then verdict=pass; else verdict="**over 80 MB**"; failed=1; fi
   fi
-  say "| $label | $pss | $rss | $verdict | $(grep -o 'drawing: [^;]*; between: [^;]*' "$work/log" | tail -1) |"
+  if [[ " $* " == *" --play "* ]] && ! grep -q 'audio=Some' "$work/log"; then verdict="no sound, doesn't count"; failed=1; fi
+  say "| $label | $pss | $rss | $verdict | $(grep -o 'loaded=[0-9]* failed=[0-9]*' "$work/log" | tail -1) | $(grep -o 'drawing: [^;]*; between: [^;]*' "$work/log" | tail -1) |"
   grep '^window=' "$work/log" >"$work/window" || true
   grep -o 'audio=.*' "$work/log" | tail -1 >>"$work/audio" || true
   kill "$app"; wait "$app" 2>/dev/null || true; app=""
@@ -57,8 +58,8 @@ say "# blossom M0 on $(uname -sr), $(date '+%Y-%m-%d %H:%M')"
 say ""
 say "CPU: $(sed -n 's/^model name.*: //p' /proc/cpuinfo | head -1). Session: ${XDG_SESSION_TYPE:-unknown}."
 say ""
-say "| state | PSS MB | RSS MB | limit | frame times |"
-say "|---|---|---|---|---|"
+say "| state | PSS MB | RSS MB | limit | covers | frame times |"
+say "|---|---|---|---|---|---|"
 state "(a) idle on Home, FULL glass, 1080p" 15 yes
 state "(b) playing" 15 yes --play
 state "(d) after scrolling 1,000 covers, playing" 25 yes --play --covers 1000 --sweep
