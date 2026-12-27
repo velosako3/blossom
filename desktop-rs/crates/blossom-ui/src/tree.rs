@@ -28,10 +28,11 @@ pub use input::{Key, Wheel};
 /// Which element this is, from its place in the tree and the keys along the way.
 pub type Id = u64;
 
-fn child_id(parent: Id, key: u64) -> Id {
+/// A key and a place among the siblings are never the same, whatever their numbers.
+fn child_id(parent: Id, key: Option<u64>, place: usize) -> Id {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
-    (parent, key).hash(&mut hasher);
+    (parent, key.ok_or(place)).hash(&mut hasher);
     hasher.finish()
 }
 

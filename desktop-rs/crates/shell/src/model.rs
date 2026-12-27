@@ -24,6 +24,7 @@ pub enum Destination {
     Artist(Rc<str>),
     /// A playlist of YouTube Music, not one of blossom's own.
     Playlist(Rc<str>),
+    NowPlaying,
 }
 
 /// `Navigator`: a stack of screens on top of a page of the sidebar.
@@ -55,6 +56,10 @@ impl Navigator {
     /// How deep the current screen is in the stack.
     pub fn depth(&self) -> usize {
         self.0.len()
+    }
+
+    pub fn contains(&self, screen: &Destination) -> bool {
+        self.0.contains(screen)
     }
 
     /// False if it is there already.
@@ -162,12 +167,13 @@ pub struct Playback {
     /// Where the seek bar is held, 0 to 1, while it is.
     pub seeking: Option<f32>,
     pub volume: f32,
-    pub liked: bool,
+    /// None while there is no library to keep it in.
+    pub liked: Option<bool>,
 }
 
 impl Default for Playback {
     fn default() -> Self {
-        Self { track: None, playing: false, shuffle: false, repeat: Repeat::Off, position_ms: 0, duration_ms: 0, seeking: None, volume: 1.0, liked: false }
+        Self { track: None, playing: false, shuffle: false, repeat: Repeat::Off, position_ms: 0, duration_ms: 0, seeking: None, volume: 1.0, liked: None }
     }
 }
 

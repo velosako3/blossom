@@ -293,3 +293,19 @@ fn scrollbars_can_be_dragged_and_clicked() {
     assert!(tree.take_messages().is_empty());
     assert_eq!(click(&mut tree, 270.0, 80.0), [Sent::Click(19)]);
 }
+
+#[test]
+fn an_overlay_is_placed_in_its_parent() {
+    let over = row(vec![]).height(20.0).on_click(Sent::Click(1)).overlay(crate::view::Overlay { left: Some(0.0), right: Some(0.0), bottom: Some(10.0), top: None });
+    let mut tree = tree((100.0, 200.0), crate::view::column(vec![row(vec![]).height(40.0), row(vec![over]).fill()]).fill());
+    assert!(click(&mut tree, 50.0, 195.0).is_empty());
+    assert_eq!(click(&mut tree, 50.0, 175.0), [Sent::Click(1)]);
+}
+
+#[test]
+fn a_key_is_not_a_place() {
+    let button = |i| row(vec![]).size(50.0, 20.0).on_click(Sent::Click(i));
+    let mut tree = tree((100.0, 100.0), crate::view::column(vec![row(vec![button(1)]), row(vec![button(2)]).key(0)]));
+    assert_eq!(click(&mut tree, 10.0, 10.0), [Sent::Click(1)]);
+    assert_eq!(click(&mut tree, 10.0, 30.0), [Sent::Click(2)]);
+}

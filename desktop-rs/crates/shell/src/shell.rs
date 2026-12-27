@@ -70,9 +70,9 @@ fn player_bar(playback: &Playback, colors: &Colors) -> View<Message> {
         ])
         .padding(12.0, 0.0),
     ];
-    if track.is_some() {
-        let (glyph, name) = if playback.liked { (icons::FAVORITE, np::NP_UNLIKE) } else { (icons::FAVORITE_BORDER, np::NP_LIKE) };
-        left.push(IconButton::new(glyph, name, toggled(playback.liked), Message::ToggleLike).size(40.0, 20.0).bare().view());
+    if let (Some(_), Some(liked)) = (track, playback.liked) {
+        let (glyph, name) = if liked { (icons::FAVORITE, np::NP_UNLIKE) } else { (icons::FAVORITE_BORDER, np::NP_LIKE) };
+        left.push(IconButton::new(glyph, name, toggled(liked), Message::ToggleLike).size(40.0, 20.0).bare().view());
     }
     let left = row(left).cross(Align::Center).weight(1.0).fill_height();
     let left = left.on_click(Message::OpenNowPlaying).enabled(track.is_some()).role(Role::Button, np::NP_NOW_PLAYING);

@@ -17,7 +17,22 @@ The first build froze on exit on that computer. The freeze matches one reproduce
 past the OpenGL context, and Skia waits in `while (glGetError() != 0)` for a driver that reports the missing context as an
 error. `Gl` now releases everything first.
 
-Next step: M1, the design system with real input (hover, press, focus, keyboard), then M2 onwards.
+**The app itself exists since then: `crates/blossom`, installed as "blossom preview".** The user asked for something to
+click and play before anything else, so parts of M1, M3, M4 and M5 come first. It has the window (own title bar, moving,
+resizing, double click, saved place), Home, Search with its four tabs and recent searches, album, playlist and artist
+pages, the queue, the player bar, the keyboard shortcuts, and the colours of the cover. YouTube Music plays as a guest.
+
+Not in it yet: Library, Stats, Settings, lyrics, the full player (their pages say they are on their way), likes, sign-in,
+offline songs, sync, Discord, scrobbling, updates. Also missing in what is there: dragging songs around in the queue, the
+fade between pages and of the error message, the sliding panel, narrow windows (MediumShell), the frame budget monitor,
+screen readers, crossfade, gapless, the equalizer, and media keys. When YouTube refuses the VISIONOS client, there is no
+second way (NewPipe's) yet.
+
+It keeps its data in `blossom-preview` instead of `blossom` until M2 can take over the Kotlin app's data safely. Errors go
+to `blossom.log` there. `BLOSSOM_DATA_DIR` sets another folder, `BLOSSOM_LOG=1` prints a line of state every second.
+
+Next step: hear from the user whether it plays and how much memory it takes, then the full player with lyrics, M2, and
+the rest of M1.
 
 ## What M0 is
 
@@ -28,6 +43,14 @@ scrolling grid of 200 covers (1,000 with `--covers 1000`), and a streamed Opus t
 - `crates/blossom-audio`: range reader, demuxing (symphonia), Opus (libopus), output (cpal).
 - `crates/m0`: the scene, the window app, and the tools `m0-fixtures`, `m0-server`, `m0-compare`, `m0-diff`.
 
+## The crates
+
+- `blossom-ui`: glass, text, colours, and the retained tree (`tree.rs`: layout, painting, pointer and keys, text input in
+  `edit.rs`, scrollbars in `bars.rs`). A child's identity is its key, or its place if it has none.
+- `shell`: the views, as functions of `model.rs`. `strings.rs` is generated from the Kotlin app's `strings.xml`.
+- `sources`: YouTube Music. `player`: the queue and what happens when a stream breaks. `blossom-audio`: one voice.
+- `window`: the renderer and process code. `blossom`: `main.rs` is the window, `app.rs` what the app knows and does.
+
 ## Commands
 
 ```bash
@@ -35,6 +58,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 scripts/compare.sh                    # Rust against the committed Compose references, writes results/
 scripts/measure.sh --long --4k        # Linux: RAM, start-up, frame times
+scripts/try-app.sh target/fast/blossom  # searches, clicks a song, listens to what reaches the sound card
 scripts/render-reference.sh           # re-renders reference/compose (Gradle, about 3 minutes)
 scripts/render-window-reference.sh    # re-captures reference/compose-gl from a real Compose window
 ```
@@ -48,7 +72,9 @@ a compiler; the Windows one needs the Visual C++ runtime, which hasn't been trie
 A scene passes when at most 0.1 % of its pixels differ by more than 2.3 (CIEDE2000), the mean difference is at most 0.3,
 and no 8x8 block averages above 2.3. The threshold was set before the first comparison and has not been changed.
 
-- CPU renderer on both sides: 30 of 30 scenes pass, 22 are identical in every pixel (all 18 background frames, and the
+- With M1's controls there are 107 scenes on the CPU, all passing. The new screens have no references yet; they were only
+  looked at.
+- Of M0's scenes on the CPU renderer on both sides, 30 of 30 pass, 22 are identical in every pixel (all 18 background frames, and the
   glass panels at FULL and REDUCED). `results/cpu/results.md`.
 - Real OpenGL windows on both sides: 6 of 6 pass, worst mean 0.005. `results/gl/results.txt`. Both ran on Mesa's software
   driver; a hardware driver has not been compared.
@@ -61,6 +87,12 @@ and no 8x8 block averages above 2.3. The threshold was set before the first comp
 - Comparing the OpenGL window with Compose's CPU pictures fails (worst block 7.8): Skia's GPU renderer draws the play
   button's thin rim differently from its CPU one. The Compose window does the same, which is why it has its own
   references.
+
+## Playback in the container
+
+`*.googlevideo.com`, where YouTube's audio comes from, is closed to the container, so no real song has played here. The
+player, the voice and the decoder are tested with local files and fake streams. The workflow's `play` job runs
+`try-app.sh` on a GitHub runner, where that address is open, but YouTube refuses some songs to data centres.
 
 ## Measurements in the container
 

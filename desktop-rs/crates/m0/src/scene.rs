@@ -46,7 +46,7 @@ impl Scene {
 
     fn show(&mut self) {
         let track = Track { id: "ytm:m0".into(), title: "Pink + White".into(), artists: "Frank Ocean".into(), cover: Some(cover(0)), duration_ms: 184_000 };
-        let playback = Playback { track: Some(track), playing: true, shuffle: true, repeat: Repeat::All, position_ms: 61_000, duration_ms: 184_000, ..Default::default() };
+        let playback = Playback { track: Some(track), playing: true, shuffle: true, repeat: Repeat::All, position_ms: 61_000, duration_ms: 184_000, liked: Some(false), ..Default::default() };
         let colors = self.tree.theme().colors;
         self.tree.show(shell(Page::Home, grid(self.count, colors), None, &playback, &colors));
     }

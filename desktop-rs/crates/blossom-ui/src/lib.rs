@@ -9,6 +9,7 @@ pub mod glass;
 pub mod icons;
 pub mod motion;
 pub mod painter;
+pub mod palette;
 pub mod text;
 pub mod theme;
 pub mod tree;

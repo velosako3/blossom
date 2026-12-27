@@ -1,0 +1,24 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- blossom in Rust as a per-user MSI. It has its own name, folder and upgrade code, so the installed Kotlin blossom is
+     left alone. It takes the place of "blossom M0", whose upgrade code it carries on. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="blossom preview" Manufacturer="blossom" Version="0.3.1" UpgradeCode="03ffe480-975a-4871-869c-a18ef8919755" Scope="perUser">
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer blossom preview is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="Blossom" SourceFile="..\..\composeApp\icons\blossom.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Blossom" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="blossom-preview" />
+    </StandardDirectory>
+    <ComponentGroup Id="Program">
+      <Files Directory="INSTALLFOLDER" Include="app\**" />
+      <Component Id="Shortcuts" Directory="INSTALLFOLDER">
+        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="blossom preview" Target="[INSTALLFOLDER]blossom.exe" WorkingDirectory="INSTALLFOLDER" Icon="Blossom" />
+        <Shortcut Id="Desktop" Directory="DesktopFolder" Name="blossom preview" Target="[INSTALLFOLDER]blossom.exe" WorkingDirectory="INSTALLFOLDER" Icon="Blossom" />
+        <RegistryValue Root="HKCU" Key="Software\blossom-preview" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+  </Package>
+</Wix>

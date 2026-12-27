@@ -1,0 +1,552 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What the app knows and does, apart from the window it is in: clicks and answers go in, a view comes out.
+
+use std::collections::HashMap;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use blossom_audio::HttpRangeReader;
+use blossom_player::{Command, Player, State};
+use blossom_shell::model::{self, Collection, Destination, Load, Message, Navigator, Page, Panel, Playback, Results, Search, SearchTab};
+use blossom_shell::strings::app as strings;
+use blossom_shell::{screens, shell::shell};
+use blossom_sources::ytm::{ArtistPage, HomeSection};
+use blossom_sources::{Error, SearchResults, Track, names};
+use blossom_ui::glass::Quality;
+use blossom_ui::theme::{Colors, DARK, LIGHT, Palette};
+use blossom_ui::view::{View, column};
+
+use crate::covers::{Covers, Loaded};
+use crate::files::Properties;
+use crate::log;
+use crate::online::{self, Address, Online, ask};
+
+/// How long typing has to pause before it is searched for.
+const PAUSE: Duration = Duration::from_millis(300);
+const ERROR_SHOWN: Duration = Duration::from_secs(4);
+const SEEK_STEP_MS: i64 = 5_000;
+
+/// What other threads have to say.
+pub enum Event {
+    Home(Result<Vec<HomeSection>, Error>),
+    Page(Address, Result<online::Page, Error>),
+    Results(u64, Result<SearchResults, Error>),
+    Cover(Loaded),
+    Palette(String, Option<Palette>),
+    /// The player has something new.
+    Player,
+}
+
+/// Something only the window can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wish {
+    Minimize,
+    ToggleMaximize,
+    Close,
+    FocusSearch,
+}
+
+type ReadyArtist = (Rc<ArtistPage>, Arc<[Track]>);
+
+enum Content {
+    Collection(Load<Collection>),
+    Artist(Load<ReadyArtist>),
+}
+
+struct Services {
+    online: Arc<Online>,
+    covers: Covers,
+    player: Player,
+}
+
+pub struct App {
+    services: Option<Services>,
+    send: Arc<dyn Fn(Event) + Send + Sync>,
+    preferences: Properties,
+    navigator: Navigator,
+    home: Load<Rc<[HomeSection]>>,
+    /// The pages in the navigator's stack.
+    pages: HashMap<Destination, Content>,
+    search: Search,
+    /// The number of the last search asked for: answers to others come too late.
+    asked: u64,
+    /// What was searched for last, and when to search next.
+    searched: String,
+    search_at: Option<Instant>,
+    panel: Option<Panel>,
+    state: State,
+    volume: f32,
+    /// Where the seek bar is held, and whether it was let go but the player hasn't followed yet.
+    seeking: Option<f32>,
+    sought: bool,
+    error_until: Option<Instant>,
+    palette_of: Option<String>,
+    /// The colours of what plays, once they are known.
+    pub palette: Option<Palette>,
+    pub maximized: bool,
+    system_title_bar: bool,
+    /// Lists lay out their rows anew when this changes.
+    version: u64,
+    queue_version: u64,
+    pub wishes: Vec<Wish>,
+}
+
+impl App {
+    /// Shows something at once; nothing is loaded before [`App::start`].
+    pub fn new(preferences: Properties, system_title_bar: bool, send: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        let search = Search { recents: preferences.recent_searches(), ..Search::default() };
+        Self {
+            services: None,
+            send: Arc::new(send),
+            preferences,
+            navigator: Navigator::default(),
+            home: Load::Loading,
+            pages: HashMap::new(),
+            search,
+            asked: 0,
+            searched: String::new(),
+            search_at: None,
+            panel: None,
+            state: State::default(),
+            volume: 1.0,
+            seeking: None,
+            sought: false,
+            error_until: None,
+            palette_of: None,
+            palette: None,
+            maximized: false,
+            system_title_bar,
+            version: 0,
+            queue_version: 0,
+            wishes: Vec::new(),
+        }
+    }
+
+    pub fn start(&mut self, data: Option<PathBuf>) -> reqwest::Result<()> {
+        let http = blossom_sources::http_client()?;
+        let online = Arc::new(Online::new(http.clone()));
+        online.autoplay.store(self.preferences.get("player.autoplay") != Some("false"), Ordering::Relaxed);
+        let send = self.send.clone();
+        let covers = Covers::new(http, data.map(|folder| folder.join("covers")), move |loaded| send(Event::Cover(loaded)));
+        let send = self.send.clone();
+        let player = Player::new(online.clone(), HttpRangeReader::client()?, move || send(Event::Player));
+        self.services = Some(Services { online, covers, player });
+        self.load_home();
+        Ok(())
+    }
+
+    pub fn covers(&mut self) -> Option<&mut Covers> {
+        self.services.as_mut().map(|services| &mut services.covers)
+    }
+
+    pub fn colors(&self) -> Colors {
+        if self.preferences.get("ui.theme") == Some("LIGHT") { LIGHT } else { DARK }
+    }
+
+    pub fn quality(&self) -> Quality {
+        match self.preferences.get("ui.glass") {
+            Some("OFF") => Quality::Off,
+            Some("REDUCED") => Quality::Reduced,
+            _ => Quality::Full,
+        }
+    }
+
+    pub fn reduce_motion(&self) -> bool {
+        self.preferences.get("ui.reduceMotion") == Some("true")
+    }
+
+    fn command(&self, command: Command) {
+        if let Some(services) = &self.services {
+            services.player.send(command);
+        }
+    }
+
+    // Loading
+
+    fn ask<T: Send + 'static>(&self, question: impl FnOnce(&Online) -> T + Send + 'static, event: impl FnOnce(T) -> Event + Send + 'static) {
+        let Some(services) = &self.services else { return };
+        let send = self.send.clone();
+        ask(&services.online, question, move |answer| send(event(answer)));
+    }
+
+    fn load_home(&mut self) {
+        self.home = Load::Loading;
+        self.version += 1;
+        self.ask(Online::home, Event::Home);
+    }
+
+    fn load_page(&mut self, destination: Destination) {
+        let (content, address) = match &destination {
+            Destination::Album(id) => (Content::Collection(Load::Loading), Address::Album(id.to_string())),
+            Destination::Playlist(id) => (Content::Collection(Load::Loading), Address::Playlist(id.to_string())),
+            Destination::Artist(id) => (Content::Artist(Load::Loading), Address::Artist(id.to_string())),
+            Destination::Top(_) | Destination::NowPlaying => return,
+        };
+        self.pages.insert(destination, content);
+        self.version += 1;
+        self.ask(
+            move |online| {
+                let page = online.page(&address);
+                (address, page)
+            },
+            |(address, page)| Event::Page(address, page),
+        );
+    }
+
+    /// Asks for what is in the search field, unless that was just done.
+    fn run_search(&mut self, again: bool) {
+        self.search_at = None;
+        let query = self.search.query.trim().to_owned();
+        if query == self.searched && !again {
+            return;
+        }
+        self.searched.clone_from(&query);
+        self.asked += 1;
+        self.search.failed = false;
+        self.version += 1;
+        if query.is_empty() {
+            self.search.results = None;
+            return;
+        }
+        let (number, tab) = (self.asked, self.search.tab);
+        self.ask(move |online| online.search(&query, tab), move |found| Event::Results(number, found));
+    }
+
+    pub fn event(&mut self, event: Event, upload: impl FnOnce(skia_safe::Image) -> skia_safe::Image) {
+        match event {
+            Event::Home(found) => {
+                self.home = found.inspect_err(|e| log::line(&format!("no home page: {e:?}"))).map_or(Load::Failed, |sections| Load::Ready(sections.into()));
+                self.version += 1;
+            }
+            Event::Page(address, found) => self.page_loaded(&address, found),
+            Event::Results(number, found) if number == self.asked => {
+                match found {
+                    Ok(SearchResults { songs, albums, artists, playlists }) => {
+                        self.search.results = Some(Rc::new(Results { songs: songs.into(), albums, artists, playlists }));
+                    }
+                    Err(e) => {
+                        log::line(&format!("search failed: {e:?}"));
+                        self.search.failed = true;
+                    }
+                }
+                self.version += 1;
+            }
+            Event::Results(..) => {}
+            Event::Cover(loaded) => {
+                if let Some(covers) = self.covers() {
+                    covers.finished(loaded, upload);
+                }
+            }
+            Event::Palette(url, palette) => {
+                if self.palette_of.as_ref() == Some(&url) && palette.is_some() {
+                    self.palette = palette;
+                }
+            }
+            Event::Player => self.player_changed(),
+        }
+    }
+
+    fn page_loaded(&mut self, address: &Address, found: Result<online::Page, Error>) {
+        let destination = match address {
+            Address::Album(id) => Destination::Album(id.as_str().into()),
+            Address::Artist(id) => Destination::Artist(id.as_str().into()),
+            Address::Playlist(id) => Destination::Playlist(id.as_str().into()),
+        };
+        // Left meanwhile.
+        let Some(content) = self.pages.get_mut(&destination) else { return };
+        let line = |parts: Vec<String>| Some(parts.join(" · ")).filter(|text| !text.is_empty()).map(Rc::from);
+        *content = match (found.inspect_err(|e| log::line(&format!("no page: {e:?}"))), address) {
+            (Ok(online::Page::Album(album)), _) => Content::Collection(Load::Ready(Collection {
+                title: album.title.into(),
+                subtitle: line([Some(names(&album.artists)).filter(|names| !names.is_empty()), album.year.map(|year| year.to_string())].into_iter().flatten().collect()),
+                cover: album.artwork_url.map(Into::into),
+                tracks: album.tracks.into(),
+            })),
+            (Ok(online::Page::Playlist(list)), _) => {
+                let (title, subtitle) = (list.title.into(), list.author.map(Into::into));
+                Content::Collection(Load::Ready(Collection { title, subtitle, cover: list.artwork_url.map(Into::into), tracks: list.tracks.into() }))
+            }
+            (Ok(online::Page::Artist(mut page)), _) => {
+                let songs = std::mem::take(&mut page.top_songs).into();
+                Content::Artist(Load::Ready((Rc::new(page), songs)))
+            }
+            (Err(_), Address::Artist(_)) => Content::Artist(Load::Failed),
+            (Err(_), _) => Content::Collection(Load::Failed),
+        };
+        self.version += 1;
+    }
+
+    fn player_changed(&mut self) {
+        let Some(services) = &self.services else { return };
+        let old = std::mem::replace(&mut self.state, services.player.state());
+        if !Arc::ptr_eq(&old.queue, &self.state.queue) || old.index != self.state.index {
+            self.queue_version += 1;
+        }
+        if std::mem::take(&mut self.sought) || old.current().map(|t| &t.id) != self.state.current().map(|t| &t.id) {
+            self.seeking = None;
+        }
+        if self.state.error != old.error {
+            if let Some(error) = &self.state.error {
+                log::line(&format!("could not play: {}", error.message));
+            }
+            self.error_until = self.state.error.is_some().then(|| Instant::now() + ERROR_SHOWN);
+        }
+        let cover = self.state.current().and_then(|track| track.artwork_url.clone());
+        if self.palette_of != cover {
+            self.palette_of.clone_from(&cover);
+            match cover {
+                Some(url) => {
+                    let send = self.send.clone();
+                    services.covers.palette(url, move |url, palette| send(Event::Palette(url, palette)));
+                }
+                None => self.palette = None,
+            }
+        }
+    }
+
+    // Doing
+
+    fn go(&mut self, to: Destination) {
+        if self.navigator.go(to.clone()) {
+            self.pages_changed();
+            if !self.pages.contains_key(&to) {
+                self.load_page(to);
+            }
+        }
+    }
+
+    /// Returns whether there was somewhere to go back to.
+    fn back(&mut self) -> bool {
+        let went = self.navigator.back();
+        if went {
+            self.pages_changed();
+        }
+        went
+    }
+
+    fn pages_changed(&mut self) {
+        let navigator = &self.navigator;
+        self.pages.retain(|page, _| navigator.contains(page));
+        self.version += 1;
+    }
+
+    fn save_preferences(&mut self) {
+        if let Err(e) = self.preferences.save() {
+            log::line(&format!("could not save the preferences: {e}"));
+        }
+        self.search.recents = self.preferences.recent_searches();
+        self.version += 1;
+    }
+
+    /// Opening something found makes the search one worth remembering.
+    fn commit_query(&mut self) {
+        let query = self.search.query.trim().to_owned();
+        if !query.is_empty() {
+            self.preferences.add_recent_search(&query);
+            self.save_preferences();
+        }
+    }
+
+    fn found_something(&mut self) {
+        if *self.navigator.current() == Destination::Top(Page::Search) {
+            self.commit_query();
+        }
+    }
+
+    pub fn message(&mut self, message: Message) {
+        match message {
+            Message::Go(page) => self.go(Destination::Top(page)),
+            Message::Open(destination) => {
+                self.found_something();
+                self.go(destination);
+            }
+            Message::OpenNowPlaying => self.go(Destination::NowPlaying),
+            Message::Back => _ = self.back(),
+            Message::TogglePanel(panel) => self.panel = if self.panel == Some(panel) { None } else { Some(panel) },
+            Message::ShowPanel(panel) => self.panel = Some(panel),
+            Message::PlayPause => self.command(if self.state.playing { Command::Pause } else { Command::Play }),
+            Message::Previous => self.command(Command::Previous),
+            Message::Next => self.command(Command::Next),
+            Message::ToggleShuffle => self.command(Command::SetShuffle(!self.state.shuffle)),
+            Message::CycleRepeat => self.command(Command::SetRepeat(match self.state.repeat {
+                blossom_player::Repeat::Off => blossom_player::Repeat::All,
+                blossom_player::Repeat::All => blossom_player::Repeat::One,
+                blossom_player::Repeat::One => blossom_player::Repeat::Off,
+            })),
+            // The button for it isn't there without a library.
+            Message::ToggleLike => {}
+            Message::Seeking(to) => (self.seeking, self.sought) = (Some(to), false),
+            Message::Seek => {
+                if let Some(to) = self.seeking {
+                    self.command(Command::SeekTo((to as f64 * self.duration_ms() as f64) as i64));
+                    self.sought = true;
+                }
+            }
+            Message::Volume(volume) => {
+                self.volume = volume;
+                self.command(Command::SetVolume(volume));
+            }
+            Message::SkipTo(index) => self.command(Command::SkipTo(index)),
+            Message::RemoveFromQueue(index) => self.command(Command::Remove(index)),
+            Message::PlayAll { tracks, index, shuffle } => {
+                self.found_something();
+                self.command(Command::SetQueue { tracks: tracks.to_vec(), index });
+                self.command(Command::SetShuffle(shuffle));
+            }
+            Message::Retry => match self.navigator.current().clone() {
+                Destination::Top(Page::Search) => self.run_search(true),
+                Destination::Top(_) => self.load_home(),
+                page => self.load_page(page),
+            },
+            Message::Query(query) => {
+                self.search.query = query.into();
+                self.search_at = Some(Instant::now() + PAUSE);
+                self.version += 1;
+                if self.search.query.trim().is_empty() {
+                    self.run_search(false);
+                }
+            }
+            Message::CommitQuery => self.commit_query(),
+            Message::Tab(tab) => self.show_tab(tab),
+            Message::RemoveRecent(query) => {
+                self.preferences.remove_recent_search(&query);
+                self.save_preferences();
+            }
+            Message::Minimize => self.wishes.push(Wish::Minimize),
+            Message::ToggleMaximize => self.wishes.push(Wish::ToggleMaximize),
+            Message::Close => self.wishes.push(Wish::Close),
+        }
+    }
+
+    fn show_tab(&mut self, tab: SearchTab) {
+        if self.search.tab != tab {
+            self.search.tab = tab;
+            self.search.results = None;
+            self.run_search(true);
+        }
+    }
+
+    fn duration_ms(&self) -> i64 {
+        let known = self.state.position.duration_ms;
+        if known > 0 { known } else { self.state.current().map_or(0, |track| track.duration_ms) }
+    }
+
+    /// Jumps five seconds on or back.
+    pub fn step(&mut self, forward: bool) {
+        if self.state.current().is_some() {
+            let to = self.state.position.ms + if forward { SEEK_STEP_MS } else { -SEEK_STEP_MS };
+            self.command(Command::SeekTo(to.clamp(0, self.duration_ms().max(0))));
+        }
+    }
+
+    pub fn open_search(&mut self) {
+        self.go(Destination::Top(Page::Search));
+        self.wishes.push(Wish::FocusSearch);
+    }
+
+    /// Escape closes what lies on top: the player, the panel, then the page.
+    pub fn escape(&mut self) {
+        if *self.navigator.current() == Destination::NowPlaying {
+            self.back();
+        } else if self.panel.is_some() {
+            self.panel = None;
+        } else {
+            self.back();
+        }
+    }
+
+    /// Does what is due. True if that changes the view.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let search = self.search_at.is_some_and(|at| now >= at);
+        if search {
+            self.run_search(false);
+        }
+        search | self.error_until.take_if(|until| now >= *until).is_some()
+    }
+
+    /// When [`App::tick`] has something to do.
+    pub fn wakes_at(&self) -> Option<Instant> {
+        [self.search_at, self.error_until].into_iter().flatten().min()
+    }
+
+    // Showing
+
+    fn playback(&self) -> Playback {
+        let track = |track: &Track| model::Track {
+            id: track.id.as_str().into(),
+            title: track.title.as_str().into(),
+            artists: track.artist_names().into(),
+            cover: track.artwork_url.as_deref().map(Into::into),
+            duration_ms: track.duration_ms,
+        };
+        Playback {
+            track: self.state.current().map(track),
+            playing: self.state.playing,
+            shuffle: self.state.shuffle,
+            repeat: match self.state.repeat {
+                blossom_player::Repeat::Off => model::Repeat::Off,
+                blossom_player::Repeat::All => model::Repeat::All,
+                blossom_player::Repeat::One => model::Repeat::One,
+            },
+            position_ms: self.state.position.ms,
+            duration_ms: self.duration_ms(),
+            seeking: self.seeking,
+            volume: self.volume,
+            liked: None,
+        }
+    }
+
+    pub fn view(&self) -> View<Message> {
+        let colors = &self.colors();
+        let (current, version) = (self.navigator.current(), self.version);
+        let page = match (current, self.pages.get(current)) {
+            (_, Some(Content::Collection(page))) => screens::collection(page, version, colors),
+            (_, Some(Content::Artist(page))) => screens::artist(page, version, colors),
+            (Destination::Top(Page::Home), _) => screens::home(&self.home, version, colors),
+            (Destination::Top(Page::Search), _) => screens::search(&self.search, version, colors),
+            (Destination::Top(Page::Library), _) => screens::placeholder(strings::NAV_LIBRARY, false, colors),
+            (Destination::Top(Page::Stats), _) => screens::placeholder(strings::NAV_STATS, false, colors),
+            (Destination::Top(Page::Settings), _) => screens::placeholder(strings::NAV_SETTINGS, false, colors),
+            (_, None) => screens::placeholder(strings::DEST_NOW_PLAYING, true, colors),
+        };
+        // Each page has a place of its own, so that none starts where another was scrolled to.
+        let page = page.key(BuildHasherDefault::<DefaultHasher>::default().hash_one((current, self.navigator.depth())));
+        let panel = self.panel.map(|panel| {
+            let content = match panel {
+                Panel::Queue => screens::queue(&self.state.queue, self.state.index, self.queue_version, colors),
+                Panel::Lyrics => screens::no_lyrics(colors),
+            };
+            (panel, content)
+        });
+        let body = shell(self.navigator.top(), page, panel, &self.playback(), colors);
+        let mut children = Vec::new();
+        if !self.system_title_bar {
+            children.push(screens::title_bar(self.maximized, colors));
+        }
+        children.push(body);
+        if let (Some(_), Some(error)) = (self.error_until, &self.state.error) {
+            children.push(screens::error_banner(&error.title, colors));
+        }
+        column(children).fill()
+    }
+
+    pub fn status(&self) -> String {
+        let position = self.state.position;
+        let covers = self.services.as_ref().map_or(0, |services| services.covers.bytes());
+        format!(
+            "page={:?} queue={} at={:?} playing={} position={}ms/{}ms buffering={} covers={}KB",
+            self.navigator.current(),
+            self.state.queue.len(),
+            self.state.index,
+            self.state.playing,
+            position.ms,
+            position.duration_ms,
+            position.buffering,
+            covers / 1024,
+        )
+    }
+}

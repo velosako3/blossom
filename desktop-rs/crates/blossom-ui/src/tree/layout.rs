@@ -91,7 +91,7 @@ impl<M: Clone> Tree<M> {
         let nodes = taffy.children(node).expect("node");
         let children = std::mem::take(&mut view.children);
         let children = children.into_iter().zip(nodes).enumerate().map(|(i, (child, node))| {
-            let id = child_id(id, child.key.unwrap_or(i as u64));
+            let id = child_id(id, child.key, i);
             self.element(taffy, node, child, id)
         });
         let children = children.collect();
@@ -193,7 +193,7 @@ impl<M: Clone> Tree<M> {
     fn row(&mut self, id: Id, lazy: &view::Lazy<M>, list: &mut List<M>, row: usize) -> i32 {
         if !list.rows.contains_key(&row) {
             let view = (lazy.row)(list.size.0 / self.theme.scale, row);
-            let (list_id, id) = (id, child_id(id, view.key.unwrap_or(row as u64)));
+            let (list_id, id) = (id, child_id(id, view.key, row));
             let outer = self.row_of.replace(list_id);
             let element = self.lay_out(view, id, (list.size.0, f32::INFINITY));
             self.row_of = outer;
@@ -212,6 +212,8 @@ fn style(theme: &Theme, layout: &view::Layout, parent: Option<Direction>) -> Sty
     };
     let mut style = Style {
         display: Display::Flex,
+        // An overlay is placed in its own parent.
+        position: Position::Relative,
         flex_direction: match layout.direction {
             Direction::Row => FlexDirection::Row,
             Direction::Column => FlexDirection::Column,
