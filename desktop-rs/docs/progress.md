@@ -34,8 +34,8 @@ keyboard shortcuts and the colours of the cover. YouTube Music plays as a guest.
 - Stats: week, month and year, without Wrapped. Names of months and days are English; the Kotlin app takes the system's.
 - What was listened to is recorded for them, also after a crash (`library/src/plays.rs`).
 
-**The real app takes too much memory: the user read 110 MB idle and 120 MB playing in Task Manager** (0.3.1, before the fix
-below). The limit is 80. See "Memory of the real app".
+**The real app is just over the limit of 80 MB: the user read 84 MB and 1.5 % of the processor in Task Manager for 0.4.0**
+(0.3.1 had 110 idle and 120 playing). See "Memory of the real app".
 
 Not in it yet: Wrapped, the rest of Settings, Local files, Saved, Import, Unreleased (their pages say they are on their way), lyrics,
 sign-in, offline songs, sync, Discord, scrobbling, updates. Also missing in what is there: the fade between pages and of
@@ -63,8 +63,14 @@ and the equalizer with their settings.
   peak, of which **6.1 MB belong to the app and Skia together** and 131.4 MB to Mesa and X11. (A debug build, because only
   that plays a local file; the trace doesn't say when the peak was.) So "rewrite what isn't Rust" would not help: Skia,
   libopus and SQLite are part of those 6 MB. What counts is how much the graphics driver is asked for.
+- After 0.4.0, on the home page at 1920x1080: the shadow and the rim of each glass panel are kept as pictures, Skia is
+  flushed twice instead of six times per frame and panel and no longer asks for errors. 1,830 OpenGL calls and 59 render
+  passes per frame became 1,488 and 36, and the main thread's time went from 8.2 to 7.0 ms here (a quick measurement with
+  software OpenGL). One HTTP client instead of two. **Not measured on a graphics card.**
+- The log says how much memory there was at each step of the start ("with OpenGL", "after the first frame" and so on).
 - `blossom.log` gets a `memory=` line after 20 s, 1, 5, 15 and 30 minutes that says what kind of memory it is.
-- Ideas if that isn't enough, unmeasured: Direct3D instead of OpenGL, one HTTP client instead of two, fewer threads.
+- Ideas if that isn't enough, unmeasured: Direct3D instead of OpenGL, storing Skia's compiled programs (33 are compiled at
+  every start), fewer threads. Trimming the working set would lower the figure without needing less, so it isn't done.
 
 ## What M0 is
 

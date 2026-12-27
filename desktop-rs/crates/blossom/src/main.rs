@@ -36,6 +36,8 @@ const BORDER: f64 = 8.0;
 const REST: Duration = Duration::from_millis(500);
 /// When the log gets a line on what the memory goes to, in seconds after the start.
 const MEMORY_REPORTS: [u64; 5] = [20, 60, 300, 900, 1_800];
+/// When what starting up left behind is given back.
+const SETTLED: Duration = Duration::from_secs(12);
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// How far apart two clicks can be, and how far a press may wander before it moves the window, in dp.
 const NEAR: f64 = 4.0;
@@ -137,6 +139,14 @@ struct Main {
     frames: u32,
     /// How many of [`MEMORY_REPORTS`] have been written.
     reports: usize,
+    give_back_at: Option<Instant>,
+}
+
+/// What the memory was at a step of the start.
+fn note_memory(step: &str) {
+    if let Some(mb) = memory::total() {
+        log::line(&format!("{mb:.1} MB {step}"));
+    }
 }
 
 fn window_icon() -> Option<Icon> {
@@ -182,10 +192,12 @@ impl Main {
     }
 
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
+        note_memory("before the window");
         let renderer = Renderer::gl(event_loop, self.attributes(event_loop), None).or_else(|e| {
             log::line(&format!("no OpenGL, drawing on the processor: {e}"));
             Renderer::raster(event_loop, self.attributes(event_loop))
         })?;
+        note_memory("with OpenGL");
         let window = renderer.window().clone();
         let size = window.inner_size();
         let rate = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000).max(1_000);
@@ -217,8 +229,10 @@ impl Main {
         let age = process::age().ok_or("process start time")?;
         let about = format!("size={}x{} scale={} renderer={}", size.width, size.height, window.scale_factor(), self.shown.as_ref().map_or("", |shown| shown.renderer.name()));
         log::line(&format!("first_frame_ms={:.0} {about}", age.as_secs_f64() * 1000.0));
+        note_memory("after the first frame");
         // The window can be used; only now touch the network and the sound card.
         self.app.start(self.data.clone())?;
+        note_memory("with the library and the player");
         Ok(())
     }
 
@@ -564,6 +578,12 @@ impl ApplicationHandler<Event> for Main {
             println!("frames={} gpu={}KB/{count} {}", std::mem::take(&mut self.frames), bytes / 1024, self.app.status());
             self.log_at = Some(now + Duration::from_secs(1));
         }
+        if self.give_back_at.is_some_and(|at| now >= at) {
+            self.give_back_at = None;
+            note_memory("before giving back");
+            process::give_back_memory();
+            note_memory("after giving back");
+        }
         let mut report_at = MEMORY_REPORTS.get(self.reports).map(|after| self.started + Duration::from_secs(*after));
         if report_at.is_some_and(|at| now >= at) {
             log::line(&format!("{} | {}", memory::report(), self.app.status()));
@@ -576,7 +596,7 @@ impl ApplicationHandler<Event> for Main {
         {
             shown.renderer.window().request_redraw();
         }
-        let next = [self.app.wakes_at(), self.save_at, self.log_at, report_at, next_frame.filter(|at| now < *at)].into_iter().flatten().min();
+        let next = [self.app.wakes_at(), self.save_at, self.log_at, report_at, self.give_back_at, next_frame.filter(|at| now < *at)].into_iter().flatten().min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
@@ -609,6 +629,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         log_at: std::env::var_os("BLOSSOM_LOG").map(|_| Instant::now()),
         frames: 0,
         reports: 0,
+        give_back_at: Some(Instant::now() + SETTLED),
     };
     event_loop.run_app(&mut main)?;
     Ok(())

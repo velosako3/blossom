@@ -2,13 +2,14 @@
 //! Liquid glass: `GlassSurface.kt` on top of Kyant0's `backdrop` 2.0.1, call for call. The shaders in `shaders/` are
 //! that library's (Apache-2.0, see NOTICE); layer bounds, clips and filter order follow skiko's `RenderNode`.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 use skia_safe::canvas::SaveLayerRec;
 use skia_safe::runtime_effect::{RuntimeEffect, RuntimeShaderBuilder};
-use skia_safe::{BlendMode, BlurStyle, Canvas, ImageFilter, MaskFilter, Paint, PaintStyle, RRect, Rect, Shader, TileMode, color_filters, image_filters};
+use skia_safe::{BlendMode, BlurStyle, Canvas, Image, ImageFilter, ImageInfo, MaskFilter, Paint, PaintStyle, RRect, Rect, Shader, TileMode, color_filters, image_filters};
 
 use crate::color::{Rgba, required_scrim_alpha};
+use crate::text::surface_props;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Quality {
@@ -70,6 +71,9 @@ pub struct Glass {
     backdrop: Paint,
     highlight: Paint,
     shadow: Paint,
+    /// The shadow and the highlight as drawn: they stay the same from frame to frame.
+    drawn_shadow: RefCell<Option<Image>>,
+    drawn_highlight: RefCell<Option<Image>>,
 }
 
 impl Glass {
@@ -90,6 +94,8 @@ impl Glass {
             backdrop: Paint::default(),
             highlight: Paint::default(),
             shadow: Paint::default(),
+            drawn_shadow: RefCell::default(),
+            drawn_highlight: RefCell::default(),
         };
         glass.shadow = glass.shadow_paint();
         if quality != Quality::Off {
@@ -169,11 +175,9 @@ impl Glass {
             self.draw_solid(canvas, content);
         } else {
             self.draw_shadow(canvas);
-            hand_back(canvas);
             self.draw_body(canvas, place, backdrop, content);
             hand_back(canvas);
             self.draw_highlight(canvas);
-            hand_back(canvas);
         }
     }
 
@@ -182,17 +186,14 @@ impl Glass {
         let radius = SHADOW_RADIUS * self.scale;
         let offset = radius / 6.0;
         let bounds = Rect::from_wh((self.size.0 + radius * 4.0).ceil(), (self.size.1 + radius * 4.0 + offset).ceil());
-        let mut clear = Paint::default();
-        clear.set_anti_alias(true).set_blend_mode(BlendMode::Clear);
-        canvas.save();
-        canvas.translate((-radius * 2.0, -radius * 2.0));
-        canvas.save_layer(&SaveLayerRec::default().bounds(&bounds));
-        canvas.translate((radius * 2.0, radius * 2.0 + offset));
-        canvas.draw_rrect(self.shape, &self.shadow);
-        canvas.translate((0.0, -offset));
-        canvas.draw_rrect(self.shape, &clear);
-        canvas.restore();
-        canvas.restore();
+        layer(canvas, &self.drawn_shadow, bounds, radius * 2.0, &Paint::default(), &|canvas| {
+            let mut clear = Paint::default();
+            clear.set_anti_alias(true).set_blend_mode(BlendMode::Clear);
+            canvas.translate((radius * 2.0, radius * 2.0 + offset));
+            canvas.draw_rrect(self.shape, &self.shadow);
+            canvas.translate((0.0, -offset));
+            canvas.draw_rrect(self.shape, &clear);
+        });
     }
 
     fn draw_body(&self, canvas: &Canvas, place: (f32, f32), backdrop: &dyn Fn(&Canvas), content: &dyn Fn(&Canvas)) {
@@ -226,14 +227,11 @@ impl Glass {
         let bounds = Rect::from_wh(self.size.0.ceil() + 2.0, self.size.1.ceil() + 2.0);
         let mut plus = Paint::default();
         plus.set_blend_mode(BlendMode::Plus);
-        canvas.save();
-        canvas.translate((-1.0, -1.0));
-        canvas.save_layer(&SaveLayerRec::default().bounds(&bounds).paint(&plus));
-        canvas.translate((1.0, 1.0));
-        canvas.clip_rrect(self.shape, None, true);
-        canvas.draw_rrect(self.shape, &self.highlight);
-        canvas.restore();
-        canvas.restore();
+        layer(canvas, &self.drawn_highlight, bounds, 1.0, &plus, &|canvas| {
+            canvas.translate((1.0, 1.0));
+            canvas.clip_rrect(self.shape, None, true);
+            canvas.draw_rrect(self.shape, &self.highlight);
+        });
     }
 
     /// OFF: a near-opaque tint with a hairline and a small shadow; nothing sampled.
@@ -261,6 +259,32 @@ impl Glass {
     }
 }
 
+/// What `draw` leaves on a layer that starts `outset` above and to the left of the origin. The layer is kept in `drawn`
+/// for as long as it lies on whole pixels; under a button being pressed or a sheet sliding in it is drawn anew.
+fn layer(canvas: &Canvas, drawn: &RefCell<Option<Image>>, bounds: Rect, outset: f32, paint: &Paint, draw: &dyn Fn(&Canvas)) {
+    canvas.save();
+    canvas.translate((-outset, -outset));
+    let at = canvas.local_to_device_as_3x3();
+    let whole = at.is_translate() && at.translate_x().fract() == 0.0 && at.translate_y().fract() == 0.0;
+    let mut drawn = drawn.borrow_mut();
+    if whole && drawn.is_none() {
+        let info = ImageInfo::new_n32_premul((bounds.width() as i32, bounds.height() as i32), None);
+        *drawn = canvas.new_surface(&info, Some(&surface_props())).map(|mut surface| {
+            draw(surface.canvas());
+            surface.image_snapshot()
+        });
+    }
+    match drawn.as_ref().filter(|_| whole) {
+        Some(image) => _ = canvas.draw_image(image, (0, 0), Some(paint)),
+        None => {
+            canvas.save_layer(&SaveLayerRec::default().bounds(&bounds).paint(paint));
+            draw(canvas);
+            canvas.restore();
+        }
+    }
+    canvas.restore();
+}
+
 /// A rectangle with round corners, or only those at the top.
 pub(crate) fn rounded(rect: Rect, radius: f32, top_only: bool) -> RRect {
     let bottom = if top_only { 0.0 } else { radius };
@@ -271,7 +295,8 @@ pub(crate) fn rounded(rect: Rect, radius: f32, top_only: bool) -> RRect {
 /// takes the layers of the home page from 35 MB to 22 at 1920x1080.
 fn hand_back(canvas: &Canvas) {
     if let Some(mut skia) = canvas.direct_context() {
-        skia.flush_and_submit();
+        // Without sending it off: that is a call into the graphics driver's kernel part, and once per frame will do.
+        skia.flush(None);
     }
 }
 

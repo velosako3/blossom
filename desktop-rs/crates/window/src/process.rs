@@ -52,6 +52,26 @@ pub fn tune_allocator() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn tune_allocator() {}
 
+/// Gives back what starting up needed and nothing uses any more: compiled shaders, decoded pictures, parsed answers.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn give_back_memory() {
+    // SAFETY: may be called at any time from any thread.
+    unsafe { libc::malloc_trim(0) };
+}
+
+/// The same on Windows: every heap in the process, the graphics driver's included, drops the free blocks it hoards.
+#[cfg(windows)]
+pub fn give_back_memory() {
+    use windows_sys::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+    use windows_sys::Win32::System::SystemServices::{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION};
+    let how = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, Flags: 0 };
+    // SAFETY: no heap means all of them; the structure is the one this class takes, with its size.
+    unsafe { HeapSetInformation(std::ptr::null_mut(), HeapOptimizeResources, (&raw const how).cast(), size_of_val(&how)) };
+}
+
+#[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"))))]
+pub fn give_back_memory() {}
+
 /// A message box, for a start by double click, which has no console to print to.
 #[cfg(windows)]
 pub fn show_error(title: &str, text: &str) {

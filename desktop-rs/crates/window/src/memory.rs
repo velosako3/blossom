@@ -3,6 +3,26 @@
 
 use std::collections::HashMap;
 
+/// Megabytes in all, as Task Manager counts them. Quick, unlike [`report`]; None on a Windows too old to say.
+#[cfg(windows)]
+pub fn total() -> Option<f32> {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: plain data of the size given, filled in by the call.
+    unsafe {
+        let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
+        let size = size_of_val(&counters) as u32;
+        (K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size) != 0).then_some(counters.PrivateWorkingSetSize as f32 / 1048576.0)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn total() -> Option<f32> {
+    let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").ok()?;
+    let pss = rollup.lines().find_map(|line| line.strip_prefix("Pss:"))?;
+    Some(pss.trim().trim_end_matches(" kB").parse::<f32>().ok()? / 1024.0)
+}
+
 /// Kilobytes that count, by what they are for: private working set on Windows, PSS on Linux. Largest first.
 pub fn report() -> String {
     let mut parts: Vec<_> = parts().into_iter().filter(|(_, kb)| *kb > 0).collect();

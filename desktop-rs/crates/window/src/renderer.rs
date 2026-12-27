@@ -97,6 +97,8 @@ impl Renderer {
         options.glyph_cache_texture_maximum_bytes = GLYPH_ATLAS;
         // Analytic anti-aliasing everywhere; multisampled targets would take four times the memory.
         options.internal_multisample_count = 0;
+        // Asking for errors makes a driver that works on a thread of its own, such as NVIDIA's, catch up first.
+        options.skip_gl_error_checks = gpu::ganesh::context_options::Enable::Yes;
         let mut skia = gpu::direct_contexts::make_gl(interface, &options).ok_or("Skia found no usable OpenGL")?;
         skia.set_resource_cache_limit(cache.unwrap_or_else(|| cache_limit(window.inner_size())));
         let stencil = config.stencil_size() as usize;

@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use blossom_audio::HttpRangeReader;
 use blossom_player::{Command, Player, State};
 use blossom_shell::model::{
     self, Collection, Destination, GlassPreference, Load, Message, Navigator, OwnPlaylist, Page, Panel, Playback, Results, Search, SearchTab, Setting, Settings, Sheet, ThemeMode,
@@ -167,9 +166,9 @@ impl App {
         let online = Arc::new(Online::new(http.clone()));
         online.autoplay.store(self.autoplay(), Ordering::Relaxed);
         let send = self.send.clone();
-        let covers = Covers::new(http, data.map(|folder| folder.join("covers")), move |loaded| send(Event::Cover(loaded)));
+        let covers = Covers::new(http.clone(), data.map(|folder| folder.join("covers")), move |loaded| send(Event::Cover(loaded)));
         let send = self.send.clone();
-        let player = Player::new(online.clone(), HttpRangeReader::client()?, move || send(Event::Player));
+        let player = Player::new(online.clone(), http, move || send(Event::Player));
         self.services = Some(Services { online, covers, player });
         self.load_home();
         Ok(())
