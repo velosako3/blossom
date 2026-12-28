@@ -302,5 +302,7 @@ fn a_second_connection_goes_on_where_the_first_is() {
     assert_eq!(first.paired().unwrap(), [crate::PeerDevice { id: "B".into(), name: "Laptop".into(), last_seen: Some(7) }]);
     first.forget("B").unwrap();
     assert!(second.paired().unwrap().is_empty() && device("M", 0).library.opener().is_none());
+    // Windows doesn't delete files that are open.
+    drop((first, second));
     std::fs::remove_dir_all(folder).unwrap();
 }

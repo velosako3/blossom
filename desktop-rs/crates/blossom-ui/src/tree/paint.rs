@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Drawing the elements, with the calls Compose makes for the same modifiers.
 
-use skia_safe::{BlurStyle, Canvas, M44, MaskFilter, Paint, RRect, Rect, paint};
+use skia_safe::utils::shadow_utils;
+use skia_safe::{BlurStyle, Canvas, M44, MaskFilter, Paint, Path, Point3, RRect, Rect, paint};
 
 use super::{Element, FindImage, Place, THUMB, Tree};
 use crate::glass::{rounded, sigma};
 use crate::painter::{draw_artwork, draw_bars, draw_material_slider, draw_slider, draw_squares, draw_switch, switch_thumb};
 use crate::motion::{Easing, NANOS_PER_MS};
 use crate::color::Rgba;
-use crate::view::{How, Kind, Shadow, Slider};
+use crate::view::{Elevation, How, Kind, Shadow, Slider};
 
 /// `Modifier.verticalScroll` and the lazy lists cut rows off above and below, and this many dp to the sides.
 const SIDE_ROOM: f32 = 30.0;
@@ -28,7 +29,7 @@ impl<M: Clone> Tree<M> {
         let page = self.page(root, Place::default());
         let scene = Scene { background, image, page };
         self.draw_element(canvas, root, Place::default(), &scene);
-        for ghost in &self.ghosts {
+        for ghost in self.ghosts.iter().filter(|ghost| !self.alive.contains(&ghost.within)) {
             canvas.save();
             canvas.translate((ghost.parent.x, ghost.parent.y));
             self.draw_element(canvas, &ghost.element, ghost.parent, &scene);
@@ -54,16 +55,18 @@ impl<M: Clone> Tree<M> {
         let place = self.place(element, parent);
         let (w, h) = (element.rect.width(), element.rect.height());
         let bounds = Rect::from_wh(w, h);
-        let alpha = match look.appear {
-            Some(appear) if appear.how == How::Fade => look.alpha * self.appeared(element).clamp(0.0, 1.0),
-            _ => look.alpha,
+        let there = self.appeared(element);
+        let (alpha, size) = match look.appear.map(|appear| appear.how) {
+            Some(How::Fade) => (look.alpha * there.clamp(0.0, 1.0), 1.0),
+            Some(how @ How::Pop) => (look.alpha * ((there - how.away()) / (1.0 - how.away())).clamp(0.0, 1.0), there),
+            _ => (look.alpha, 1.0),
         };
         if alpha <= 0.0 {
             return;
         }
         canvas.save();
         canvas.translate((element.rect.left, element.rect.top + self.shift(element)));
-        let scale = self.press_scale(element.id);
+        let scale = self.press_scale(element.id) * size;
         if scale != 1.0 {
             // One matrix, put together like Compose's: with a different order of additions, letters land a fraction of a
             // pixel off.
@@ -80,6 +83,9 @@ impl<M: Clone> Tree<M> {
         let shape = rounded(bounds, radius, look.top_only);
         if let Some(shadow) = look.shadow {
             self.draw_shadow(canvas, shape, shadow);
+        }
+        if let Some(elevation) = look.elevation {
+            self.draw_elevation(canvas, shape, elevation);
         }
         match (&element.glass, look.glass) {
             (Some(glass), Some(panel)) => {
@@ -198,9 +204,22 @@ impl<M: Clone> Tree<M> {
                 return;
             }
         }
-        for child in &element.children {
+        let leaving = |i: usize| self.ghosts.iter().filter(move |ghost| ghost.within == element.id && ghost.at == i);
+        for (i, child) in element.children.iter().enumerate() {
+            leaving(i).for_each(|ghost| self.draw_element(canvas, &ghost.element, place, scene));
             self.draw_element(canvas, child, place, scene);
         }
+        let after = self.ghosts.iter().filter(|ghost| ghost.within == element.id && ghost.at >= element.children.len());
+        after.for_each(|ghost| self.draw_element(canvas, &ghost.element, place, scene));
+    }
+
+    fn draw_elevation(&self, canvas: &Canvas, shape: RRect, Elevation { dp, color }: Elevation) {
+        let px = |dp: f32| dp * self.theme.scale;
+        let color = |alpha: f32| color.with_alpha(alpha).skia();
+        // The lamp hangs over the middle of the window's upper edge, and the higher the larger the window is.
+        let up = px(500.0) * ((self.size.0.min(self.size.1) / px(450.0) + 2.0) / 3.0);
+        let (height, lamp) = (Point3::new(0.0, 0.0, px(dp)), Point3::new(self.size.0 / 2.0, 0.0, up));
+        shadow_utils::draw_shadow(canvas, &Path::rrect(shape, None), height, lamp, px(800.0), color(0.039), color(0.19), None);
     }
 
     fn draw_shadow(&self, canvas: &Canvas, shape: RRect, Shadow { radius, down, color }: Shadow) {

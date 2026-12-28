@@ -9,7 +9,7 @@ use blossom_ui::motion::{Easing, Spec};
 use blossom_ui::text::{BODY_LARGE, BODY_MEDIUM, HEADLINE_MEDIUM, LABEL_LARGE, TITLE_MEDIUM};
 use blossom_ui::color::Rgba;
 use blossom_ui::theme::{Colors, RADIUS_LARGE};
-use blossom_ui::view::{Align, Fill, How, Overlay, Role, View, column, icon, lines, row, text};
+use blossom_ui::view::{Align, Fill, Overlay, Role, View, column, icon, lines, row, text};
 
 use crate::model::{Destination, Message, Setting, ThemeMode};
 use crate::screens::fill;
@@ -39,8 +39,8 @@ pub fn welcome(step: u32, theme: ThemeMode, colors: &Colors) -> View<Message> {
         }
     };
     // `AnimatedContent`'s own way in: the old step goes first.
-    let comes = if step == 0 { Spec::Snap } else { Spec::Late { wait: 90, ms: 220, easing: Easing::FAST_OUT_SLOW_IN } };
-    let inside = column(inside).fill_width().gap(16.0).appear(How::Fade, comes, Spec::Tween { ms: 90, easing: Easing::FAST_OUT_SLOW_IN }).key(u64::from(step));
+    let comes = Spec::Late { wait: 90, ms: 220, easing: Easing::FAST_OUT_SLOW_IN };
+    let inside = column(inside).fill_width().gap(16.0).replaces(comes, Spec::Tween { ms: 90, easing: Easing::FAST_OUT_SLOW_IN }).key(u64::from(step));
     let last = step + 1 == STEPS;
     let mut buttons = Vec::new();
     buttons.extend((!last).then(|| button(s::ONB_SKIP, None, false, true, colors, Message::Welcomed(None))));

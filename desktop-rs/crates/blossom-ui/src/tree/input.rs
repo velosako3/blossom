@@ -94,6 +94,7 @@ impl<M: Clone> Tree<M> {
         if let Some(pressed) = self.pressed.filter(|id| !self.contains(*id, Point::new(x, y))) {
             // Leaving a control lets go of it for good.
             debug_assert!(self.is_pressed(pressed));
+            self.let_go_of_widget();
             self.pressed = None;
             self.dirty = true;
         }
@@ -208,8 +209,15 @@ impl<M: Clone> Tree<M> {
         }
     }
 
+    fn let_go_of_widget(&self) {
+        if let Some((widget, _)) = self.pressed.and_then(|id| self.widget(id)) {
+            widget.borrow_mut().cancel();
+        }
+    }
+
     /// The window lost the keyboard or the pointer: nothing stays held.
     pub fn release_all(&mut self) {
+        self.let_go_of_widget();
         self.pressed = None;
         self.pressed_by_key = None;
         self.bar = None;

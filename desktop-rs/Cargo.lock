@@ -330,6 +330,7 @@ dependencies = [
  "blossom-sync",
  "blossom-ui",
  "blossom-window",
+ "jiff",
  "reqwest",
  "skia-safe",
  "windows-sys 0.61.2",

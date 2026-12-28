@@ -7,7 +7,7 @@ use blossom_sync::{BackendConfig, BackendKind, Row};
 use blossom_ui::color::Rgba;
 use blossom_ui::components::{IconButton, button, chip, dialog, field, input};
 use blossom_ui::icons;
-use blossom_ui::text::{BODY_MEDIUM, BODY_SMALL, HEADLINE_LARGE, TITLE_LARGE, TITLE_MEDIUM, Type};
+use blossom_ui::text::{BODY_MEDIUM, BODY_SMALL, Face, HEADLINE_LARGE, TITLE_LARGE, TITLE_MEDIUM, Type};
 use blossom_ui::theme::{Colors, RADIUS_LARGE};
 use blossom_ui::view::{Align, Fill, Input, Kind, Role, View, column, icon, lines, row, text};
 use qrcodegen::{QrCode, QrCodeEcc, QrSegment};
@@ -222,7 +222,7 @@ pub fn pair(state: &Pair, version: u64, colors: &Colors) -> View<Message> {
         }));
     }
     if let Some(words) = state.words.clone() {
-        let kind = Type { mono: true, ..TITLE_LARGE };
+        let kind = Type { face: Face::Mono, ..TITLE_LARGE };
         parts.push(Box::new(move |colors| {
             let children = vec![quiet(s::PAIR_WORDS_HINT, BODY_MEDIUM, colors), lines(words.clone(), kind, colors.on_surface, 1_000)];
             column(children).fill_width().padding(20.0, 20.0).gap(8.0).glass(RADIUS_LARGE, false)

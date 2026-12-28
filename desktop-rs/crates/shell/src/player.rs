@@ -7,7 +7,7 @@ use blossom_ui::icons;
 use blossom_ui::motion::{Easing, Spec};
 use blossom_ui::text::{HEADLINE_SMALL, LABEL_LARGE, LABEL_SMALL, TITLE_MEDIUM};
 use blossom_ui::theme::Colors;
-use blossom_ui::view::{Align, How, Overlay, Role, Shadow, View, artwork, column, row, text};
+use blossom_ui::view::{Align, Overlay, Role, Shadow, View, artwork, column, row, text};
 
 use crate::model::{Destination, Message, Playback, Repeat, Sheet};
 use crate::strings::nowplaying as np;
@@ -83,7 +83,7 @@ pub fn full_player(playback: &Playback, artist: Option<&str>, lyrics: Sung, colo
             let fade = Spec::Tween { ms: 280, easing: Easing::FAST_OUT_SLOW_IN };
             let all = Overlay { left: Some(0.0), top: Some(0.0), right: Some(0.0), bottom: Some(0.0) };
             let (key, view) = shown.map_or((0, row(vec![cover]).main(Align::Center).cross(Align::Center)), |lyrics| (1, row(vec![lyrics])));
-            (None, row(vec![view.key(key).overlay(all).appear(How::Fade, fade, fade)]).fill(), Some(toggle))
+            (None, row(vec![view.key(key).overlay(all).replaces(fade, fade)]).fill(), Some(toggle))
         }
     };
     let below = column(vec![

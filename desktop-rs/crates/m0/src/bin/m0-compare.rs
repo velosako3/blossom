@@ -4,7 +4,7 @@
 //! system rasterises its own way.
 //! Writes `results.md` and, for scenes that aren't identical, the render and a difference map; exits with 1 if a scene fails or is missing.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -18,11 +18,17 @@ use blossom_offline::{self as offline, Saved, State};
 use blossom_player::{EqSettings, Preset};
 use blossom_shell::lyrics::{Lyrics, LyricsPanel};
 use blossom_shell::lyrics::clock::Reading;
-use blossom_shell::model::{Account, Accounts, GlassPreference, Here, Load, Message, Settings, SignIn, ThemeMode};
+use blossom_shell::model::{Account, Accounts, GlassPreference, Here, Load, Message, Settings, SignIn, Stats, ThemeMode};
 use blossom_shell::strings::app as strings;
 use blossom_library::Entry;
 use blossom_library::import::{Failure, Job, Stage, Target};
-use blossom_library::op::EntryStatus;
+use blossom_library::op::{EntryStatus, PlayEvent};
+use blossom_library::stats::{Period, PeriodKind, artist_key, compute};
+use blossom_library::wrapped::{Card, deck};
+use blossom_shell::stats::stats as shown_stats;
+use blossom_shell::wrapped::{self, Clock, Moving, Story};
+use jiff::civil::date;
+use jiff::tz::TimeZone;
 use blossom_shell::import::{self as importing, Import, State as Importing};
 use blossom_shell::unreleased::{self, Artists, Catalog, Options, Shown};
 use blossom_shell::sync::{self, Code, Pair, Status, Syncing};
@@ -235,8 +241,8 @@ fn check_page(report: &mut Report, name: &str, (w, h): (i32, i32), view: View<Me
     let mut tree = Tree::new(theme, size);
     tree.show(view);
     tree.frame(0);
-    if name.starts_with("welcome") {
-        // The steps fade in.
+    if name.starts_with("wrapped") {
+        // What pops in is there with the second frame.
         tree.frame(1);
         tree.frame(1_000_000_000);
     }
@@ -282,6 +288,58 @@ fn check_pages(report: &mut Report) {
 }
 
 /// `morePages` of the Kotlin test.
+/// The cards of a Wrapped, its screen at the end of the story, the stats they come from, and the banner on Home.
+fn check_wrapped(report: &mut Report) {
+    let london = TimeZone::get("Europe/London").expect("a time zone");
+    let songs = [
+        ("Pink + White", "Frank Ocean", "Blonde"),
+        ("Snooze", "SZA", "SOS"),
+        ("Alright", "Kendrick Lamar", "To Pimp a Butterfly"),
+        ("See You Again", "Tyler, The Creator", "Flower Boy"),
+        ("Bad Habit", "Steve Lacy", "Gemini Rights"),
+        ("Cranes in the Sky", "Solange", "A Seat at the Table"),
+    ];
+    let song = |i: usize| Track {
+        id: TrackId::new(SourceKind::YoutubeMusic, &format!("v{i}")),
+        title: songs[i].0.into(),
+        artists: vec![ArtistRef::named(songs[i].1)],
+        album: Some(AlbumRef { id: None, title: songs[i].2.into() }),
+        duration_ms: 210_000,
+        artwork_url: None,
+        explicit: false,
+    };
+    let ms = |year, month, day, hour, minute| date(year, month, day).at(hour, minute, 0, 0).to_zoned_datetime(london.clone()).expect("a time").timestamp().as_millisecond();
+    let play = |n: usize| PlayEvent {
+        id: format!("p{n}"),
+        track: song((n * n) % 6),
+        started_at: ms(2026, 11, 16 + (n % 7) as i8, [8, 13, 18, 21, 22, 23, 23][n % 7], (n % 60) as i8),
+        played_ms: 200_000,
+        counted: !n.is_multiple_of(7),
+        device_id: "d".into(),
+    };
+    let plays: Vec<_> = (0..80).map(play).collect();
+    let period = Period::containing(PeriodKind::Week, plays[0].started_at, london.clone());
+    let firsts = [(artist_key(&ArtistRef::named("Frank Ocean")), ms(2025, 3, 1, 0, 0))].into();
+    let stats = compute(&period, &plays, &firsts, 140 * 60_000);
+    let deck = deck(&period, Some(&stats));
+    let palette = Rc::new(Cell::new(DEFAULT_PALETTE));
+    let card = |card: &Card, width| wrapped::card(card, width, DEFAULT_PALETTE, &Moving::new(palette.clone()), &DARK);
+    for (i, one) in deck.iter().chain([&Card::NotEnoughData]).enumerate() {
+        check_page(report, &format!("wrapped_{i:02}"), (360, 640), card(one, 360.0));
+    }
+    check_page(report, "wrapped_large", (600, 1067), card(&deck[2], 600.0));
+    let mut story = Story::new(deck.into(), -10_000_000_000);
+    story.clock.borrow_mut().pause(true, 0);
+    story.go(11, 0);
+    *story.clock.borrow_mut() = Clock::start(-10_000_000_000);
+    check_page(report, "wrapped_story", (760, 700), wrapped::screen(&story, (760.0, 700.0), Some(true), &DARK));
+    let page = |stats| Stats { kind: PeriodKind::Week, label: period.label().into(), has_next: false, stats, wrapped: wrapped::open(&period) };
+    check_page(report, "stats", (760, 2100), shown_stats(&page(Some(Rc::new(stats))), 0, &DARK));
+    check_page(report, "stats_none", (760, 500), shown_stats(&Stats { has_next: true, ..page(None) }, 0, &DARK));
+    let november = Period::containing(PeriodKind::Month, plays[0].started_at, london);
+    check_page(report, "wrapped_banner", (760, 120), wrapped::banner(&november, &DARK));
+}
+
 fn check_more_pages(report: &mut Report) {
     let mut check = |name: &str, (w, h): (i32, i32), view: View<Message>| check_page(report, name, (w, h), view);
     let link = Link { service: Service::Spotify, kind: LinkKind::Playlist, url: "https://open.spotify.com/playlist/x".into() };
@@ -540,6 +598,13 @@ impl Report<'_> {
         if outcome.is_ok_and(|(d, _)| d.passes()) { self.passed += 1 } else { self.failed.push(name.into()) }
     }
 
+    fn and(mut self, other: Self) -> Self {
+        self.table += &other.table;
+        self.passed += other.passed;
+        self.failed.extend(other.failed);
+        self
+    }
+
     fn finish(self) -> ExitCode {
         let total = self.passed + self.failed.len();
         let results = format!(
@@ -561,13 +626,35 @@ fn main() -> ExitCode {
         eprintln!("usage: m0-compare COMPOSE_DIR COVERS_DIR OUT_DIR [--without-text]");
         return ExitCode::from(2);
     };
-    let mut report = Report { reference, out, table: String::new(), passed: 0, failed: Vec::new() };
+    println!("text: contrast {} gamma {}", surface_props().text_contrast(), surface_props().text_gamma());
+    let mut parts: Vec<&(dyn Fn(&mut Report) + Sync)> = vec![&check_glass, &check_backgrounds, &check_sliders];
+    let (m0_scenes, lyrics) = (|report: &mut Report| check_m0_scenes(report, covers_dir), |report: &mut Report| check_lyrics(report, &reference.join("../lyrics")));
+    if text {
+        parts.extend([&check_controls as &(dyn Fn(&mut Report) + Sync), &check_pages, &check_more_pages, &check_wrapped, &m0_scenes, &lyrics]);
+    }
+    let empty = || Report { reference, out, table: String::new(), passed: 0, failed: Vec::new() };
+    let one = |part: &(dyn Fn(&mut Report) + Sync)| {
+        let mut report = empty();
+        part(&mut report);
+        report
+    };
+    // Side by side, and put together in their order.
+    let all = std::thread::scope(|scope| {
+        let running: Vec<_> = parts.into_iter().map(|part| scope.spawn(move || one(part))).collect();
+        running.into_iter().map(|part| part.join().expect("a part of the comparison")).fold(empty(), Report::and)
+    });
+    all.finish()
+}
 
+fn check_glass(report: &mut Report) {
     for dark in [true, false] {
         for (quality, name) in QUALITIES {
             report.check(&format!("glass_{name}_{}", theme(dark)), &glass_scene(quality, dark));
         }
     }
+}
+
+fn check_backgrounds(report: &mut Report) {
     let background = Background::new();
     for dark in [true, false] {
         for ms in [0, 48, 96, 144, 288, 448, 5_008, 12_336, 19_984] {
@@ -575,16 +662,6 @@ fn main() -> ExitCode {
             report.check(&format!("background_{}_{ms}ms", theme(dark)), &image);
         }
     }
-    check_sliders(&mut report);
-    if text {
-        println!("text: contrast {} gamma {}", surface_props().text_contrast(), surface_props().text_gamma());
-        check_controls(&mut report);
-        check_pages(&mut report);
-    check_more_pages(&mut report);
-        check_m0_scenes(&mut report, covers_dir);
-        check_lyrics(&mut report, &reference.join("../lyrics"));
-    }
-    report.finish()
 }
 
 fn check_m0_scenes(report: &mut Report, covers_dir: &Path) {

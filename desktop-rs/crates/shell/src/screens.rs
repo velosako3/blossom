@@ -5,6 +5,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use blossom_library::stats::Period;
 use blossom_sources::ytm::{ArtistPage, HomeItem, HomeSection};
 use blossom_sources::{self as sources, names};
 use blossom_ui::color::Rgba;
@@ -16,7 +17,8 @@ use blossom_ui::view::{Align, Kind, Lazy, Overlay, Shadow, View, artwork, center
 
 use crate::library::drag_handle;
 use crate::model::{Collection, Destination, Load, Message, OfflineHome, Results, Search, SearchTab};
-use crate::shell::BAR_SPACE;
+use crate::shell::{BAR_SPACE, TITLE_BAR};
+use crate::wrapped;
 use crate::strings::{album, app, artist, home as h, nowplaying as np, search as s};
 
 const CARD: f32 = 152.0;
@@ -75,7 +77,7 @@ pub(crate) fn song_row(tracks: &Arc<[sources::Track]>, index: usize, subtitle: S
     media_row(track.title.as_str().into(), Some(subtitle.into()), cover(&track.artwork_url), time, Vec::new(), colors, play)
 }
 
-pub fn home(state: &Load<Rc<[HomeSection]>>, version: u64, colors: &Colors) -> View<Message> {
+pub fn home(state: &Load<Rc<[HomeSection]>>, offered: Option<Period>, version: u64, colors: &Colors) -> View<Message> {
     let sections = match state {
         Load::Loading => return loading(colors),
         Load::Failed => return failed(h::HOME_FAILED, h::HOME_RETRY, colors),
@@ -83,9 +85,16 @@ pub fn home(state: &Load<Rc<[HomeSection]>>, version: u64, colors: &Colors) -> V
     };
     let colors = *colors;
     list(version, 16.0, 1 + sections.len(), move |i| match i {
-        0 => at(20.0, 12.0, 0.0, 0.0, text(h::HOME_TITLE, HEADLINE_LARGE, colors.on_surface)).fill_width(),
+        0 => top(20.0, &offered, &colors),
         _ => section_card(&sections[i - 1], &colors),
     })
+}
+
+/// The title of Home, `left` dp from the side, and perhaps a Wrapped.
+fn top(left: f32, offered: &Option<Period>, colors: &Colors) -> View<Message> {
+    let mut parts = vec![at(left, 12.0, 0.0, 0.0, text(h::HOME_TITLE, HEADLINE_LARGE, colors.on_surface))];
+    parts.extend(offered.as_ref().map(|period| wrapped::banner(period, colors)));
+    column(parts).fill_width()
 }
 
 fn section_card(section: &HomeSection, colors: &Colors) -> View<Message> {
@@ -321,13 +330,13 @@ pub fn queue(tracks: &Arc<[sources::Track]>, current: Option<usize>, version: u6
 }
 
 /// `OfflineHomeList`: saved playlists and songs.
-pub fn offline_home(state: &OfflineHome, version: u64, colors: &Colors) -> View<Message> {
+pub fn offline_home(state: &OfflineHome, offered: Option<Period>, version: u64, colors: &Colors) -> View<Message> {
     let (lists, recent, colors) = (state.playlists.clone(), state.recent.clone(), *colors);
     let first = 1 + if lists.is_empty() && recent.is_empty() { 1 } else { 0 } + if lists.is_empty() { 0 } else { 1 + lists.len() };
     list(version, 0.0, first + if recent.is_empty() { 0 } else { 1 + recent.len() }, move |i| {
         let label = |words| row(vec![text(words, TITLE_MEDIUM, colors.on_surface)]).padding(20.0, 12.0);
         if i == 0 {
-            return at(20.0, 12.0, 0.0, 0.0, text(h::HOME_TITLE, HEADLINE_LARGE, colors.on_surface)).fill_width();
+            return top(12.0, &offered, &colors).padding(8.0, 0.0);
         }
         if i >= first {
             return if i == first { label(h::HOME_RECENT_SAVED) } else { in_list(song_row(&recent, i - first - 1, recent[i - first - 1].artist_names(), &colors)) };
@@ -375,7 +384,7 @@ pub fn title_bar(maximized: bool, colors: &Colors) -> View<Message> {
         small(icons::CLOSE, app::WINDOW_CLOSE, 18.0, Message::Close),
     ])
     .fill_width()
-    .height(40.0)
+    .height(TITLE_BAR)
     .cross(Align::Center)
     .edges(0.0, 0.0, 6.0, 0.0)
 }

@@ -115,6 +115,8 @@ pub struct Appear {
     pub how: How,
     pub enter: Spec,
     pub exit: Spec,
+    /// Doesn't come in, but is there, when what it is in is new as well: `AnimatedContent`.
+    pub replaces: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,6 +124,27 @@ pub enum How {
     Fade,
     /// In from below by its own height, and out the same way.
     Rise,
+    /// Grows to its size from a little below it, and fades in: `PopIn` of the Wrapped cards.
+    Pop,
+}
+
+impl How {
+    /// What its animation starts from. It ends at 1.
+    pub(crate) fn away(self) -> f32 {
+        if self == How::Pop { 0.82 } else { 0.0 }
+    }
+
+    /// Whether Reduce motion leaves it out.
+    pub(crate) fn moves(self) -> bool {
+        self != How::Fade
+    }
+}
+
+/// `Modifier.shadow`: what the lamps of Material throw below something this many dp above the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Elevation {
+    pub dp: f32,
+    pub color: Rgba,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -134,6 +157,7 @@ pub struct Look {
     pub appear: Option<Appear>,
     pub fill: Option<Fill>,
     pub shadow: Option<Shadow>,
+    pub elevation: Option<Elevation>,
     pub alpha: f32,
     /// Size while pressed.
     pub press_scale: f32,
@@ -143,7 +167,7 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { glass: None, radius: None, top_only: false, appear: None, fill: None, shadow: None, alpha: 1.0, press_scale: 1.0, page: false }
+        Self { glass: None, radius: None, top_only: false, appear: None, fill: None, shadow: None, elevation: None, alpha: 1.0, press_scale: 1.0, page: false }
     }
 }
 
@@ -254,6 +278,8 @@ pub trait Widget<M> {
     fn hover(&mut self, at: Option<Point>);
     fn press(&mut self);
     fn release(&mut self) -> Option<M>;
+    /// The press ends without a click: the pointer went elsewhere.
+    fn cancel(&mut self) {}
     fn can_scroll(&self, up: bool) -> bool;
     /// By pixels, down positive.
     fn scroll(&mut self, by: f32);
@@ -419,7 +445,12 @@ impl<M> View<M> {
         self
     }
     pub fn appear(mut self, how: How, enter: Spec, exit: Spec) -> Self {
-        self.look.appear = Some(Appear { how, enter, exit });
+        self.look.appear = Some(Appear { how, enter, exit, replaces: false });
+        self
+    }
+    /// Fades in over what had its place before, while that fades out. Give it a key of its own.
+    pub fn replaces(mut self, enter: Spec, exit: Spec) -> Self {
+        self.look.appear = Some(Appear { how: How::Fade, enter, exit, replaces: true });
         self
     }
     pub fn background(mut self, fill: Fill) -> Self {
@@ -428,6 +459,10 @@ impl<M> View<M> {
     }
     pub fn shadow(mut self, shadow: Shadow) -> Self {
         self.look.shadow = Some(shadow);
+        self
+    }
+    pub fn elevation(mut self, dp: f32, color: Rgba) -> Self {
+        self.look.elevation = Some(Elevation { dp, color });
         self
     }
     pub fn alpha(mut self, alpha: f32) -> Self {

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use blossom_ui::{palette, theme::Palette};
+use blossom_ui::{palette, theme::Palette, tree::FindImage};
 use reqwest::blocking::Client;
 use skia_safe::{Data, FilterMode, Image, ImageInfo, MipmapMode, Paint, Rect, SamplingOptions, canvas::SrcRectConstraint, surfaces};
 use url::Url;
@@ -189,6 +189,16 @@ impl Covers {
                 self.covers.remove(&url);
             }
         }
+    }
+
+    /// Gets some pictures at their sizes, and does something with them, on a thread of its own.
+    pub fn with_pictures(&self, wanted: Vec<(String, i32)>, work: impl FnOnce(FindImage) + Send + 'static) {
+        let store = self.store.clone();
+        let run = move || {
+            let found: HashMap<_, _> = wanted.into_iter().filter_map(|(url, edge)| Some((url.clone(), decode(store.get(&url)?, edge)?))).collect();
+            work(&|url, _| found.get(&**url).cloned());
+        };
+        std::thread::Builder::new().name("pictures".into()).spawn(run).expect("a thread for pictures");
     }
 
     pub fn bytes(&self) -> usize {

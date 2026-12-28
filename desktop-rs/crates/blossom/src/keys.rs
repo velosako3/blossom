@@ -68,6 +68,9 @@ pub fn pressed(event: &KeyEvent, held: ModifiersState, tree: &mut Tree<Message>,
     if named == Some(NamedKey::Escape) {
         return app.escape();
     }
+    if app.story_key(named, event.repeat) {
+        return;
+    }
     if ctrl || held.alt_key() || held.super_key() || named.and_then(|key| control(key, shift)).is_some_and(|key| tree.key_down(key)) || tree.typing() {
         return;
     }

@@ -138,6 +138,18 @@ import io.github.velosako3.blossom.source.trackers.TrackerSong
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.ProxyBuilder
 import io.ktor.client.engine.http
+import io.github.velosako3.blossom.core.model.PlayEvent
+import io.github.velosako3.blossom.feature.stats.Period
+import io.github.velosako3.blossom.feature.stats.StatsCalculator
+import io.github.velosako3.blossom.feature.stats.ui.StatsContent
+import io.github.velosako3.blossom.feature.stats.ui.StatsUi
+import io.github.velosako3.blossom.feature.stats.wrapped.WrappedCard
+import io.github.velosako3.blossom.feature.stats.wrapped.WrappedCardView
+import io.github.velosako3.blossom.feature.stats.wrapped.WrappedDeckBuilder
+import io.github.velosako3.blossom.feature.stats.wrapped.WrappedScreen
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -420,6 +432,29 @@ class DesktopRsReferenceTest {
         page("sync_scrolled", 760, 500, wheel) { sync(synced) }
         page("pair", 760, 800) { pair(PairStatus.Waiting) }
         page("pair_failed", 760, 800) { pair(PairStatus.Failed("the other device couldn't be reached")) }
+    }
+
+    /** The cards of a Wrapped, its screen at the end of the story, the stats they come from, and the banner on Home. */
+    @Test fun wrapped() {
+        if (out == null) return
+        java.util.Locale.setDefault(java.util.Locale.UK)
+        val london = TimeZone.of("Europe/London")
+        val names = listOf("Pink + White" to "Frank Ocean", "Snooze" to "SZA", "Alright" to "Kendrick Lamar", "See You Again" to "Tyler, The Creator", "Bad Habit" to "Steve Lacy", "Cranes in the Sky" to "Solange")
+        val albums = listOf("Blonde", "SOS", "To Pimp a Butterfly", "Flower Boy", "Gemini Rights", "A Seat at the Table")
+        fun song(i: Int) = Track(TrackId.of(SourceKind.YOUTUBE_MUSIC, "v$i"), names[i].first, listOf(ArtistRef(null, names[i].second)), AlbumRef(null, albums[i]), 210_000, null)
+        val plays = (0 until 80).map { n ->
+            PlayEvent("p$n", song((n * n) % 6), LocalDateTime(2026, 11, 16 + n % 7, listOf(8, 13, 18, 21, 22, 23, 23)[n % 7], n % 60).toInstant(london), 200_000, counted = n % 7 != 0, deviceId = "d")
+        }
+        val period = Period.Week(2026, 47, london)
+        val stats = StatsCalculator.compute(period, plays, mapOf(StatsCalculator.artistKey(ArtistRef(null, "Frank Ocean")) to LocalDateTime(2025, 3, 1, 0, 0).toInstant(london)), previousTotalMs = 140 * 60_000L)
+        val deck = WrappedDeckBuilder.build(stats)
+        (deck + WrappedCard.NotEnoughData).forEachIndexed { i, card -> page("wrapped_%02d".format(i), 360, 640) { WrappedCardView(card, Modifier.fillMaxSize()) } }
+        page("wrapped_large", 600, 1067) { WrappedCardView(deck[2], Modifier.fillMaxSize()) }
+        // Time runs until nothing moves any more, which is on the last card.
+        page("wrapped_story", 760, 700) { WrappedScreen(deck, {}, muted = true, onToggleMute = {}) }
+        page("stats", 760, 2100) { StatsContent(period, StatsUi.Loaded(stats), {}, {}, {}, {}, hasNext = false) }
+        page("stats_none", 760, 500) { StatsContent(period, StatsUi.Empty(period), {}, {}, {}, {}) }
+        page("wrapped_banner", 760, 120) { WrappedBanner("Your November in music is ready.") {} }
     }
 
     @Test fun morePages() {

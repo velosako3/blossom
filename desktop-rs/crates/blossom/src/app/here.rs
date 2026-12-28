@@ -156,6 +156,7 @@ impl App {
             saved.set_online(online);
         }
         self.shelves.shown.here.online = online;
+        self.play_softly();
         self.send_scrobbles(Duration::ZERO);
         self.search.offline = !online;
         self.device.notice_until = (!online).then(|| Instant::now() + NOTICE);

@@ -5,11 +5,15 @@ use skia_safe::gradient::{self, shaders, Colors, Gradient, Interpolation};
 use skia_safe::{AlphaType, Canvas, ColorType, FilterMode, Image, ImageInfo, MipmapMode, Paint, Point, Rect, SamplingOptions, Shader, TileMode, images};
 
 use crate::color::{Rgba, lerp};
-use crate::theme::Palette;
+use crate::motion::{Animated, Easing, Spec};
+use crate::theme::{DEFAULT_PALETTE, Palette};
 
 pub const LOOP_MS: f64 = 20_000.0;
 /// The phase the background rests at with Reduce motion.
 pub const STILL_PHASE: f32 = 0.18;
+
+/// How the colours change with the artwork.
+const PALETTE_FADE: Spec = Spec::Tween { ms: 600, easing: Easing::FAST_OUT_SLOW_IN };
 
 /// Where the loop is after `elapsed_ms`.
 pub fn phase_at(elapsed_ms: f64) -> f32 {
@@ -65,6 +69,33 @@ impl Background {
         let vignette = shaders::radial_gradient((Point::new(w / 2.0, h * 0.45), w.max(h) * 0.8), &premul_gradient(&colors, None), None);
         canvas.draw_rect(area, &shaded(vignette, 1.0));
         canvas.draw_rect(area, &shaded(Some(self.grain.clone()), 0.025));
+    }
+}
+
+/// The background with its colours, which fade when the artwork changes.
+pub struct Backdrop {
+    painter: Background,
+    colors: [Animated<Rgba>; 3],
+}
+
+impl Backdrop {
+    pub fn new(palette: &Palette) -> Self {
+        Self { painter: Background::new(), colors: [palette.dominant, palette.vibrant, palette.muted].map(Animated::new) }
+    }
+
+    /// True while the colours change.
+    pub fn frame(&mut self, palette: &Palette, still: bool, now: i64) -> bool {
+        let targets = [palette.dominant, palette.vibrant, palette.muted];
+        for (color, target) in self.colors.iter_mut().zip(targets) {
+            color.frame(now);
+            color.animate_to(target, PALETTE_FADE.or_snap(still));
+        }
+        self.colors.iter().any(Animated::running)
+    }
+
+    pub fn draw(&self, canvas: &Canvas, size: (f32, f32), dark: bool, phase: f32) {
+        let [dominant, vibrant, muted] = self.colors.map(|color| color.value());
+        self.painter.draw(canvas, size, &Palette { dominant, vibrant, muted, ..DEFAULT_PALETTE }, dark, phase);
     }
 }
 

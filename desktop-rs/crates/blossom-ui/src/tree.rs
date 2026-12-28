@@ -135,6 +135,9 @@ struct Drag {
 struct Ghost<M> {
     element: Element<M>,
     parent: Place,
+    /// What it was in, and before which child. It is drawn there for as long as that exists, else over everything.
+    within: Id,
+    at: usize,
 }
 
 /// A press this long is a hold rather than a click: `ViewConfiguration.longPressTimeoutMillis`.
@@ -145,6 +148,8 @@ pub struct Tree<M> {
     size: (f32, f32),
     root: Option<Element<M>>,
     ghosts: Vec<Ghost<M>>,
+    /// What there was when the view was last replaced.
+    alive: HashSet<Id>,
     states: HashMap<Id, State<M>>,
     fonts: Fonts,
     icons: Icons,
@@ -188,6 +193,7 @@ impl<M: Clone> Tree<M> {
             size,
             root: None,
             ghosts: Vec::new(),
+            alive: HashSet::new(),
             states: HashMap::new(),
             fonts: Fonts::new(),
             icons: Icons::default(),
@@ -256,6 +262,7 @@ impl<M: Clone> Tree<M> {
         }
         self.ghosts.retain(|ghost| !coming.contains(&ghost.element.id));
         let root = self.lay_out(view, 0, self.size);
+        self.settle(&root, false);
         self.root = Some(root);
         self.glasses.clear();
         self.labels.retain(|_, label| Rc::strong_count(label) > 1);
@@ -266,14 +273,24 @@ impl<M: Clone> Tree<M> {
         self.dirty = true;
     }
 
+    /// What only replaces something is there at once where there was nothing to replace.
+    fn settle(&mut self, element: &Element<M>, known: bool) {
+        if element.view.look.appear.is_some_and(|appear| appear.replaces) && !known {
+            self.states.entry(element.id).or_default().appear.get_or_insert_with(|| Animated::new(1.0));
+        }
+        let known = self.alive.contains(&element.id);
+        element.children.iter().for_each(|child| self.settle(child, known));
+    }
+
     /// Takes what fades or slides away out of the old view.
     fn let_go(&mut self, element: &mut Element<M>, parent: Place, coming: &HashSet<Id>) {
         let inside = self.inside(element, self.place(element, parent));
         for i in (0..element.children.len()).rev() {
             let child = &mut element.children[i];
             if child.view.look.appear.is_some() && !coming.contains(&child.id) {
+                let within = element.id;
                 let element = element.children.remove(i);
-                self.ghosts.push(Ghost { element, parent: inside });
+                self.ghosts.push(Ghost { element, parent: inside, within, at: i });
             } else {
                 self.let_go(child, inside, coming);
             }
@@ -295,6 +312,7 @@ impl<M: Clone> Tree<M> {
         self.pressed_by_key = self.pressed_by_key.filter(|(id, _)| alive.contains(id));
         self.focused = self.focused.filter(|id| alive.contains(id));
         self.drag = self.drag.take().filter(|drag| alive.contains(&drag.id));
+        self.alive = alive;
     }
 
     /// Every element with its place in the window, parents before children, list rows included.
@@ -347,10 +365,8 @@ impl<M: Clone> Tree<M> {
 
     /// How much of an element that comes and goes is there, 0 to 1.
     fn appeared(&self, element: &Element<M>) -> f32 {
-        if element.view.look.appear.is_none() {
-            return 1.0;
-        }
-        self.states.get(&element.id).and_then(|s| s.appear.as_ref()).map_or(0.0, |appear| appear.value())
+        let Some(appear) = element.view.look.appear else { return 1.0 };
+        self.states.get(&element.id).and_then(|s| s.appear.as_ref()).map_or(appear.how.away(), |appear| appear.value())
     }
 
     /// Where its children are measured from: a strip pushes them out to the left.
@@ -455,7 +471,7 @@ impl<M: Clone> Tree<M> {
         let before = self.ghosts.len();
         self.ghosts.retain(|ghost| {
             let (Some(appear), Some(value)) = (ghost.element.view.look.appear, states.get_mut(&ghost.element.id).and_then(|s| s.appear.as_mut())) else { return false };
-            value.animate_to(0.0, appear.exit.or_snap(self.theme.reduce_motion && appear.how == How::Rise));
+            value.animate_to(appear.how.away(), appear.exit.or_snap(self.theme.reduce_motion && appear.how.moves()));
             value.running()
         });
         if self.ghosts.len() != before {
@@ -502,8 +518,8 @@ impl<M: Clone> Tree<M> {
             self.states.entry(id).or_default().fill.get_or_insert_with(|| Animated::new(target)).animate_to(target, spring);
         }
         if let Some(appear) = look.appear {
-            let enter = appear.enter.or_snap(self.theme.reduce_motion && appear.how == How::Rise);
-            self.states.entry(id).or_default().appear.get_or_insert_with(|| Animated::new(0.0)).animate_to(1.0, enter);
+            let enter = appear.enter.or_snap(self.theme.reduce_motion && appear.how.moves());
+            self.states.entry(id).or_default().appear.get_or_insert_with(|| Animated::new(appear.how.away())).animate_to(1.0, enter);
         }
         if let Kind::Slider(_) = element.view.kind {
             let held = self.focused == Some(id) || self.drag.as_ref().is_some_and(|drag| drag.id == id && drag.moving);

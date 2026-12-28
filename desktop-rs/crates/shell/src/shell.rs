@@ -24,6 +24,14 @@ const SIDEBAR: f32 = 260.0;
 pub const BESIDE_PAGE: f32 = SIDEBAR + 3.0 * EDGE;
 pub const RIGHT_PANEL: f32 = 360.0 + EDGE;
 
+pub(crate) const TITLE_BAR: f32 = 40.0;
+
+/// How large the page is in a window of this size, in dp.
+pub fn page_size((width, height): (f32, f32), title_bar: bool, panel: bool) -> (f32, f32) {
+    let width = width - BESIDE_PAGE - if panel { RIGHT_PANEL } else { 0.0 };
+    (width.max(1.0), (height - 2.0 * EDGE - if title_bar { TITLE_BAR } else { 0.0 }).max(1.0))
+}
+
 /// What the sidebar shows.
 pub struct Sidebar<'a> {
     pub page: Page,

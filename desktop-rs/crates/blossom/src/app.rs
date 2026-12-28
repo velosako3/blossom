@@ -9,6 +9,7 @@ mod outside;
 mod stats;
 mod sync;
 mod unreleased;
+mod wrapped;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
@@ -32,6 +33,7 @@ use blossom_sources::ytm::{ArtistPage, HomeSection};
 use blossom_sources::{Error, SearchResults, Track, TrackId, names};
 use blossom_store::{Properties, Secrets};
 use blossom_ui::glass::Quality;
+use blossom_ui::motion::{Easing, FAST_MS, STANDARD_MS, Spec};
 use blossom_ui::theme::{Colors, DARK, LIGHT, Palette};
 use blossom_ui::view::{View, column};
 
@@ -137,6 +139,9 @@ pub struct App {
     sync: sync::Sync,
     sheet: Option<Sheet>,
     stats: stats::Shown,
+    /// The Wrapped on screen, and the song of one that isn't counted as listened to.
+    told: Option<wrapped::Told>,
+    unheard: Option<TrackId>,
     /// Songs whose length was written down.
     learnt: HashSet<TrackId>,
     panel: Option<Panel>,
@@ -189,6 +194,8 @@ impl App {
             sync: sync::Sync::default(),
             sheet: None,
             stats: stats::Shown::default(),
+            told: None,
+            unheard: None,
             learnt: HashSet::new(),
             panel: None,
             sung: lyrics::Sung::default(),
@@ -406,7 +413,7 @@ impl App {
             Destination::Unreleased => return self.load_artists(),
             Destination::UnreleasedArtist(artist) => return self.load_catalog(artist, false),
             Destination::Import => return self.look_at_clipboard(),
-            Destination::Top(_) | Destination::LocalFiles | Destination::Equalizer | Destination::Storage | Destination::Licenses | Destination::SignIn(_) | Destination::Sync | Destination::Pair | Destination::NowPlaying => return,
+            Destination::Top(_) | Destination::LocalFiles | Destination::Equalizer | Destination::Storage | Destination::Licenses | Destination::SignIn(_) | Destination::Sync | Destination::Pair | Destination::NowPlaying | Destination::Wrapped { .. } => return,
         };
         self.pages.insert(destination, content);
         self.version += 1;
@@ -468,6 +475,7 @@ impl App {
                 }
             }
             Event::Palette(url, palette) => {
+                self.story_palette(&url, palette);
                 if self.palette_of.as_ref() == Some(&url) && palette.is_some() {
                     self.palette = palette;
                 }
@@ -619,6 +627,7 @@ impl App {
         self.pages.retain(|page, _| navigator.contains(page));
         self.read_stats();
         self.pair_on_page();
+        self.story_on_page();
         self.version += 1;
     }
 
@@ -726,6 +735,7 @@ impl App {
             Message::ForgetLyrics => self.forget_lyrics(),
             Message::StatsOf(kind) => self.stats_of(kind),
             Message::StatsStep(by) => self.step_stats(by),
+            Message::Story(step) => self.story_step(step),
             Message::Nothing => {}
             Message::Set(setting) => self.set(setting),
             Message::Sleep(sleep) => {
@@ -797,7 +807,7 @@ impl App {
             self.sung.full_screen = false;
         } else if self.sheet.is_some() {
             self.sheet = None;
-        } else if *self.navigator.current() == Destination::NowPlaying {
+        } else if self.told.is_some() || *self.navigator.current() == Destination::NowPlaying {
             self.back();
         } else if self.panel.is_some() {
             self.panel = None;
@@ -813,12 +823,13 @@ impl App {
         if search {
             self.run_search(false);
         }
-        search | self.sync_if_due(now) | self.device.notice_until.take_if(|until| now >= *until).is_some() | self.error_until.take_if(|until| now >= *until).is_some()
+        search | self.tell_on() | self.sync_if_due(now) | self.device.notice_until.take_if(|until| now >= *until).is_some() | self.error_until.take_if(|until| now >= *until).is_some()
     }
 
     /// When [`App::tick`] has something to do.
     pub fn wakes_at(&self) -> Option<Instant> {
-        [self.search_at, self.error_until, self.device.notice_until, self.checkpoint_at(), self.sync_at()].into_iter().flatten().min()
+        let card = self.next_card_at().map(|at| self.started + Duration::from_nanos(at.max(0) as u64));
+        [card, self.search_at, self.error_until, self.device.notice_until, self.checkpoint_at(), self.sync_at()].into_iter().flatten().min()
     }
 
     // Showing
@@ -863,8 +874,8 @@ impl App {
         let page = match (current, self.pages.get(current)) {
             (_, Some(Content::Collection(page))) => screens::collection(page, version, colors),
             (_, Some(Content::Artist(page))) => screens::artist(page, version, colors),
-            (Destination::Top(Page::Home), _) if offline_home.is_some() => screens::offline_home(&offline_home.expect("just checked"), version, colors),
-            (Destination::Top(Page::Home), _) => screens::home(&self.home, version, colors),
+            (Destination::Top(Page::Home), _) if offline_home.is_some() => screens::offline_home(&offline_home.expect("just checked"), wrapped::offered_today(), version, colors),
+            (Destination::Top(Page::Home), _) => screens::home(&self.home, wrapped::offered_today(), version, colors),
             (Destination::Top(Page::Search), _) => screens::search(&self.search, version, colors),
             (_, Some(Content::Own(page))) => pages::own_playlist(page, &self.shelves.shown.here, version, colors),
             (Destination::Top(Page::Library), _) => pages::library(&self.shelves.shown, version, colors),
@@ -892,10 +903,13 @@ impl App {
             (Destination::Licenses, _) => settings::licenses(version, colors),
             (Destination::Sync, _) => devices::sync(&self.sync.page, blossom_library::op::now_ms(), version, colors),
             (Destination::Pair, _) => devices::pair(&self.sync.pair, version, colors),
+            (Destination::Wrapped { .. }, _) => self.story_page(colors).unwrap_or_else(|| column(vec![])),
             (_, None) => screens::placeholder(strings::DEST_PLAYLIST, true, colors),
         };
         // Each page has a place of its own, so that none starts where another was scrolled to.
         let page = page.key(BuildHasherDefault::<DefaultHasher>::default().hash_one((current, self.navigator.depth())));
+        let change = |ms| Spec::Tween { ms, easing: Easing::FAST_OUT_SLOW_IN }.or_snap(self.reduce_motion());
+        let page = page.replaces(change(STANDARD_MS), change(FAST_MS));
         let panel = self.panel.map(|panel| {
             let content = match panel {
                 Panel::Queue => screens::queue(&self.state.queue, self.state.index, self.queue_version, colors),

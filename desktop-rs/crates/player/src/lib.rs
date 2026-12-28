@@ -33,6 +33,8 @@ pub trait Streams: Send + Sync + 'static {
 
 pub enum Command {
     SetQueue { tracks: Vec<Track>, index: usize },
+    /// The same from the middle of the song, playing or not.
+    Resume { tracks: Vec<Track>, index: usize, at_ms: i64, playing: bool },
     Play,
     Pause,
     SeekTo(i64),

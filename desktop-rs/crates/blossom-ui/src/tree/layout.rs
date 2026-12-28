@@ -15,7 +15,7 @@ use crate::text::Type;
 use crate::view::{self, Direction, Kind, Length, View};
 
 /// Text, size and weight in bits, colour, width in bits, lines, whether centred.
-pub(super) type LabelKey = (Rc<str>, [u32; 4], Rgba, u32, usize, bool);
+pub(super) type LabelKey = (Rc<str>, [u32; 5], Rgba, u32, usize, bool);
 
 /// Text taffy asks the size of.
 struct Text {
@@ -60,7 +60,7 @@ impl<M: Clone> Tree<M> {
                 })
             })
             .expect("layout");
-        self.element(&taffy, root, view, id)
+        self.element(&taffy, root, view, id, None)
     }
 
     fn build(&self, taffy: &mut TaffyTree<Text>, view: &View<M>, parent: Option<Direction>) -> NodeId {
@@ -81,15 +81,18 @@ impl<M: Clone> Tree<M> {
 
     fn label(&mut self, text: &Text, max_width: f32) -> Rc<crate::text::Label> {
         let Text { text, kind, color, max_lines, center } = text;
-        let style = [kind.weight as u32, kind.size.to_bits(), kind.line.to_bits(), kind.tracking.to_bits()];
+        let style = [kind.weight as u32, kind.size.to_bits(), kind.line.to_bits(), kind.tracking.to_bits(), kind.face as u32];
         let key = (text.clone(), style, *color, max_width.to_bits(), *max_lines, *center);
         let (fonts, scale) = (&self.fonts, self.theme.scale);
         self.labels.entry(key).or_insert_with(|| Rc::new(fonts.lay_out(text, *kind, *color, scale, max_width, *max_lines, *center))).clone()
     }
 
-    fn element(&mut self, taffy: &TaffyTree<Text>, node: NodeId, mut view: View<M>, id: Id) -> Element<M> {
+    fn element(&mut self, taffy: &TaffyTree<Text>, node: NodeId, mut view: View<M>, id: Id, cell: Option<(f32, f32)>) -> Element<M> {
         let layout = taffy.layout(node).expect("layout");
         let mut rect = Rect::from_xywh(round(layout.location.x), round(layout.location.y), round(layout.size.width), round(layout.size.height));
+        if let Some((left, width)) = cell {
+            rect = Rect::from_xywh(left, rect.top, width, rect.height());
+        }
         if let Some(most) = view.layout.square {
             let side = rect.width().min(rect.height()).min(self.theme.px(most));
             rect = Rect::from_xywh(rect.left + round((rect.width() - side) / 2.0), rect.top + round((rect.height() - side) / 2.0), side, side);
@@ -98,9 +101,10 @@ impl<M: Clone> Tree<M> {
         let glass = view.look.glass.map(|_| self.glass(rect, view.look.radius.unwrap_or(0.0), view.look.top_only));
         let nodes = taffy.children(node).expect("node");
         let children = std::mem::take(&mut view.children);
+        let cells = self.cells(&view.layout, &children, rect.width());
         let children = children.into_iter().zip(nodes).enumerate().map(|(i, (child, node))| {
             let id = child_id(id, child.key, i);
-            self.element(taffy, node, child, id)
+            self.element(taffy, node, child, id, cells.get(i).copied())
         });
         let children = children.collect();
         let element = Element { id, rect, view, label, glass, children };
@@ -111,6 +115,28 @@ impl<M: Clone> Tree<M> {
             _ => {}
         }
         element
+    }
+
+    /// Where the children of a row are that share all of it out, from left to right with their widths. `Row` gives each
+    /// a whole number of pixels, and what that leaves over or lacks to the first ones, a pixel each.
+    fn cells(&self, layout: &crate::view::Layout, children: &[View<M>], width: f32) -> Vec<(f32, f32)> {
+        let shares = |child: &View<M>| child.layout.weight > 0.0 && child.layout.max_width.is_none() && child.layout.overlay.is_none();
+        if layout.direction != Direction::Row || layout.wrap || children.len() < 2 || !children.iter().all(shares) {
+            return Vec::new();
+        }
+        let (gap, start) = (round(self.theme.px(layout.gap)), round(self.theme.px(layout.padding.left)));
+        let room = width - start - round(self.theme.px(layout.padding.right)) - gap * (children.len() - 1) as f32;
+        let each = room.max(0.0) / children.iter().map(|child| child.layout.weight).sum::<f32>();
+        let mut over = room - children.iter().map(|child| round(each * child.layout.weight)).sum::<f32>();
+        let mut left = start;
+        let cell = |child: &View<M>| {
+            let one = if over == 0.0 { 0.0 } else { over.signum() };
+            over -= one;
+            let cell = (left, (round(each * child.layout.weight) + one).max(0.0));
+            left += cell.1 + gap;
+            cell
+        };
+        children.iter().map(cell).collect()
     }
 
     /// The panel from before if it still fits, else a new one.

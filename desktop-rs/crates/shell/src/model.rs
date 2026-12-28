@@ -47,6 +47,8 @@ pub enum Destination {
     Sync,
     Pair,
     NowPlaying,
+    /// The story of a period, which starts at this time.
+    Wrapped { kind: PeriodKind, start: i64 },
 }
 
 /// What someone can sign in to. Everything public works without.
@@ -338,6 +340,8 @@ pub struct Stats {
     pub has_next: bool,
     /// None if nothing was listened to.
     pub stats: Option<Rc<PeriodStats>>,
+    /// Its story.
+    pub wrapped: Destination,
 }
 
 /// `ThemeMode`.
@@ -598,6 +602,7 @@ pub enum Message {
     StatsOf(PeriodKind),
     /// This many periods on, or back.
     StatsStep(i32),
+    Story(crate::wrapped::Step),
     /// From what can be clicked but does nothing.
     Nothing,
     /// Shows a page in the browser.

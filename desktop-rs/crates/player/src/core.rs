@@ -169,6 +169,12 @@ impl<E: Engine> Core<E> {
                 self.state.playing = true;
                 self.start_over(now);
             }
+            Command::Resume { tracks, index, at_ms, playing } => {
+                self.queue.set(tracks, index);
+                self.state.error = None;
+                self.state.playing = playing;
+                self.load(at_ms, now);
+            }
             Command::Play => {
                 let Some(current) = self.queue.current() else { return };
                 self.state.playing = true;

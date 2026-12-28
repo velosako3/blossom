@@ -5,11 +5,11 @@ use std::rc::Rc;
 
 use blossom_library::stats::{PeriodKind, PeriodStats};
 use blossom_ui::color::Rgba;
-use blossom_ui::components::{IconButton, chip, list_entry};
+use blossom_ui::components::{IconButton, button, chip, list_entry};
 use blossom_ui::icons;
-use blossom_ui::text::{HEADLINE_LARGE, LABEL_SMALL, PLAIN, TITLE_MEDIUM, Type};
+use blossom_ui::text::{BODY_LARGE, HEADLINE_LARGE, LABEL_SMALL, PLAIN, TITLE_MEDIUM, Type};
 use blossom_ui::theme::{Colors, RADIUS_FULL, RADIUS_LARGE};
-use blossom_ui::view::{Align, Kind, View, artwork, column, icon, row, text};
+use blossom_ui::view::{Align, Kind, View, artwork, centered, column, icon, row, text};
 
 use crate::model::{Message, Stats};
 use crate::screens::{cover, fill, scrolling};
@@ -34,6 +34,7 @@ enum Part {
     Days,
     New,
     Streak,
+    Open,
 }
 
 pub fn stats(state: &Stats, version: u64, colors: &Colors) -> View<Message> {
@@ -50,6 +51,7 @@ pub fn stats(state: &Stats, version: u64, colors: &Colors) -> View<Message> {
                 (Part::Days, true),
                 (Part::New, !stats.new_artists.is_empty()),
                 (Part::Streak, stats.streak > 1),
+                (Part::Open, true),
             ];
             parts.extend(shown.into_iter().filter(|(_, shown)| *shown).map(|(part, _)| part));
         }
@@ -60,6 +62,7 @@ pub fn stats(state: &Stats, version: u64, colors: &Colors) -> View<Message> {
             (Part::Title, _) => text(s::STATS_TITLE, HEADLINE_LARGE, colors.on_surface),
             (Part::Kinds, _) => kinds(state.kind, &colors),
             (Part::Period, _) => period(&state, &colors),
+            (Part::Open, _) => row(vec![button(s::STATS_OPEN_WRAPPED, None, true, true, &colors, Message::Open(state.wrapped.clone()))]),
             (part, Some(stats)) => loaded(part, stats, &colors),
             (_, None) => empty(state.kind, &colors),
         };
@@ -85,7 +88,7 @@ fn empty(kind: PeriodKind, colors: &Colors) -> View<Message> {
         PeriodKind::Month => s::STATS_EMPTY_MONTH,
         PeriodKind::Year => s::STATS_EMPTY_YEAR,
     };
-    row(vec![text(words, PLAIN, colors.on_surface_variant)]).padding(0.0, 32.0)
+    row(vec![text(words, BODY_LARGE, colors.on_surface_variant)]).padding(0.0, 32.0)
 }
 
 fn plays(count: usize) -> String {
@@ -93,7 +96,7 @@ fn plays(count: usize) -> String {
 }
 
 /// "12,345".
-fn grouped(number: i64) -> String {
+pub(crate) fn grouped(number: i64) -> String {
     let digits = number.to_string();
     let mut out = String::new();
     for (i, digit) in digits.chars().enumerate() {
@@ -132,7 +135,7 @@ fn loaded(part: Part, stats: &PeriodStats, colors: &Colors) -> View<Message> {
             let words = row(vec![text(fill(s::STATS_STREAK_OTHER, &[&stats.streak]), TITLE_MEDIUM, colors.on_surface)]).edges(8.0, 0.0, 0.0, 0.0);
             row(vec![icon(icons::LOCAL_FIRE_DEPARTMENT, 24.0, colors.accent), words]).cross(Align::Center)
         }
-        Part::Title | Part::Kinds | Part::Period | Part::Empty => row(vec![]),
+        Part::Title | Part::Kinds | Part::Period | Part::Empty | Part::Open => row(vec![]),
     }
 }
 
@@ -157,7 +160,7 @@ fn total(stats: &PeriodStats, colors: &Colors) -> View<Message> {
 fn top(title: &'static str, colors: &Colors, rows: impl Iterator<Item = (Rc<str>, String, Option<Rc<str>>)>, radius: f32) -> View<Message> {
     let title = row(vec![text(title, TITLE_MEDIUM, colors.on_surface)]).edges(4.0, 0.0, 0.0, 4.0);
     let rows = rows.enumerate().map(|(i, (name, about, cover))| {
-        let place = row(vec![text((i + 1).to_string(), TITLE_MEDIUM, colors.on_surface_variant)]).width(22.0).main(Align::Center);
+        let place = centered((i + 1).to_string(), TITLE_MEDIUM, colors.on_surface_variant).width(22.0);
         let leading = row(vec![place, row(vec![artwork(cover, radius, 24.0).size(44.0, 44.0)]).edges(6.0, 0.0, 0.0, 0.0)]).cross(Align::Center);
         let mut entry = list_entry(name, Some(about.into()), Some(leading), Vec::new(), false, colors);
         // Nothing to click.
@@ -171,8 +174,8 @@ fn section(title: &'static str, content: View<Message>, colors: &Colors) -> View
     column(vec![text(title, TITLE_MEDIUM, colors.on_surface), content.fill_width()]).padding(16.0, 16.0).gap(12.0).glass(RADIUS_LARGE, false)
 }
 
-fn bars(values: &[i64], label: impl Fn(usize) -> String, colors: &Colors) -> View<Message> {
-    let labels = (0..values.len()).map(|i| row(vec![text(label(i), LABEL_SMALL, colors.on_surface_variant)]).main(Align::Center).weight(1.0));
+pub(crate) fn bars(values: &[i64], label: impl Fn(usize) -> String, colors: &Colors) -> View<Message> {
+    let labels = (0..values.len()).map(|i| centered(label(i), LABEL_SMALL, colors.on_surface_variant).weight(1.0));
     let rest: Rgba = colors.on_surface.with_alpha(0.25);
     let chart = View::new(Kind::Bars { values: values.into(), most: colors.accent, rest }).fill_width().height(96.0);
     column(vec![chart, row(labels.collect()).fill_width()])

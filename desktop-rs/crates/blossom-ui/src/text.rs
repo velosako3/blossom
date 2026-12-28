@@ -12,7 +12,10 @@ const INTER: &str = "Inter";
 /// What Compose takes for `FontFamily.Monospace`: the first of them the system has.
 const MONO: &[&str] = if cfg!(windows) { &["Consolas"] } else { &["Noto Sans Mono", "DejaVu Sans Mono", "Consolas"] };
 
-/// One style of the type scale: size and line height in sp, tracking in em.
+/// What Compose takes for `FontFamily.Default`, which text gets whose style names no font.
+const SYSTEM: &[&str] = if cfg!(windows) { &["Segoe UI", "Arial"] } else { &["Noto Sans", "DejaVu Sans", "Arial"] };
+
+/// One style of the type scale: size and line height in sp, tracking in em. A line height of 0 leaves it to the font.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Type {
     pub weight: i32,
@@ -21,12 +24,21 @@ pub struct Type {
     pub tracking: f32,
     /// Whether the first and last line are as high as the others, with the letters in their middle.
     pub whole: bool,
-    /// In a font of the system whose letters are all equally wide.
-    pub mono: bool,
+    pub face: Face,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Face {
+    #[default]
+    Inter,
+    /// A font of the system whose letters are all equally wide.
+    Mono,
+    /// The system's own.
+    System,
 }
 
 const fn style(weight: i32, size: f32, line: f32, tracking: f32) -> Type {
-    Type { weight, size, line, tracking, whole: false, mono: false }
+    Type { weight, size, line, tracking, whole: false, face: Face::Inter }
 }
 
 pub const DISPLAY_LARGE: Type = style(700, 48.0, 54.0, -0.02);
@@ -112,21 +124,33 @@ impl Fonts {
         if center {
             style.set_text_align(TextAlign::Center);
         }
-        let (paragraph, width) = self.paragraph(text, &style, max_width);
-        Label { width, height: paragraph.height().ceil(), shift: -kind.tracking * kind.size * scale / 2.0, paragraph }
+        let (mut paragraph, width) = self.paragraph(text, &style, max_width);
+        if center && max_width.is_finite() {
+            // In the middle of all the room there is.
+            paragraph.layout(max_width);
+        }
+        // Compose puts all of a letter's spacing behind it, and Skia here one half in front. In the middle that evens out.
+        Label { width, height: paragraph.height().ceil(), shift: if center { 0.0 } else { -kind.tracking * kind.size * scale / 2.0 }, paragraph }
     }
 
     pub(crate) fn paragraph_style(&self, kind: Type, color: Rgba, scale: f32, max_lines: usize) -> ParagraphStyle {
         let size = kind.size * scale;
         let mut style = TextStyle::new();
+        let families = match kind.face {
+            Face::Inter => &[INTER],
+            Face::Mono => MONO,
+            Face::System => SYSTEM,
+        };
+        // Lines lower than their letters are as high as those at the top and at the bottom of the text.
+        let whole = kind.whole && kind.line > kind.size;
         style
             .set_color(color.skia())
             .set_font_style(font_style(kind))
-            .set_font_families(if kind.mono { MONO } else { &[INTER] })
+            .set_font_families(families)
             .set_font_size(size)
             .set_letter_spacing(kind.tracking * size)
-            .set_height(line_height(kind, size))
-            .set_height_override(true)
+            .set_height(self.line_height(kind, size))
+            .set_height_override(kind.line > 0.0)
             .set_half_leading(kind.whole)
             .set_font_edging(Edging::AntiAlias)
             .set_font_hinting(if cfg!(windows) { FontHinting::Normal } else { FontHinting::Slight })
@@ -136,7 +160,7 @@ impl Fonts {
             .set_text_style(&style)
             .set_max_lines(max_lines)
             .set_ellipsis("\u{2026}")
-            .set_text_height_behavior(if kind.whole { TextHeightBehavior::All } else { TextHeightBehavior::DisableAll })
+            .set_text_height_behavior(if whole { TextHeightBehavior::All } else { TextHeightBehavior::DisableAll })
             .set_replace_tab_characters(true)
             .set_apply_rounding_hack(false);
         paragraph_style
@@ -153,21 +177,31 @@ impl Fonts {
         (paragraph, width)
     }
 
+    /// The height of a line in parts of the font's size. Compose measures it against the letters' own height in whole
+    /// pixels where that is less, so that a line of 16 px letters, 19.36 px high, is taller by 0.36/19.
+    fn line_height(&self, kind: Type, size: f32) -> f32 {
+        /// From the top to the bottom of Inter's letters, in parts of its size.
+        const INTER_HEIGHT: f32 = (1984.0 + 494.0) / 2048.0;
+        let own = match kind.face {
+            _ if kind.line == 0.0 => return 1.0,
+            Face::Inter => size * INTER_HEIGHT,
+            Face::Mono => return kind.line / kind.size,
+            Face::System => {
+                let face = self.collection.clone().find_typefaces(SYSTEM, font_style(kind)).into_iter().next();
+                let Some(face) = face else { return kind.line / kind.size };
+                let (_, metrics) = Font::from_typeface(face, size).metrics();
+                metrics.descent - metrics.ascent
+            }
+        };
+        kind.line / kind.size * (own / own.round()).max(1.0)
+    }
+
     /// How far Inter reaches above and below its baseline.
     pub(crate) fn metrics(&self, kind: Type, scale: f32) -> (f32, f32) {
         let face = self.collection.clone().find_typefaces(&[INTER], font_style(kind)).into_iter().next();
         let (_, metrics) = Font::from_typeface(face.expect("bundled Inter"), kind.size * scale).metrics();
         (-metrics.ascent, metrics.descent)
     }
-}
-
-/// The height of a line in parts of the font's size. Compose measures it against the letters' own height in whole
-/// pixels where that is less, so that a line of 16 px letters, 19.36 px high, is taller by 0.36/19.
-fn line_height(kind: Type, size: f32) -> f32 {
-    /// From the top to the bottom of Inter's letters, in parts of its size.
-    const INTER_HEIGHT: f32 = (1984.0 + 494.0) / 2048.0;
-    let own = size * INTER_HEIGHT;
-    kind.line / kind.size * if kind.mono { 1.0 } else { (own / own.round()).max(1.0) }
 }
 
 fn font_style(kind: Type) -> FontStyle {

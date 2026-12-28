@@ -17,10 +17,8 @@ use std::time::{Duration, Instant};
 use app::{App, Event, Wish};
 use blossom_shell::model::Message;
 use blossom_store::Properties;
-use blossom_ui::background::{Background, STILL_PHASE, phase_at};
-use blossom_ui::color::Rgba;
-use blossom_ui::motion::{Animated, Easing, Spec};
-use blossom_ui::theme::{DEFAULT_PALETTE, Palette};
+use blossom_ui::background::{Backdrop, STILL_PHASE, phase_at};
+use blossom_ui::theme::DEFAULT_PALETTE;
 use blossom_ui::tree::{Theme, Tree, Wheel};
 use blossom_window::{memory, process};
 use blossom_window::renderer::Renderer;
@@ -44,7 +42,6 @@ const SETTLED: Duration = Duration::from_secs(12);
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// How far apart two clicks can be, and how far a press may wander before it moves the window, in dp.
 const NEAR: f64 = 4.0;
-const PALETTE_FADE: Spec = Spec::Tween { ms: 600, easing: Easing::FAST_OUT_SLOW_IN };
 
 struct SystemClipboard(Option<arboard::Clipboard>);
 
@@ -67,34 +64,6 @@ impl keys::Clipboard for SystemClipboard {
 
     fn paste(&mut self) -> Option<String> {
         self.open()?.get_text().ok()
-    }
-}
-
-/// The colours of the background, which fade when the song changes.
-struct Backdrop {
-    painter: Background,
-    colors: [Animated<Rgba>; 3],
-}
-
-impl Backdrop {
-    fn new() -> Self {
-        let Palette { dominant, vibrant, muted, .. } = DEFAULT_PALETTE;
-        Self { painter: Background::new(), colors: [dominant, vibrant, muted].map(Animated::new) }
-    }
-
-    /// True while the colours change.
-    fn frame(&mut self, palette: &Palette, still: bool, now: i64) -> bool {
-        let targets = [palette.dominant, palette.vibrant, palette.muted];
-        for (color, target) in self.colors.iter_mut().zip(targets) {
-            color.frame(now);
-            color.animate_to(target, PALETTE_FADE.or_snap(still));
-        }
-        self.colors.iter().any(Animated::running)
-    }
-
-    fn palette(&self) -> Palette {
-        let [dominant, vibrant, muted] = self.colors.map(|color| color.value());
-        Palette { dominant, vibrant, muted, ..DEFAULT_PALETTE }
     }
 }
 
@@ -236,7 +205,7 @@ impl Main {
         self.shown = Some(Shown {
             renderer,
             tree,
-            backdrop: Backdrop::new(),
+            backdrop: Backdrop::new(&DEFAULT_PALETTE),
             cursor: CursorIcon::Default,
             ime: false,
             visible: true,
@@ -272,8 +241,7 @@ impl Main {
             covers.want(&tree.artworks());
         }
         let find = |url: &std::rc::Rc<str>, edge: i32| covers.as_ref()?.find(url, edge);
-        let palette = backdrop.palette();
-        renderer.frame(|canvas| tree.draw(canvas, &|c| backdrop.painter.draw(c, tree.size(), &palette, theme.colors.is_dark, phase), &find))?;
+        renderer.frame(|canvas| tree.draw(canvas, &|c| backdrop.draw(c, tree.size(), theme.colors.is_dark, phase), &find))?;
         tree.drawn();
         self.frames += 1;
         Ok(())

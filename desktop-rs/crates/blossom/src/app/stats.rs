@@ -50,6 +50,6 @@ impl App {
 
     pub(super) fn stats_page(&self) -> Stats {
         let Shown { period, stats } = &self.stats;
-        Stats { kind: period.kind, label: period.label().into(), has_next: period.next().start() <= now_ms(), stats: stats.clone() }
+        Stats { kind: period.kind, label: period.label().into(), has_next: period.next().start() <= now_ms(), stats: stats.clone(), wrapped: blossom_shell::wrapped::open(period) }
     }
 }

@@ -14,6 +14,7 @@ pub mod stats;
 pub mod sync;
 pub mod unreleased;
 pub mod welcome;
+pub mod wrapped;
 /// The app's texts by the names they have in `strings.xml`.
 pub mod strings {
     #![allow(dead_code)]

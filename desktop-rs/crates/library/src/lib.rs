@@ -10,6 +10,7 @@ pub mod plays;
 mod project;
 pub mod shelf;
 pub mod stats;
+pub mod wrapped;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

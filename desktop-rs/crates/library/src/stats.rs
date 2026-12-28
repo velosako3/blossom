@@ -12,7 +12,7 @@ use crate::op::PlayEvent;
 
 const TOP: usize = 5;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PeriodKind {
     Week,
     Month,
@@ -66,6 +66,20 @@ impl Period {
     /// The first moment that is no longer in it.
     pub fn end(&self) -> i64 {
         self.next().start()
+    }
+
+    /// Whether a time is on its first day.
+    pub(crate) fn starts_on_the_day_of(&self, at: i64) -> bool {
+        self.first == local(at, &self.zone).date()
+    }
+
+    /// "November" or "2026"; a week has no name.
+    pub fn name(&self) -> Option<String> {
+        match self.kind {
+            PeriodKind::Week => None,
+            PeriodKind::Month => Some(self.first.strftime("%B").to_string()),
+            PeriodKind::Year => Some(self.first.year().to_string()),
+        }
     }
 
     /// "16–22 Nov 2026", "November 2026" or "2026".
@@ -131,7 +145,7 @@ pub fn artist_key(artist: &ArtistRef) -> String {
     key(artist.id.as_ref(), &artist.name)
 }
 
-fn album_key(album: &AlbumRef) -> String {
+pub(crate) fn album_key(album: &AlbumRef) -> String {
     key(album.id.as_ref(), &album.title)
 }
 

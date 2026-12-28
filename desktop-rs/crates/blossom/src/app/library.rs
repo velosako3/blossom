@@ -445,6 +445,9 @@ impl App {
 
     /// Takes note of what the player does.
     pub(super) fn listen(&mut self) {
+        if self.is_unheard() {
+            return;
+        }
         let position = self.state.position;
         let now = Now {
             song: self.state.current().zip(self.state.index),
@@ -460,6 +463,13 @@ impl App {
             self.shelves.checkpoint_at = None;
         }
         if let Some(play) = finished {
+            self.record(play);
+        }
+    }
+
+    /// Ends the play that is under way.
+    pub(super) fn finish_play(&mut self) {
+        if let Some(play) = self.shelves.tracker.as_mut().and_then(|tracker| tracker.finish(now_ms())) {
             self.record(play);
         }
     }
@@ -490,9 +500,7 @@ impl App {
     /// The app is about to end.
     pub fn finish(&mut self) {
         self.save_typed();
-        if let Some(play) = self.shelves.tracker.as_mut().and_then(|tracker| tracker.finish(now_ms())) {
-            self.record(play);
-        }
+        self.finish_play();
     }
 }
 
