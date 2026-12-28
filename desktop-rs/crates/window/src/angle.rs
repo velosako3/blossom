@@ -92,10 +92,11 @@ impl Angle {
     pub fn new(window: &Window, shaders: Option<&Path>) -> Result<Self, Box<dyn Error>> {
         let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else { return Err("no Win32 window".into()) };
         let library = load_library()?;
+        // SAFETY: the library is ANGLE's.
+        let egl = unsafe { Egl::load(library) }.ok_or("ANGLE lacks a function")?;
         // SAFETY: EGL is called with handles it gave out itself, a window that is there, lists that end in NONE, and room
         // for as many results as it is told.
         unsafe {
-            let egl = Egl::load(library).ok_or("ANGLE lacks a function")?;
             let fail = |what: &str| -> Box<dyn Error> { format!("ANGLE: {what} (0x{:x})", (egl.get_error)()).into() };
             let display = (egl.get_platform_display)(PLATFORM_ANGLE, null_mut(), [PLATFORM_TYPE, TYPE_D3D11, NONE].as_ptr());
             if display.is_null() {
@@ -135,6 +136,14 @@ impl Angle {
             angle.make_current()?;
             Ok(angle)
         }
+    }
+
+    /// Begins anew after the graphics device was lost, as when its driver is updated.
+    pub fn revive(&mut self, window: &Window) -> Result<(), Box<dyn Error>> {
+        // A window takes one surface at a time, and the new display has the old one's handle.
+        self.close();
+        *self = Self::new(window, SHADERS.get().map(PathBuf::as_path))?;
+        Ok(())
     }
 
     pub fn stencil(&self) -> usize {
@@ -203,6 +212,15 @@ impl Angle {
 
 impl Drop for Angle {
     fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Angle {
+    fn close(&mut self) {
+        if self.display.is_null() {
+            return;
+        }
         // SAFETY: handles of its own, unused from here on.
         unsafe {
             (self.egl.make_current)(self.display, null_mut(), null_mut(), null_mut());
@@ -214,6 +232,7 @@ impl Drop for Angle {
             }
             (self.egl.terminate)(self.display);
         }
+        (self.display, self.surface, self.context) = (null_mut(), null_mut(), null_mut());
     }
 }
 

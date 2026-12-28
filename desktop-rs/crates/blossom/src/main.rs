@@ -26,7 +26,7 @@ use blossom_ui::tree::{Theme, Tree, Wheel};
 use blossom_window::desktop;
 use blossom_window::{memory, process};
 use blossom_window::renderer::Renderer;
-use crate::script::Script;
+use crate::script::{Next, Script};
 use files::{MIN_SIZE, SavedWindow};
 use skia_safe::{AlphaType, ColorType, Data, FilterMode, Image, ImageInfo, MipmapMode, SamplingOptions};
 use winit::application::ApplicationHandler;
@@ -56,6 +56,9 @@ const TELL: Duration = Duration::from_millis(100);
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// How far apart two clicks can be, and how far a press may wander before it moves the window, in dp.
 const NEAR: f64 = 4.0;
+
+/// How long a new graphics device may take.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 const TITLE: &str = "blossom";
 
@@ -289,6 +292,27 @@ impl Main {
         Ok(())
     }
 
+    /// Direct3D loses its device when the driver is updated or stops answering, and takes a moment to have a new one.
+    fn revive(&mut self, lost: Box<dyn Error>) -> Result<(), Box<dyn Error>> {
+        let Some(shown) = &mut self.shown else { return Err(lost) };
+        let began = Instant::now();
+        loop {
+            match shown.renderer.revive() {
+                Ok(true) => break,
+                Ok(false) => return Err(lost),
+                Err(e) if began.elapsed() > PATIENCE => return Err(e),
+                Err(_) => std::thread::sleep(Duration::from_millis(250)),
+            }
+        }
+        log::line(&format!("the graphics device was lost and is back: {lost}"));
+        shown.tree.rest();
+        shown.renderer.window().request_redraw();
+        if let Some(covers) = self.app.covers() {
+            covers.forget();
+        }
+        Ok(())
+    }
+
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
         let Some(shown) = &mut self.shown else { return Ok(()) };
         let Shown { renderer, tree, backdrop, .. } = shown;
@@ -317,7 +341,9 @@ impl Main {
         }
         let find = |url: &std::rc::Rc<str>, edge: i32| covers.as_ref()?.find(url, edge);
         let background = backdrop.at(tree.size(), theme.colors.is_dark, phase);
-        renderer.frame(|canvas| tree.draw(canvas, &background, &find))?;
+        if let Err(e) = renderer.frame(|canvas| tree.draw(canvas, &background, &find)) {
+            return self.revive(e);
+        }
         tree.drawn();
         self.frames += 1;
         // While the window is moved or was hidden, nothing is drawn; that says nothing about the glass.
@@ -540,7 +566,10 @@ impl Main {
         if shown.minimized {
             return Ok(());
         }
-        shown.renderer.resize()?;
+        if let Err(e) = shown.renderer.resize() {
+            self.revive(e)?;
+        }
+        let Some(shown) = &mut self.shown else { return Ok(()) };
         shown.tree.resize((size.width as f32, size.height as f32));
         self.app.maximized = shown.renderer.window().is_maximized();
         let scale = shown.tree.theme().scale;
@@ -705,8 +734,13 @@ impl ApplicationHandler<Event> for Main {
         }
         if let (Some(script), Some(Shown { tree, renderer, .. })) = (&mut self.script, &mut self.shown) {
             match script.go_on(now, tree, renderer.window()) {
-                Ok(true) => {}
-                Ok(false) => return self.close(event_loop),
+                Ok(Next::GoOn) => {}
+                Ok(Next::Lose) => {
+                    if let Err(e) = self.revive("the script lost it".into()) {
+                        return check(event_loop, Err(e));
+                    }
+                }
+                Ok(Next::Quit) => return self.close(event_loop),
                 Err(e) => return check(event_loop, Err(e.into())),
             }
             self.settle(event_loop);

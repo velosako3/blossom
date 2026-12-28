@@ -314,6 +314,11 @@ impl Glass {
     }
 }
 
+/// Whether a kept picture can be drawn here: not if it went with a graphics device that was lost.
+pub fn still_there(image: &Image, canvas: &Canvas) -> bool {
+    canvas.recording_context().is_none_or(|mut context| image.is_valid(Some(context.as_recorder())))
+}
+
 /// Whether a picture comes out on this canvas pixel by pixel as it is.
 pub(crate) fn on_whole_pixels(canvas: &Canvas) -> bool {
     let at = canvas.local_to_device_as_3x3();
@@ -327,7 +332,7 @@ fn layer(canvas: &Canvas, drawn: &RefCell<Option<Image>>, bounds: Rect, outset: 
     canvas.translate((-outset, -outset));
     let whole = on_whole_pixels(canvas);
     let mut drawn = drawn.borrow_mut();
-    if whole && drawn.is_none() {
+    if whole && !drawn.as_ref().is_some_and(|image| still_there(image, canvas)) {
         let info = ImageInfo::new_a8((bounds.width() as i32, bounds.height() as i32));
         *drawn = canvas.new_surface(&info, Some(&surface_props())).map(|mut surface| {
             draw(surface.canvas());

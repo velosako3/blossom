@@ -8,6 +8,7 @@ use std::cell::RefCell;
 
 use blossom_lyrics::{LyricAlignment, LyricLine};
 use blossom_ui::color::Rgba;
+use blossom_ui::glass::still_there;
 use blossom_ui::lettering::Lettering;
 use blossom_ui::motion::{Animated, Easing, Spec};
 use blossom_ui::text::{Fonts, HEADLINE_LARGE, HEADLINE_MEDIUM, LABEL_MEDIUM, Type};
@@ -370,7 +371,7 @@ impl Row {
                 let sung = [Some(&self.lead), self.backing.as_ref()].map(|voice| voice.is_some_and(|voice| laid.at >= voice.line.end()));
                 let look = Rest { values: laid.values.now(), sung };
                 let mut picture = laid.picture.borrow_mut();
-                if picture.as_ref().is_none_or(|(of, _)| *of != look) {
+                if !picture.as_ref().is_some_and(|(of, image)| *of == look && still_there(image, canvas)) {
                     *picture = self.take_picture(canvas, laid, scale).map(|image| (look, image));
                 }
                 match &*picture {

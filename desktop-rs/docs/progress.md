@@ -17,7 +17,7 @@ The first build froze on exit on that computer. The freeze matches one reproduce
 past the OpenGL context, and Skia waits in `while (glGetError() != 0)` for a driver that reports the missing context as an
 error. `Gl` now releases everything first.
 
-**The app itself is `crates/blossom`, installed as "blossom preview" beside the Kotlin app.** Version 0.5.1 has every
+**The app itself is `crates/blossom`, installed as "blossom preview" beside the Kotlin app.** Version 0.5.2 has every
 screen and feature of the Kotlin desktop app that could be found in its source, except what "Not in it" below names:
 
 - **Library** (`crates/library`): the Kotlin app's SQLite format, everything as operations in a log. The first start copies
@@ -41,9 +41,9 @@ screen and feature of the Kotlin desktop app that could be found in its source, 
 
 Nothing is drawn while the window is minimised or wholly covered, and after ten seconds of that Skia's caches are emptied.
 
-**The real app is over the limit of 80 MB. The user read 140 to 180 MB in Task Manager for 0.5.0**, after 84 MB and 1.5 % of
-the processor for 0.4.0 (0.3.1 had 110 idle and 120 playing). 0.5.1 asks the graphics driver for less than half of what
-0.4.0 did, but has not been measured on a graphics card. See "Memory of the real app".
+**The real app is over the limit of 80 MB. The user read 100 MB in Task Manager for 0.5.1**, after 140 to 180 for 0.5.0, 84
+for 0.4.0, and 110 to 120 for 0.3.1. 0.5.2 draws through Direct3D 11 instead of the driver's OpenGL, which has not been
+measured on a graphics card. See "Memory of the real app".
 
 Not in it, or not tried:
 
@@ -71,12 +71,22 @@ The equalizer makes everything about 12 dB quieter when it is on, because VLC's 
 
 Errors go to `blossom.log` in the data folder. `BLOSSOM_DATA_DIR` sets another folder (nothing is copied into it unless
 `BLOSSOM_IMPORT_DIR` names a Kotlin app's folder), `BLOSSOM_LOG=1` prints a line of state every second, and `BLOSSOM_SCRIPT`
-names a file of steps the app goes through by itself (`crates/blossom/src/script.rs`).
+names a file of steps the app goes through by itself (`crates/blossom/src/script.rs`). `BLOSSOM_DRAW` picks what draws: `angle`
+(Direct3D 11, the default on Windows), `gl` (the driver's OpenGL) or `cpu`.
 
-Next step: the user's figure for 0.5.1, with `blossom.log` or the report of `measure.cmd`, which say what the memory is.
+Next step: the user's figure for 0.5.2, with `blossom.log` or the report of `measure.cmd`, which say what the memory is.
 
 ## Memory of the real app
 
+- **What is left is the driver's.** `heaptrack` on 0.5.1 while playing, software OpenGL: 138 MB live, of which 10 MB are the
+  app's and Skia's own (the largest: 1.7 MB of fonts, 1.2 MB of covers on their way to the card, 0.8 MB of sound ahead).
+  With 13 MB of textures, 100 MB on the user's card can't be explained by what the app asks for.
+- **0.5.2 draws with OpenGL ES on Direct3D 11 through ANGLE on Windows** (`crates/window/src/angle.rs`), as Chrome and Avalonia
+  do. The library is Avalonia's build from NuGet, fetched by `scripts/angle.ps1` with a pinned checksum, 5.4 MB. The aim is a
+  smaller share for the driver. **That it is smaller on NVIDIA is an expectation, not a measurement.** If Direct3D fails to
+  start, the driver's OpenGL draws, then the processor. Compiled shaders are kept in `shaders` in the data folder.
+- Direct3D loses its device when the driver is updated. The app then makes a new one and uploads its pictures again.
+- Skia's own cache on the processor side may hold 1 MB instead of 256 when a graphics card draws.
 - Found and fixed after 0.3.1: Skia's texture cache was full in every frame, so every frame made its textures anew,
   about 2,700 in 11 seconds; now about 72. Drivers keep freed textures for a while, so this may be a large part of the
   user's figure. **Its effect on a real graphics driver has not been measured.**
@@ -116,8 +126,7 @@ Next step: the user's figure for 0.5.1, with `blossom.log` or the report of `mea
   28 MB and scrolling 1,000 covers about 20: 18 MB of the first are compiled shaders and their code, 11 MB textures. These
   notes used to put that down to the software driver; the user's figure says that a real one keeps much of it as well.
 - That script found a crash: a playlist's cover without room for its icon ended the app. Fixed, with a test.
-- Ideas if that isn't enough, unmeasured: Direct3D instead of OpenGL, storing Skia's compiled programs (35 are compiled at
-  every start), fewer threads. Trimming the working set would lower the figure without needing less, so it isn't done.
+- An idea if that isn't enough, unmeasured: fewer threads. Trimming the working set would lower the figure without needing less, so it isn't done.
 
 ## What M0 is
 

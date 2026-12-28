@@ -27,6 +27,8 @@ use crate::angle::Angle;
 const GL_RGBA8: u32 = 0x8058;
 /// Glyphs on the GPU; the default is 8 MB.
 const GLYPH_ATLAS: usize = 2 * 1024 * 1024;
+/// Pictures Skia works out on the processor before they go to the graphics card. Unasked, it keeps hundreds of megabytes.
+const WORKED_OUT: usize = 1024 * 1024;
 const MB: usize = 1024 * 1024;
 /// What a frame has not used for this long is let go.
 const UNUSED: Duration = Duration::from_secs(2);
@@ -102,22 +104,7 @@ impl Screen {
 
 impl Gl {
     fn new(window: Rc<Window>, screen: Screen, stencil: usize, load: &dyn Fn(&CStr) -> *const c_void, cache: Option<usize>) -> Result<Self, Box<dyn Error>> {
-        // GLX answers every name with a pointer, so Skia would take its EGL extras for present and call them.
-        let load = |name: &str| match CString::new(name) {
-            Ok(function) if !name.starts_with("egl") => load(&function),
-            _ => std::ptr::null(),
-        };
-        let interface = gpu::gl::Interface::new_load_with(load).ok_or("incomplete OpenGL")?;
-        let name = driver_name(&load);
-        let mut options = gpu::ContextOptions::new();
-        options.glyph_cache_texture_maximum_bytes = GLYPH_ATLAS;
-        // Analytic anti-aliasing everywhere; multisampled targets would take four times the memory.
-        options.internal_multisample_count = 0;
-        // Asking for errors makes a driver that works on a thread of its own, such as NVIDIA's, catch up first.
-        options.skip_gl_error_checks = gpu::ganesh::context_options::Enable::Yes;
-        let mut skia = gpu::direct_contexts::make_gl(interface, &options).ok_or("Skia found no usable OpenGL")?;
-        skia.set_resource_cache_limit(cache.unwrap_or_else(|| cache_limit(window.inner_size())));
-        let target = target(&mut skia, &window, stencil)?;
+        let (skia, target, name) = skia(&window, stencil, load, cache)?;
         let mut gl = Self {
             target,
             skia,
@@ -235,6 +222,23 @@ impl Renderer {
         }
     }
 
+    /// Begins anew after the graphics device was lost. Every picture that was uploaded is gone. False if this renderer can't.
+    pub fn revive(&mut self) -> Result<bool, Box<dyn Error>> {
+        match self {
+            #[cfg(windows)]
+            Self::Gl(gl) => {
+                let Screen::Angle(angle) = &mut gl.screen else { return Ok(false) };
+                gl.skia.abandon();
+                angle.revive(&gl.window)?;
+                gl.stencil = angle.stencil();
+                (gl.skia, gl.target, gl.name) = skia(&gl.window, gl.stencil, &angle.functions(), gl.cache)?;
+                gl.choose_clock();
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Moves a decoded picture to where it will be drawn from.
     pub fn upload(&mut self, image: Image) -> Image {
         match self {
@@ -310,6 +314,28 @@ impl Renderer {
             Self::Raster(_) => (0, 0),
         }
     }
+}
+
+/// Skia on the OpenGL that is current, what it draws the window on, and what the driver calls itself.
+fn skia(window: &Window, stencil: usize, load: &dyn Fn(&CStr) -> *const c_void, cache: Option<usize>) -> Result<(DirectContext, Surface, String), Box<dyn Error>> {
+    // GLX answers every name with a pointer, so Skia would take its EGL extras for present and call them.
+    let load = |name: &str| match CString::new(name) {
+        Ok(function) if !name.starts_with("egl") => load(&function),
+        _ => std::ptr::null(),
+    };
+    let interface = gpu::gl::Interface::new_load_with(load).ok_or("incomplete OpenGL")?;
+    let name = driver_name(&load);
+    let mut options = gpu::ContextOptions::new();
+    options.glyph_cache_texture_maximum_bytes = GLYPH_ATLAS;
+    // Analytic anti-aliasing everywhere; multisampled targets would take four times the memory.
+    options.internal_multisample_count = 0;
+    // Asking for errors makes a driver that works on a thread of its own, such as NVIDIA's, catch up first.
+    options.skip_gl_error_checks = gpu::ganesh::context_options::Enable::Yes;
+    let mut skia = gpu::direct_contexts::make_gl(interface, &options).ok_or("Skia found no usable OpenGL")?;
+    skia.set_resource_cache_limit(cache.unwrap_or_else(|| cache_limit(window.inner_size())));
+    skia_safe::graphics::set_resource_cache_total_bytes_limit(WORKED_OUT);
+    let target = target(&mut skia, window, stencil)?;
+    Ok((skia, target, name))
 }
 
 fn driver_name(load: &dyn Fn(&str) -> *const c_void) -> String {

@@ -8,6 +8,7 @@
 //! press NAME             a button or row, by the name a screen reader would say
 //! scroll SPEED SECONDS   the page in the middle, in dp per second; as far, but slower, where frames take long
 //! say TEXT               and the window's size, to standard output
+//! lose                   the graphics device, as when its driver is updated
 //! quit
 //! ```
 
@@ -25,6 +26,13 @@ const TICK: Duration = Duration::from_millis(16);
 const STRIDE: Duration = Duration::from_millis(50);
 /// What isn't there yet may still be loading.
 const PATIENCE: Duration = Duration::from_secs(20);
+
+/// What the app has to do itself.
+pub enum Next {
+    GoOn,
+    Lose,
+    Quit,
+}
 
 pub struct Script {
     steps: VecDeque<String>,
@@ -49,8 +57,8 @@ impl Script {
         Some(Self { steps, at: Instant::now(), tried: None, scroll: None })
     }
 
-    /// Does what is due. False when the app is to quit.
-    pub fn go_on(&mut self, now: Instant, tree: &mut Tree<Message>, window: &Window) -> Result<bool, String> {
+    /// Does what is due.
+    pub fn go_on(&mut self, now: Instant, tree: &mut Tree<Message>, window: &Window) -> Result<Next, String> {
         while now >= self.at {
             if let Some(scroll) = &mut self.scroll {
                 let step = (now - scroll.last).min(STRIDE).min(scroll.left);
@@ -61,7 +69,7 @@ impl Script {
                 self.scroll.take_if(|scroll| scroll.left.is_zero());
                 break;
             }
-            let Some(step) = self.steps.front() else { return Ok(false) };
+            let Some(step) = self.steps.front() else { return Ok(Next::Quit) };
             let (what, with) = step.split_once(' ').unwrap_or((step, ""));
             let numbers: Vec<f32> = with.split(' ').filter_map(|word| word.parse().ok()).collect();
             match (what, &*numbers) {
@@ -81,12 +89,16 @@ impl Script {
                 }
                 ("press", _) => self.at = now + Duration::from_millis(100),
                 ("say", _) => println!("{with} [{}x{}]", window.inner_size().width, window.inner_size().height),
-                ("quit", _) => return Ok(false),
+                ("lose", _) => {
+                    self.steps.pop_front();
+                    return Ok(Next::Lose);
+                }
+                ("quit", _) => return Ok(Next::Quit),
                 _ => return Err(format!("script: what is \"{step}\"?")),
             }
             self.tried = None;
             self.steps.pop_front();
         }
-        Ok(true)
+        Ok(Next::GoOn)
     }
 }

@@ -210,6 +210,19 @@ jobs:
           "shaders kept: $($shaders.Count), $($shaders.Sum) bytes"
           if (-not $shaders.Count) { throw 'no shaders were kept' }
           Remove-Item Env:BLOSSOM_DRAW
+          # The graphics device goes away, as when its driver is updated. The window comes back with everything in it.
+          'wait 12', 'lose', 'wait 10', 'say it is back', 'wait 12', 'quit' | Set-Content -Encoding ascii lose
+          $env:BLOSSOM_SCRIPT = "$PWD\lose"
+          $app = Start-Process "$folder\blossom.exe" -PassThru -RedirectStandardOutput 'start lost.log' -RedirectStandardError 'start lost.err'
+          $app.Handle | Out-Null
+          Start-Sleep 28
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+          $picture.Save("$PWD\start lost.png")
+          if (-not $app.WaitForExit(40000)) { Stop-Process $app; throw 'it hangs without a graphics device' }
+          Remove-Item Env:BLOSSOM_SCRIPT
+          Get-Content 'start lost.err'
+          if ($app.ExitCode -or -not (Select-String -Path 'start lost.err' -Pattern 'was lost and is back')) { throw "it did not get over it: $($app.ExitCode)" }
+          if (-not (Get-Content 'start lost.log' -Tail 3 | Select-String -Pattern 'frames=[1-9].*covers=[1-9]')) { throw 'nothing is drawn after that' }
           # The measuring script, in the PowerShell that every Windows has. With software OpenGL it is over the limit.
           Remove-Item Env:BLOSSOM_LOG
           powershell -NoProfile -ExecutionPolicy Bypass -File measure\scripts\measure-app.ps1

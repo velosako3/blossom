@@ -201,6 +201,12 @@ impl Covers {
         std::thread::Builder::new().name("pictures".into()).spawn(run).expect("a thread for pictures");
     }
 
+    /// The graphics card has lost them all.
+    pub fn forget(&mut self) {
+        self.covers.clear();
+        self.bytes = 0;
+    }
+
     pub fn bytes(&self) -> usize {
         self.bytes
     }
