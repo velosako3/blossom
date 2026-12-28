@@ -9,6 +9,10 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
+use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device};
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice1, IDXGIDevice3};
+use windows::core::Interface;
 use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -20,9 +24,8 @@ const MOST_KEPT: u64 = 32 * 1024 * 1024;
 
 const TRUE: u32 = 1;
 const NONE: i32 = 0x3038;
-const PLATFORM_ANGLE: u32 = 0x3202;
-const PLATFORM_TYPE: i32 = 0x3203;
-const TYPE_D3D11: i32 = 0x3208;
+const PLATFORM_DEVICE: u32 = 0x313F;
+const D3D11_DEVICE: i32 = 0x33A1;
 const OPENGL_ES_API: u32 = 0x30A0;
 const ALPHA_SIZE: i32 = 0x3021;
 const BLUE_SIZE: i32 = 0x3022;
@@ -61,6 +64,8 @@ macro_rules! functions {
 functions! {
     get_error: "EGL_GetError", fn() -> i32;
     get_platform_display: "EGL_GetPlatformDisplayEXT", fn(u32, Handle, *const i32) -> Handle;
+    create_device: "EGL_CreateDeviceANGLE", fn(i32, Handle, *const isize) -> Handle;
+    release_device: "EGL_ReleaseDeviceANGLE", fn(Handle) -> u32;
     initialize: "EGL_Initialize", fn(Handle, *mut i32, *mut i32) -> u32;
     terminate: "EGL_Terminate", fn(Handle) -> u32;
     query_string: "EGL_QueryString", fn(Handle, i32) -> *const c_char;
@@ -80,6 +85,9 @@ functions! {
 /// Current on the thread that made it for as long as it lives.
 pub struct Angle {
     egl: Egl,
+    /// Direct3D's, and ANGLE's handle for it.
+    device: ID3D11Device,
+    handle: Handle,
     display: Handle,
     /// Null until they are made.
     context: Handle,
@@ -98,12 +106,14 @@ impl Angle {
         // for as many results as it is told.
         unsafe {
             let fail = |what: &str| -> Box<dyn Error> { format!("ANGLE: {what} (0x{:x})", (egl.get_error)()).into() };
-            let display = (egl.get_platform_display)(PLATFORM_ANGLE, null_mut(), [PLATFORM_TYPE, TYPE_D3D11, NONE].as_ptr());
+            let device = new_device()?;
+            // From here on, dropping it tidies up.
+            let mut angle = Self { egl, handle: (egl.create_device)(D3D11_DEVICE, device.as_raw(), null()), device, display: null_mut(), context: null_mut(), surface: null_mut(), stencil: 0 };
+            let display = if angle.handle.is_null() { null_mut() } else { (egl.get_platform_display)(PLATFORM_DEVICE, angle.handle, null()) };
             if display.is_null() {
                 return Err(fail("no display"));
             }
-            // From here on, dropping it tidies up.
-            let mut angle = Self { egl, display, context: null_mut(), surface: null_mut(), stencil: 0 };
+            angle.display = display;
             if (egl.initialize)(display, null_mut(), null_mut()) != TRUE || (egl.bind_api)(OPENGL_ES_API) != TRUE {
                 return Err(fail("no Direct3D 11"));
             }
@@ -135,6 +145,14 @@ impl Angle {
             }
             angle.make_current()?;
             Ok(angle)
+        }
+    }
+
+    /// Has the driver let go of what it keeps to be quick, and will make again when it needs it.
+    pub fn trim(&self) {
+        if let Ok(device) = self.device.cast::<IDXGIDevice3>() {
+            // SAFETY: a device of its own.
+            unsafe { device.Trim() };
         }
     }
 
@@ -218,22 +236,41 @@ impl Drop for Angle {
 
 impl Angle {
     fn close(&mut self) {
-        if self.display.is_null() {
-            return;
-        }
         // SAFETY: handles of its own, unused from here on.
         unsafe {
-            (self.egl.make_current)(self.display, null_mut(), null_mut(), null_mut());
+            if !self.display.is_null() {
+                (self.egl.make_current)(self.display, null_mut(), null_mut(), null_mut());
+            }
             if !self.surface.is_null() {
                 (self.egl.destroy_surface)(self.display, self.surface);
             }
             if !self.context.is_null() {
                 (self.egl.destroy_context)(self.display, self.context);
             }
-            (self.egl.terminate)(self.display);
+            if !self.display.is_null() {
+                (self.egl.terminate)(self.display);
+            }
+            if !self.handle.is_null() {
+                (self.egl.release_device)(self.handle);
+            }
         }
-        (self.display, self.surface, self.context) = (null_mut(), null_mut(), null_mut());
+        (self.handle, self.display, self.surface, self.context) = (null_mut(), null_mut(), null_mut(), null_mut());
     }
+}
+
+/// ANGLE would make one too, but with threads of the driver's that only help apps with much more to draw.
+fn new_device() -> windows::core::Result<ID3D11Device> {
+    let mut device = None;
+    let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1];
+    // SAFETY: `device` lives through the call, and what isn't wanted may be left out.
+    unsafe {
+        D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, Default::default(), D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, Some(&levels), D3D11_SDK_VERSION, Some(&mut device), None, None)?;
+    }
+    let device = device.ok_or_else(windows::core::Error::empty)?;
+    // The driver keeps the buffers of every frame that waits. Without this up to three do.
+    // SAFETY: the device was just made.
+    unsafe { device.cast::<IDXGIDevice1>()?.SetMaximumFrameLatency(1)? };
+    Ok(device)
 }
 
 /// Only from the program's own folder. It is never unloaded.

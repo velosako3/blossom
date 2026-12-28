@@ -730,6 +730,7 @@ dependencies = [
  "libc",
  "skia-safe",
  "softbuffer",
+ "windows",
  "windows-sys 0.61.2",
  "winit",
 ]

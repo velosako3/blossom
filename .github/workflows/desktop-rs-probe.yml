@@ -32,6 +32,6 @@ jobs:
           foreach ($state in 'idle', 'playing') {
             & 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\umdh.exe' "probe\$state.umdh" "-f:probe\$state.txt"
             "=== $state"
-            Get-Content "probe\$state.txt" -TotalCount 45
+            Get-Content "probe\$state.txt" | Select-String -NotMatch "DBGHELP|\.pdb" | Select-Object -First 40
             python -I scripts\probe-memory.py "probe\$state.txt" 70
           }

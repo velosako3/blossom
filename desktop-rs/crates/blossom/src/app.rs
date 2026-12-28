@@ -991,6 +991,11 @@ impl App {
         column(children).fill()
     }
 
+    /// Which page is open and which song plays.
+    pub fn at(&self) -> (&Destination, Option<&TrackId>) {
+        (self.navigator.current(), self.state.current().map(|track| &track.id))
+    }
+
     pub fn status(&self) -> String {
         let position = self.state.position;
         let covers = self.services.as_ref().map_or(0, |services| services.covers.bytes());

@@ -297,11 +297,22 @@ impl Renderer {
         }
     }
 
+    /// Has the graphics driver let go of what it can make again.
+    pub fn trim(&self) {
+        #[cfg(windows)]
+        if let Self::Gl(gl) = self
+            && let Screen::Angle(angle) = &gl.screen
+        {
+            angle.trim();
+        }
+    }
+
     /// Lets go of what can be made again, for a window that isn't seen for a while.
     pub fn rest(&mut self) {
         if let Self::Gl(gl) = self {
             gl.skia.free_gpu_resources();
         }
+        self.trim();
     }
 
     /// Bytes in Skia's GPU cache, uploaded covers not included, and how many things they are.

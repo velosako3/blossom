@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Finds out who holds the app's memory on Windows: every live allocation with where it was made, while idle and while
 # playing. For GitHub's computers: it changes debugging flags of blossom.exe in the registry.
-param([string]$Bin = 'target\fast', [string[]]$Variants = @('stacks'))
+param([string]$Bin = 'target\fast', [string[]]$Variants = @('stacks', 'plain'))
 $ErrorActionPreference = 'Stop'
 $here = (Get-Location).Path
 $tools = 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64'
@@ -21,7 +21,12 @@ foreach ($variant in $Variants) {
     Write-Host "=== $variant"
     New-Item -Force $flags | Out-Null
     if ($variant -eq 'segment') { New-ItemProperty $flags FrontEndHeapDebugOptions -PropertyType DWord -Value 8 | Out-Null }
-    if ($variant -eq 'stacks') { & "$tools\gflags.exe" /i blossom.exe +ust /tracedb 1024 | Out-Null }
+    if ($variant -eq 'stacks') { 
+        # One flag at a time, or the last one wins.
+        & "$tools\gflags.exe" /i blossom.exe +ust
+        & "$tools\gflags.exe" /i blossom.exe /tracedb 1024
+        Get-ItemProperty $flags | Out-String
+    }
     $env:BLOSSOM_DATA_DIR = "$here\probe\data-$variant"
     & "$Bin\m0-library.exe" $env:BLOSSOM_DATA_DIR 8795 | Out-Null
     # Once for the shaders, which a real user has already.

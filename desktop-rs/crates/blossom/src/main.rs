@@ -16,7 +16,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use app::{App, Event, Wish};
-use blossom_shell::model::Message;
+use blossom_shell::model::{Destination, Message, Page};
+use blossom_sources::model::TrackId;
 use blossom_store::Properties;
 use blossom_ui::background::{Backdrop, STILL_PHASE, phase_at};
 use blossom_ui::motion::NANOS_PER_MS;
@@ -47,6 +48,8 @@ const REST: Duration = Duration::from_millis(500);
 const MEMORY_REPORTS: [u64; 5] = [20, 60, 300, 900, 1_800];
 /// When what starting up left behind is given back.
 const SETTLED: Duration = Duration::from_secs(12);
+/// The same after another song or page.
+const CHANGED: Duration = Duration::from_secs(5);
 /// A longer time without a frame has other reasons than slow drawing, unless the drawing itself took it.
 const INTERRUPTED: Duration = Duration::from_millis(200);
 /// A screen reader hears of changes at most this often: a song that plays would otherwise keep it busy.
@@ -143,6 +146,8 @@ struct Main {
     reports: usize,
     script: Option<Script>,
     give_back_at: Option<Instant>,
+    /// The page and song that were last cleaned up after.
+    at: (Destination, Option<TrackId>),
     /// When a window nobody sees lets go of what it needs only for drawing.
     rest_at: Option<Instant>,
     /// When the last of the reports was written, and what processors had done for the app by then.
@@ -715,9 +720,19 @@ impl ApplicationHandler<Event> for Main {
             println!("frames={} gpu={}KB/{count} {}", std::mem::take(&mut self.frames), bytes / 1024, self.app.status());
             self.log_at = Some(now + Duration::from_secs(1));
         }
+        // Loading a page or a song needs far more than showing or playing it does.
+        let (page, song) = self.app.at();
+        if (page, song) != (&self.at.0, self.at.1.as_ref()) {
+            self.at = (page.clone(), song.cloned());
+            self.give_back_at = Some(self.give_back_at.unwrap_or(now).max(now + CHANGED));
+        }
         if self.give_back_at.is_some_and(|at| now >= at) {
             self.give_back_at = None;
             note_memory("before giving back");
+            skia_safe::graphics::purge_resource_cache();
+            if let Some(shown) = &self.shown {
+                shown.renderer.trim();
+            }
             process::give_back_memory();
             note_memory("after giving back");
         }
@@ -811,6 +826,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         frames: 0,
         reports: 0,
         give_back_at: Some(Instant::now() + SETTLED),
+        at: (Destination::Top(Page::Home), None),
         script: Script::from_environment(),
         rest_at: None,
         worked: (Instant::now(), Duration::ZERO),
