@@ -279,6 +279,23 @@ impl<M: Clone> Tree<M> {
         telling.add(children, run_id, run);
     }
 
+    /// Presses the first control that has this name, or whose name starts with it and a comma. False if none is in view.
+    pub fn press(&mut self, name: &str) -> bool {
+        let mut found = None;
+        self.visit(&mut |element, _| {
+            if found.is_none() && element.view.on_click.is_some() && element.view.enabled {
+                let node = self.node(element);
+                let label = node.as_ref().and_then(Node::label).unwrap_or_default();
+                if label.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(',')) {
+                    found = element.view.on_click.clone();
+                }
+            }
+        });
+        let pressed = found.is_some();
+        self.messages.extend(found);
+        pressed
+    }
+
     /// Does what the screen reader asks for.
     pub fn asked(&mut self, request: &ActionRequest) {
         let target = request.target_node.0;

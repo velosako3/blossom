@@ -53,9 +53,14 @@ pub enum Installer {
 impl Installer {
     /// None for a copy that came another way, such as the .deb or the portable zip: it gets the release's page.
     pub fn of_this_copy() -> Option<Self> {
-        if cfg!(windows) {
-            return Some(Self::Msi);
+        #[cfg(windows)]
+        {
+            // Where installer/blossom.wxs puts it.
+            let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("blossom-preview");
+            let own = std::env::current_exe().ok()?;
+            return own.parent().is_some_and(|own| own == folder).then_some(Self::Msi);
         }
+        #[cfg(not(windows))]
         std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|path| path.is_file()).map(Self::AppImage)
     }
 

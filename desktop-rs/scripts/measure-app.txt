@@ -1,0 +1,36 @@
+# What measure-app has the app do; see crates/blossom/src/script.rs. Each STATE is measured in the seconds after it.
+size @SIZE
+wait 20
+say STATE (a) idle on Home, FULL glass
+wait 6
+press Library
+wait 1
+press A thousand covers
+wait 2
+press Song 1
+wait 1
+press Home
+wait 15
+say STATE (b) playing
+wait 6
+press Now playing
+wait 12
+say STATE (c) playing, full player, lyrics word by word
+wait 6
+press Close player
+wait 1
+press Library
+wait 1
+press A thousand covers
+wait 2
+scroll 3000 25
+wait 3
+say STATE (d) playing, after scrolling 1,000 covers
+wait 6
+press Home
+# 30 minutes
+wait 1800
+say STATE (e) playing, after 30 minutes
+wait 6
+# end
+quit

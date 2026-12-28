@@ -25,6 +25,10 @@ impl Icons {
     /// Draws a 24x24 Material icon into a square of `size` pixels, as Compose does: rasterised once to an alpha mask
     /// of that size, then tinted.
     pub fn draw(&self, canvas: &Canvas, icon: Icon, x: f32, y: f32, size: f32, tint: Rgba) {
+        // The four covers of a playlist show no icon while they load.
+        if size <= 0.0 {
+            return;
+        }
         let mut masks = self.masks.borrow_mut();
         let mask = masks.entry((icon.as_ptr(), size.to_bits())).or_insert_with(|| rasterize(icon, size));
         let mut paint = Paint::default();
@@ -205,5 +209,22 @@ pub fn draw_squares(canvas: &Canvas, rect: Rect, size: usize, dark: &[bool]) {
     paint.set_anti_alias(true).set_color(Rgba::BLACK.skia());
     for (i, _) in dark.iter().enumerate().filter(|(_, dark)| **dark) {
         canvas.draw_rect(Rect::from_xywh(rect.left + (i % size) as f32 * cell, rect.top + (i / size) as f32 * cell, cell + 0.5, cell + 0.5), &paint);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::DEFAULT_PALETTE;
+
+    /// The four covers of a playlist show no icon while they load, and one in a cell of a page being resized may have no
+    /// room at all.
+    #[test]
+    fn a_cover_without_room_for_its_icon_is_drawn() {
+        let mut surface = surfaces::raster_n32_premul((40, 40)).unwrap();
+        for (edge, icon) in [(40.0, 0.0), (0.0, 0.0), (0.0, 24.0)] {
+            draw_artwork(surface.canvas(), &Icons::default(), None, Rect::from_wh(edge, edge), icon, &DEFAULT_PALETTE);
+        }
+        assert_ne!(surface.image_snapshot().peek_pixels().unwrap().get_color((20, 20)), skia_safe::Color::TRANSPARENT);
     }
 }

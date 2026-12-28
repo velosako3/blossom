@@ -70,9 +70,10 @@ impl Online {
         if fresh {
             self.streams.invalidate(&track.id);
         }
-        // For scripts/try-app.sh where YouTube doesn't answer. Not in a release.
-        #[cfg(debug_assertions)]
-        if let Ok(url) = std::env::var("BLOSSOM_TEST_STREAM") {
+        // For scripts/try-app.sh where YouTube doesn't answer, and for scripts/measure-app. Not in ordinary use.
+        if let Ok(url) = std::env::var("BLOSSOM_TEST_STREAM")
+            && (cfg!(debug_assertions) || std::env::var_os("BLOSSOM_SCRIPT").is_some())
+        {
             return Ok(StreamInfo { url, headers: Vec::new(), mime_type: "audio/webm".into(), bitrate_kbps: None, expires_at: None });
         }
         self.sources.stream(track, quality)

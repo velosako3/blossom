@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Lets `scripts/measure-app` use the app: the file that `BLOSSOM_SCRIPT` names says what to press, and when. One step
+//! per line:
+//!
+//! ```text
+//! wait SECONDS
+//! size WIDTH HEIGHT      of the window, in pixels
+//! press NAME             a button or row, by the name a screen reader would say
+//! scroll SPEED SECONDS   the page in the middle, in dp per second
+//! say TEXT               and the window's size, to standard output
+//! quit
+//! ```
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use blossom_shell::model::Message;
+use blossom_ui::tree::{Tree, Wheel};
+use winit::dpi::PhysicalSize;
+use winit::window::Window;
+
+/// How often a page is scrolled on.
+const TICK: Duration = Duration::from_millis(16);
+/// What isn't there yet may still be loading.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+pub struct Script {
+    steps: VecDeque<String>,
+    /// When the next step is due.
+    pub at: Instant,
+    /// When the step that is waited for was first tried.
+    tried: Option<Instant>,
+    scroll: Option<Scroll>,
+}
+
+struct Scroll {
+    /// In pixels per second.
+    speed: f32,
+    last: Instant,
+    until: Instant,
+}
+
+impl Script {
+    pub fn from_environment() -> Option<Self> {
+        let text = std::fs::read_to_string(std::env::var_os("BLOSSOM_SCRIPT")?).ok()?;
+        let steps = text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+        Some(Self { steps, at: Instant::now(), tried: None, scroll: None })
+    }
+
+    /// Does what is due. False when the app is to quit.
+    pub fn go_on(&mut self, now: Instant, tree: &mut Tree<Message>, window: &Window) -> Result<bool, String> {
+        while now >= self.at {
+            if let Some(scroll) = &mut self.scroll {
+                let to = now.min(scroll.until);
+                tree.wheel(Wheel::Pixels(-scroll.speed * (to - scroll.last).as_secs_f32()));
+                scroll.last = to;
+                self.at = now + TICK;
+                self.scroll.take_if(|scroll| now >= scroll.until);
+                break;
+            }
+            let Some(step) = self.steps.front() else { return Ok(false) };
+            let (what, with) = step.split_once(' ').unwrap_or((step, ""));
+            let numbers: Vec<f32> = with.split(' ').filter_map(|word| word.parse().ok()).collect();
+            match (what, &*numbers) {
+                ("wait", &[seconds]) => self.at = now + Duration::from_secs_f32(seconds),
+                ("size", &[width, height]) => _ = window.request_inner_size(PhysicalSize::new(width, height)),
+                ("scroll", &[speed, seconds]) => {
+                    let size = window.inner_size();
+                    tree.pointer_moved(size.width as f32 / 2.0, size.height as f32 / 2.0);
+                    self.scroll = Some(Scroll { speed: speed * tree.theme().scale, last: now, until: now + Duration::from_secs_f32(seconds) });
+                }
+                ("press", _) if !tree.press(with) => {
+                    if now - *self.tried.get_or_insert(now) > PATIENCE {
+                        return Err(format!("script: there is no \"{with}\""));
+                    }
+                    self.at = now + Duration::from_millis(100);
+                    break;
+                }
+                ("press", _) => self.at = now + Duration::from_millis(100),
+                ("say", _) => println!("{with} [{}x{}]", window.inner_size().width, window.inner_size().height),
+                ("quit", _) => return Ok(false),
+                _ => return Err(format!("script: what is \"{step}\"?")),
+            }
+            self.tried = None;
+            self.steps.pop_front();
+        }
+        Ok(true)
+    }
+}

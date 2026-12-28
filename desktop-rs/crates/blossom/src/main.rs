@@ -9,6 +9,7 @@ mod keys;
 mod log;
 mod network;
 mod online;
+mod script;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -25,6 +26,7 @@ use blossom_ui::tree::{Theme, Tree, Wheel};
 use blossom_window::desktop;
 use blossom_window::{memory, process};
 use blossom_window::renderer::Renderer;
+use crate::script::Script;
 use files::{MIN_SIZE, SavedWindow};
 use skia_safe::{AlphaType, ColorType, Data, FilterMode, Image, ImageInfo, MipmapMode, SamplingOptions};
 use winit::application::ApplicationHandler;
@@ -133,6 +135,7 @@ struct Main {
     frames: u32,
     /// How many of [`MEMORY_REPORTS`] have been written.
     reports: usize,
+    script: Option<Script>,
     give_back_at: Option<Instant>,
     /// When a window nobody sees lets go of what it needs only for drawing.
     rest_at: Option<Instant>,
@@ -682,6 +685,15 @@ impl ApplicationHandler<Event> for Main {
             shown.look_at = Some(now + LOOK[covered as usize]);
             self.cover(covered);
         }
+        if let (Some(script), Some(Shown { tree, renderer, .. })) = (&mut self.script, &mut self.shown) {
+            match script.go_on(now, tree, renderer.window()) {
+                Ok(true) => {}
+                Ok(false) => return self.close(event_loop),
+                Err(e) => return check(event_loop, Err(e.into())),
+            }
+            self.settle(event_loop);
+        }
+        let script_at = self.script.as_ref().map(|script| script.at);
         let look_at = self.shown.as_ref().filter(|shown| !shown.minimized).and_then(|shown| shown.look_at);
         let mut report_at = MEMORY_REPORTS.get(self.reports).map(|after| self.started + Duration::from_secs(*after));
         if report_at.is_some_and(|at| now >= at) {
@@ -707,7 +719,7 @@ impl ApplicationHandler<Event> for Main {
         {
             shown.renderer.window().request_redraw();
         }
-        let next = [self.app.wakes_at(), tell_at, self.save_at, self.log_at, report_at, self.give_back_at, self.rest_at, look_at, next_frame.filter(|at| now < *at)].into_iter().flatten().min();
+        let next = [self.app.wakes_at(), tell_at, self.save_at, self.log_at, report_at, self.give_back_at, self.rest_at, look_at, script_at, next_frame.filter(|at| now < *at)].into_iter().flatten().min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
@@ -742,6 +754,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         frames: 0,
         reports: 0,
         give_back_at: Some(Instant::now() + SETTLED),
+        script: Script::from_environment(),
         rest_at: None,
         worked: (Instant::now(), Duration::ZERO),
     };

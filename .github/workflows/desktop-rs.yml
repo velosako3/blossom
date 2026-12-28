@@ -128,7 +128,7 @@ jobs:
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
           DISCORD_APPLICATION_ID: ${{ secrets.DISCORD_APPLICATION_ID }}
-        run: cargo build --locked --release -p blossom
+        run: cargo build --locked --release -p blossom -p blossom-m0 --bins
       - name: Build the installer
         run: |
           New-Item -ItemType Directory installer\app | Out-Null
@@ -138,6 +138,20 @@ jobs:
           wix build blossom.wxs -arch x64 -o ..\blossom-preview.msi
           Pop-Location
           if ($LASTEXITCODE) { throw 'wix failed' }
+          # The same files without an installer.
+          Copy-Item -Recurse installer\app 'blossom preview'
+          7z a -tzip blossom-preview-portable.zip 'blossom preview' | Out-Null
+          if ($LASTEXITCODE) { throw '7z failed' }
+      - name: Pack the measuring script for a real computer
+        run: |
+          New-Item -ItemType Directory measure\bin | Out-Null
+          Copy-Item target\release\m0-fixtures.exe, target\release\m0-server.exe, target\release\m0-library.exe measure\bin
+          New-Item -ItemType Directory measure\scripts | Out-Null
+          Copy-Item scripts\measure-app.ps1, scripts\measure-app.txt measure\scripts
+          Copy-Item crates\m0\data\loop.webm measure
+          "@powershell -NoProfile -ExecutionPolicy Bypass -File ""%~dp0scripts\measure-app.ps1"" %*`r`n@pause`r`n" | Set-Content -NoNewline -Encoding ascii measure\measure.cmd
+          7z a -tzip blossom-measure-windows.zip .\measure\* | Out-Null
+          if ($LASTEXITCODE) { throw '7z failed' }
       - name: Install, start, close and uninstall it
         run: |
           function Invoke-Msi([string[]]$arguments) {
@@ -171,12 +185,26 @@ jobs:
           if (-not $app.CloseMainWindow()) { throw 'no window to close' }
           if (-not $app.WaitForExit(20000)) { throw 'it did not close' }
           if (-not (Test-Path "$env:APPDATA\blossom-preview\window.properties")) { throw 'it did not save its window' }
+          # The measuring script, in the PowerShell that every Windows has. With software OpenGL it is over the limit.
+          Remove-Item Env:BLOSSOM_LOG
+          powershell -NoProfile -ExecutionPolicy Bypass -File measure\scripts\measure-app.ps1
+          $measured = Get-Content measure\measure-app-*.md
+          if (@($measured -like '| (*').Count -ne 4) { throw 'the measuring script did not reach every state' }
+          if (-not ($measured -like 'Covers loaded: 1000 of 1000.')) { throw 'not every cover was scrolled past' }
           Remove-Item "$folder\opengl32.dll", "$folder\libgallium_wgl.dll"
           Invoke-Msi '/x', 'blossom-preview.msi'
           if (Test-Path $folder) { Get-ChildItem -Recurse $folder; throw 'files were left behind' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: desktop-rs/blossom-preview.msi
+          archive: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: desktop-rs/blossom-preview-portable.zip
+          archive: false
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: desktop-rs/blossom-measure-windows.zip
           archive: false
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -186,6 +214,62 @@ jobs:
             desktop-rs/app.png
             desktop-rs/start.log
             desktop-rs/start.err
+            desktop-rs/measure/measure-app-*.md
+
+  # The app for Linux: a .deb and an AppImage.
+  linux-app:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y desktop-file-utils dpkg-dev libasound2-dev libfontconfig1-dev libfreetype-dev libgl1-mesa-dri xvfb openbox
+      - name: Build
+        env:
+          GOOGLE_OAUTH_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_DESKTOP_CLIENT_ID }}
+          GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_DESKTOP_CLIENT_SECRET }}
+          DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+          DISCORD_APPLICATION_ID: ${{ secrets.DISCORD_APPLICATION_ID }}
+        run: cargo build --locked --release -p blossom -p blossom-m0 --bins
+      - name: Pack
+        run: |
+          # appimagetool 1.9.1, pinned by checksum, as in release.yml.
+          curl -sSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool" | sha256sum -c -
+          chmod +x appimagetool
+          APPIMAGETOOL=$PWD/appimagetool scripts/package-linux.sh packages
+          mkdir -p measure/bin measure/scripts
+          cp target/release/{m0-fixtures,m0-server,m0-library} measure/bin
+          cp scripts/measure-app.{sh,txt} measure/scripts
+          cp crates/m0/data/loop.webm measure
+          tar -C measure -czf packages/blossom-measure-linux.tar.gz .
+      - name: Install and start both
+        run: |
+          sudo apt-get install -y ./packages/*.deb
+          desktop-file-validate /usr/share/applications/blossom-preview.desktop || exit 1
+          Xvfb :93 -screen 0 1920x1080x24 +extension GLX & sleep 2
+          export DISPLAY=:93 APPIMAGE_EXTRACT_AND_RUN=1
+          openbox &
+          printf 'wait 3\nsay it runs\nquit\n' > steps
+          for app in blossom-preview packages/*.AppImage; do
+            BLOSSOM_DATA_DIR=$(mktemp -d) BLOSSOM_SCRIPT=$PWD/steps timeout 60 "$app" | tee said
+            grep -q 'it runs' said
+          done
+          # Over the limit is expected with software OpenGL, and there is no sound card.
+          measure/scripts/measure-app.sh --app /usr/bin/blossom-preview || true
+          [ "$(grep -c '^| (' measure/measure-app-*.md)" = 4 ]
+          grep -q 'Covers loaded: 1000 of 1000' measure/measure-app-*.md
+          sudo apt-get remove -y blossom-preview
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-app
+          path: |
+            desktop-rs/packages/
+            desktop-rs/measure/measure-app-*.md
 
   # Uses the app on a virtual screen: searches, clicks a song and listens to what reaches the sound card.
   play:
