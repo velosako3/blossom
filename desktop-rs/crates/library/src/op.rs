@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-use blossom_sources::{SourceKind, Track, TrackId};
+use blossom_sources::{PlaylistOrigin, Track, TrackId};
 use serde::{Deserialize, Serialize};
 
 pub fn now_ms() -> i64 {
@@ -80,14 +80,6 @@ impl EntryStatus {
             Self::Unavailable => "UNAVAILABLE",
         }
     }
-}
-
-/// Where an imported playlist came from.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlaylistOrigin {
-    pub source: Option<SourceKind>,
-    pub service: String,
-    pub url: String,
 }
 
 /// One time a song was listened to. `counted` follows the 30-second rule.

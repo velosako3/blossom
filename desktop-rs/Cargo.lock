@@ -267,7 +267,9 @@ name = "blossom-library"
 version = "0.4.0"
 dependencies = [
  "blossom-sources",
+ "icu_normalizer",
  "jiff",
+ "regex-lite",
  "rusqlite",
  "serde",
  "serde_json",
@@ -366,12 +368,15 @@ dependencies = [
 name = "blossom-sources"
 version = "0.4.0"
 dependencies = [
+ "aws-lc-rs",
  "base64 0.22.1",
+ "icu_properties",
  "regex-lite",
  "reqwest",
  "serde",
  "serde_json",
  "sys-locale",
+ "url",
 ]
 
 [[package]]

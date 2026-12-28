@@ -12,4 +12,4 @@ pub use http::HttpRangeReader;
 pub use output::{Player, Stats};
 pub use equalizer::Equalizer;
 pub use symphonia::core::io::MediaSource;
-pub use voice::{Begin, Event, Opener, Source, Voice, media};
+pub use voice::{Begin, Event, Opened, Opener, Source, Voice};

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use blossom_audio::MediaSource;
+use blossom_audio::Opened;
 use blossom_sources::{Error, StreamInfo, TrackId};
 
 /// What a song can be read from.
@@ -15,7 +15,7 @@ pub enum Media {
     Stream(StreamInfo),
     File(PathBuf),
     /// For what isn't plain on the disk.
-    Open(Arc<dyn Fn() -> std::io::Result<Box<dyn MediaSource>> + Send + Sync>),
+    Open(Arc<dyn Fn() -> std::io::Result<Opened> + Send + Sync>),
 }
 
 pub enum Lookup {

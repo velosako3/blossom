@@ -111,11 +111,11 @@ impl Streams for Online {
             return self.local.get().and_then(|local| local.path(&track.id)).map_or(Lookup::Missing, |path| Lookup::Ready(Media::File(path)));
         }
         if let Some(saved) = self.saved.get().filter(|saved| saved.is_saved(&track.id)) {
-            let (saved, id) = (saved.clone(), track.id.clone());
+            let (saved, id, duration_ms) = (saved.clone(), track.id.clone(), Some(track.duration_ms));
             return Lookup::Ready(Media::Open(Arc::new(move || {
                 let song = saved.open_song(&id).ok_or_else(|| std::io::Error::other("the saved song can't be read"))?;
                 let length = song.length();
-                Ok(blossom_audio::media(song, length))
+                Ok(blossom_audio::Opened::new(song, length, duration_ms))
             })));
         }
         if !self.is_online() {

@@ -31,7 +31,20 @@ pub enum Source {
     Open(Opener),
 }
 
-pub type Opener = Box<dyn FnOnce() -> std::io::Result<Box<dyn MediaSource>> + Send>;
+pub type Opener = Box<dyn FnOnce() -> std::io::Result<Opened> + Send>;
+
+pub struct Opened {
+    media: Box<dyn MediaSource>,
+    duration_ms: Option<i64>,
+}
+
+impl Opened {
+    /// `length` in bytes. `duration_ms` is how long it plays as far as is known otherwise: the headers of a file made of
+    /// parts may only know the first.
+    pub fn new(inner: impl Read + Seek + Send + Sync + 'static, length: u64, duration_ms: Option<i64>) -> Self {
+        Self { media: Box::new(Measured { inner, length }), duration_ms }
+    }
+}
 
 struct Measured<T> {
     inner: T,
@@ -58,11 +71,6 @@ impl<T: Read + Seek + Send + Sync> MediaSource for Measured<T> {
     fn byte_len(&self) -> Option<u64> {
         Some(self.length)
     }
-}
-
-/// For [`Source::Open`].
-pub fn media(inner: impl Read + Seek + Send + Sync + 'static, length: u64) -> Box<dyn MediaSource> {
-    Box::new(Measured { inner, length })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -365,7 +373,12 @@ fn open(source: Source) -> Result<Decoder, Error> {
     match source {
         Source::Remote { client, url, headers } => Decoder::new(Box::new(HttpRangeReader::open(client, url, headers).map_err(io)?)),
         Source::File(path) => Decoder::new(Box::new(std::fs::File::open(path).map_err(io)?)),
-        Source::Open(open) => Decoder::new(open().map_err(io)?),
+        Source::Open(open) => {
+            let Opened { media, duration_ms } = open().map_err(io)?;
+            let mut decoder = Decoder::new(media)?;
+            decoder.at_least(duration_ms);
+            Ok(decoder)
+        }
     }
 }
 

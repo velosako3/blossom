@@ -2,6 +2,8 @@
 //! The library: playlists, likes, plays and synced settings, in the Kotlin app's SQLite database. Every change is an
 //! operation in this device's log, and the tables are what the operations of all devices add up to.
 
+pub mod import;
+pub mod matcher;
 pub mod op;
 pub mod order;
 pub mod plays;
@@ -13,8 +15,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
-use blossom_sources::{Track, TrackId};
-use op::{EntryStatus, Envelope, Hlc, HybridClock, Operation, PlayEvent, PlaylistOrigin, now_ms};
+use blossom_sources::{PlaylistOrigin, Track, TrackId};
+use op::{EntryStatus, Envelope, Hlc, HybridClock, Operation, PlayEvent, now_ms};
 use stats::{Period, PeriodStats, artist_key, compute};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -45,6 +47,7 @@ pub struct Entry {
     pub source_title: String,
     pub source_artist: String,
     pub confidence: Option<f32>,
+    pub added_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,23 +214,7 @@ impl Library {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        self.change(|db| {
-            let positions: Vec<String> = positions(db, id)?.into_iter().map(|(_, position)| position).collect();
-            let (before, after) = neighbors(&positions, at.unwrap_or(positions.len()));
-            let keys = order::n_between(before, after, entries.len());
-            let ids: Vec<String> = entries.iter().map(|_| new_id()).collect();
-            let add = |((entry, position), entry_id): ((NewEntry, String), &String)| Operation::EntryAdded {
-                playlist_id: id.into(),
-                entry_id: entry_id.clone(),
-                track: entry.track,
-                status: entry.status,
-                source_title: entry.source_title,
-                source_artist: entry.source_artist,
-                position,
-                match_confidence: entry.confidence,
-            };
-            Ok((entries.into_iter().zip(keys).zip(&ids).map(add).collect(), ids))
-        })
+        self.change(|db| add(db, id, entries, at))
     }
 
     /// Moves an entry to where it is `to` among the entries.
@@ -310,7 +297,7 @@ impl Library {
         let about = self.db.prepare_cached(live)?.query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?))).optional()?;
         let Some((name, description, origin)) = about else { return Ok(None) };
         let lengths = self.lengths()?;
-        let entries = "SELECT entry_id, track_json, status, source_title, source_artist, match_confidence FROM playlist_entry
+        let entries = "SELECT entry_id, track_json, status, source_title, source_artist, match_confidence, added_at FROM playlist_entry
             WHERE playlist_id = ? AND added_hlc != '' AND removed_hlc IS NULL ORDER BY position, entry_id";
         let entry = |row: &rusqlite::Row| {
             Ok(Entry {
@@ -324,6 +311,7 @@ impl Library {
                 source_title: row.get(3)?,
                 source_artist: row.get(4)?,
                 confidence: row.get(5)?,
+                added_at: row.get(6)?,
             })
         };
         let entries = self.db.prepare_cached(entries)?.query_map([id], entry)?.collect::<rusqlite::Result<_>>()?;
@@ -440,6 +428,25 @@ impl Library {
         change.commit()?;
         Ok(taken)
     }
+}
+
+/// The operations that add entries before the one now at `at`, or at the end, and the IDs of the entries.
+fn add(db: &Connection, playlist: &str, entries: Vec<NewEntry>, at: Option<usize>) -> Result<(Vec<Operation>, Vec<String>)> {
+    let positions: Vec<String> = positions(db, playlist)?.into_iter().map(|(_, position)| position).collect();
+    let (before, after) = neighbors(&positions, at.unwrap_or(positions.len()));
+    let keys = order::n_between(before, after, entries.len());
+    let ids: Vec<String> = entries.iter().map(|_| new_id()).collect();
+    let add = |((entry, position), entry_id): ((NewEntry, String), &String)| Operation::EntryAdded {
+        playlist_id: playlist.into(),
+        entry_id: entry_id.clone(),
+        track: entry.track,
+        status: entry.status,
+        source_title: entry.source_title,
+        source_artist: entry.source_artist,
+        position,
+        match_confidence: entry.confidence,
+    };
+    Ok((entries.into_iter().zip(keys).zip(&ids).map(add).collect(), ids))
 }
 
 pub fn new_id() -> String {

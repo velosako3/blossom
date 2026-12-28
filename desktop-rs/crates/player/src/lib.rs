@@ -10,8 +10,8 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use blossom_audio::{Begin, Equalizer, Event, Source, Voice};
-use blossom_sources::{Track, TrackId};
+use blossom_audio::{Begin, Equalizer, Event, Opened, Source, Voice};
+use blossom_sources::{Track, TrackId, hls};
 
 pub use crate::core::{PlaybackError, Sleep, State};
 pub use crate::eq::{BANDS, EqSettings, LIMIT, Preset};
@@ -123,6 +123,14 @@ struct Voices {
 impl Voices {
     fn source(&self, media: &Media) -> Source {
         match media {
+            Media::Stream(stream) if hls::is_playlist(&stream.mime_type) => {
+                let (http, stream) = (self.http.clone(), stream.clone());
+                Source::Open(Box::new(move || {
+                    let song = hls::Reader::open(http, &stream)?;
+                    let (length, duration_ms) = (song.length(), song.duration_ms());
+                    Ok(Opened::new(song, length, Some(duration_ms)))
+                }))
+            }
             Media::Stream(stream) => Source::Remote { client: self.http.clone(), url: stream.url.clone(), headers: stream.headers.clone() },
             Media::File(path) => Source::File(path.clone()),
             Media::Open(open) => {

@@ -2,7 +2,8 @@
 //! YouTube Music, as a guest: `YtmSource.kt` and `YtmBrowse.kt`.
 
 mod client;
-mod json;
+mod import;
+pub(crate) mod json;
 pub mod parser;
 mod streams;
 

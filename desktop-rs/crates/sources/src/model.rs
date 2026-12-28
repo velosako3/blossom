@@ -125,6 +125,14 @@ impl Track {
     }
 }
 
+/// Where an imported playlist came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaylistOrigin {
+    pub source: Option<SourceKind>,
+    pub service: String,
+    pub url: String,
+}
+
 pub fn names(artists: &[ArtistRef]) -> String {
     artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
 }

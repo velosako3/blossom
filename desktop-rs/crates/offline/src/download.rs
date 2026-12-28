@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
 
-use blossom_sources::Track;
+use blossom_sources::{Track, hls};
 use reqwest::header::CONTENT_RANGE;
 use rusqlite::{OptionalExtension, params};
 
@@ -295,36 +295,46 @@ impl Transfer<'_> {
             if self.stop.load(Relaxed) {
                 return Err(Stop::Asked);
             }
-            let mut request = self.store.http.get(&stream.url).header("Range", format!("bytes={done}-{}", done + REQUEST - 1));
-            for (name, value) in &stream.headers {
-                request = request.header(name, value);
-            }
-            let mut answer = request.send()?;
-            let whole = match answer.status().as_u16() {
-                // The address expired: another one, once, and on from here.
-                403 | 410 if !refreshed => {
-                    refreshed = true;
-                    stream = find(true)?;
-                    continue;
-                }
-                416 => return Err(Stop::Restart),
-                200 => true,
-                206 => false,
-                _ => return Err(Stop::Failed(false)),
-            };
-            if whole {
-                if done > 0 {
+            let (mut answer, whole): (Box<dyn Read>, bool) = if hls::is_playlist(&stream.mime_type) {
+                let mut song = hls::Reader::open(self.store.http.clone(), &stream)?;
+                if total.replace(song.length()).is_some_and(|before| before != song.length()) || done > song.length() {
                     return Err(Stop::Restart);
                 }
-                total = answer.content_length();
+                song.seek(SeekFrom::Start(done))?;
+                (Box::new(song), false)
             } else {
-                let range = answer.headers().get(CONTENT_RANGE).and_then(|range| range.to_str().ok()).and_then(content_range);
-                let (from, size) = range.filter(|(from, _)| *from == done).ok_or(Stop::Failed(false))?;
-                debug_assert_eq!(from, done);
-                if total.replace(size).is_some_and(|before| before != size) {
-                    return Err(Stop::Restart);
+                let mut request = self.store.http.get(&stream.url).header("Range", format!("bytes={done}-{}", done + REQUEST - 1));
+                for (name, value) in &stream.headers {
+                    request = request.header(name, value);
                 }
-            }
+                let answer = request.send()?;
+                let whole = match answer.status().as_u16() {
+                    // The address expired: another one, once, and on from here.
+                    403 | 410 if !refreshed => {
+                        refreshed = true;
+                        stream = find(true)?;
+                        continue;
+                    }
+                    416 => return Err(Stop::Restart),
+                    200 => true,
+                    206 => false,
+                    _ => return Err(Stop::Failed(false)),
+                };
+                if whole {
+                    if done > 0 {
+                        return Err(Stop::Restart);
+                    }
+                    total = answer.content_length();
+                } else {
+                    let range = answer.headers().get(CONTENT_RANGE).and_then(|range| range.to_str().ok()).and_then(content_range);
+                    let (from, size) = range.filter(|(from, _)| *from == done).ok_or(Stop::Failed(false))?;
+                    debug_assert_eq!(from, done);
+                    if total.replace(size).is_some_and(|before| before != size) {
+                        return Err(Stop::Restart);
+                    }
+                }
+                (Box::new(answer), whole)
+            };
             if let Some(total) = total {
                 self.fits(others, total)?;
                 self.write_down(Some(total), reported)?;

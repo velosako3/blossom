@@ -102,11 +102,16 @@ impl Decoder {
             let decoder = symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default())?;
             (Codec::Symphonia(decoder), rate, channels, 0)
         };
-        if !(1..=2).contains(&channels) {
-            return Err(Error::Unsupported("more than two channels"));
+        if channels == 0 {
+            return Err(Error::Unsupported("no channels"));
         }
         let format = Some(format);
         Ok(Self { format, track: id, codec, rate, channels, skip: pre_skip, pre_skip, time_base, duration_ms, seeking_to: None, reached: None, ended: false, pcm: Vec::new() })
+    }
+
+    /// Corrects a container that knows much less than there is.
+    pub(crate) fn at_least(&mut self, duration_ms: Option<i64>) {
+        self.duration_ms = duration_ms.filter(|ms| ms - self.duration_ms.unwrap_or(0) > 3_000).or(self.duration_ms);
     }
 
     /// What the container says; not every one does.
@@ -168,6 +173,8 @@ impl Decoder {
                 self.pcm[i * 2 + 1] = self.pcm[i];
                 self.pcm[i * 2] = self.pcm[i];
             }
+        } else if self.channels > 2 {
+            to_stereo(&mut self.pcm, self.channels);
         }
         Ok(())
     }
@@ -287,6 +294,37 @@ impl Drop for Opus {
     }
 }
 
+/// Mixes surround sound down in place: the centre to both sides and what is behind to its side, 3 dB quieter, and without
+/// the bass channel, like everyone does. Channels come in the order of WAVE files.
+fn to_stereo(pcm: &mut Vec<f32>, channels: usize) {
+    const LESS: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let frames = pcm.len() / channels;
+    // The share of each channel on the left and on the right.
+    let shares = |channel| match (channels, channel) {
+        (_, 0) => (1.0, 0.0),
+        (_, 1) => (0.0, 1.0),
+        (4, 2) => (LESS, 0.0),
+        (4, 3) => (0.0, LESS),
+        (_, 2) => (LESS, LESS),
+        (6.., 3) => (0.0, 0.0),
+        (6.., n) if n % 2 == 0 => (LESS, 0.0),
+        (5, 3) => (LESS, 0.0),
+        _ => (0.0, LESS),
+    };
+    let shares: Vec<(f32, f32)> = (0..channels).map(shares).collect();
+    let loudest = shares.iter().map(|(left, _)| left).sum::<f32>();
+    for frame in 0..frames {
+        let (mut left, mut right) = (0.0, 0.0);
+        for (channel, (to_left, to_right)) in shares.iter().enumerate() {
+            let sample = pcm[frame * channels + channel];
+            left += sample * to_left;
+            right += sample * to_right;
+        }
+        (pcm[frame * 2], pcm[frame * 2 + 1]) = (left / loudest, right / loudest);
+    }
+    pcm.truncate(frames * 2);
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -302,6 +340,22 @@ mod tests {
             all.extend_from_slice(pcm);
         }
         all
+    }
+
+    #[test]
+    fn surround_sound_keeps_its_sides() {
+        let mix = |channels: usize, loud: usize| {
+            let mut pcm = vec![0.0; channels * 2];
+            pcm[channels + loud] = 1.0;
+            to_stereo(&mut pcm, channels);
+            assert_eq!((pcm.len(), pcm[0], pcm[1]), (4, 0.0, 0.0));
+            (pcm[2] > 0.1, pcm[3] > 0.1)
+        };
+        assert_eq!((0..6).map(|i| mix(6, i)).collect::<Vec<_>>(), [(true, false), (false, true), (true, true), (false, false), (true, false), (false, true)]);
+        assert_eq!((mix(5, 3), mix(5, 4), mix(4, 2), mix(4, 3), mix(3, 2)), ((true, false), (false, true), (true, false), (false, true), (true, true)));
+        let mut full = vec![1.0; 6];
+        to_stereo(&mut full, 6);
+        assert!((full[0] - 1.0).abs() < 1e-6 && (full[1] - 1.0).abs() < 1e-6, "never louder than full");
     }
 
     #[test]
