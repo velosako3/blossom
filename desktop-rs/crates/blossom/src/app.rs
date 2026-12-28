@@ -26,14 +26,15 @@ use blossom_shell::model::{
     self, Collection, Destination, GlassPreference, Load, Message, Navigator, OwnPlaylist, Page, Panel, Playback, Results, Search, SearchTab, Setting, Settings, Sheet, ThemeMode,
 };
 use blossom_shell::strings::app as strings;
-use blossom_shell::shell::{Sidebar, full_screen_lyrics, shell, side_lyrics};
+use blossom_shell::shell::{PANEL_SPRING, RIGHT_PANEL, Side, Sidebar, full_screen_lyrics, shell, side_lyrics};
 use blossom_shell::{import as importing, library as pages, player, screens, settings, sheets, stats as listening, sync as devices, unreleased as trackers};
 use blossom_sources::trackers::{ArtistCatalog, TrackerArtist};
 use blossom_sources::ytm::{ArtistPage, HomeSection};
 use blossom_sources::{Error, SearchResults, Track, TrackId, names};
 use blossom_store::{Properties, Secrets};
 use blossom_ui::glass::Quality;
-use blossom_ui::motion::{Easing, FAST_MS, STANDARD_MS, Spec};
+use blossom_ui::budget::FrameBudget;
+use blossom_ui::motion::{Animated, Easing, FAST_MS, STANDARD_MS, Spec};
 use blossom_ui::theme::{Colors, DARK, LIGHT, Palette};
 use blossom_ui::view::{View, column};
 
@@ -155,6 +156,10 @@ pub struct App {
     seeking: Option<f32>,
     sought: bool,
     error_until: Option<Instant>,
+    panel_width: Animated<f32>,
+    frame_budget: FrameBudget,
+    /// How good automatic glass may be on this computer.
+    glass_cap: Quality,
     palette_of: Option<String>,
     /// The colours of what plays, once they are known.
     pub palette: Option<Palette>,
@@ -206,6 +211,9 @@ impl App {
             seeking: None,
             sought: false,
             error_until: None,
+            panel_width: Animated::new(0.0),
+            frame_budget: FrameBudget::default(),
+            glass_cap: Quality::Full,
             palette_of: None,
             palette: None,
             maximized: false,
@@ -283,8 +291,20 @@ impl App {
         match self.glass() {
             GlassPreference::Off => Quality::Off,
             GlassPreference::Reduced => Quality::Reduced,
-            GlassPreference::Full | GlassPreference::Auto => Quality::Full,
+            GlassPreference::Full => Quality::Full,
+            GlassPreference::Auto => self.glass_cap,
         }
+    }
+
+    /// Tells how long a frame took. True if the glass has to get simpler for that.
+    pub fn frame_took(&mut self, ms: f64, now_ms: i64) -> bool {
+        if self.glass() != GlassPreference::Auto {
+            return false;
+        }
+        let Some(quality) = self.frame_budget.frame(ms, now_ms) else { return false };
+        log::line(&format!("glass goes down to {quality:?}: the last frame took {ms:.0} ms"));
+        self.glass_cap = quality;
+        true
     }
 
     pub fn reduce_motion(&self) -> bool {
@@ -866,6 +886,20 @@ impl App {
         })
     }
 
+    /// Moves what changes the size of things. True if the view is another one.
+    pub fn frame(&mut self, now: i64) -> bool {
+        let was = self.panel_width.running();
+        self.panel_width.frame(now);
+        let target = if self.panel.is_some() { RIGHT_PANEL } else { 0.0 };
+        self.panel_width.animate_to(target, PANEL_SPRING.or_snap(self.reduce_motion()));
+        was || self.panel_width.running()
+    }
+
+    /// Of the panel on the right, if any of it is there.
+    fn side_width(&self) -> Option<f32> {
+        (self.panel.is_some() || self.panel_width.value() > 0.0).then(|| self.panel_width.value())
+    }
+
     pub fn view(&mut self) -> View<Message> {
         self.refresh_lyrics();
         let colors = &self.colors();
@@ -910,12 +944,13 @@ impl App {
         let page = page.key(BuildHasherDefault::<DefaultHasher>::default().hash_one((current, self.navigator.depth())));
         let change = |ms| Spec::Tween { ms, easing: Easing::FAST_OUT_SLOW_IN }.or_snap(self.reduce_motion());
         let page = page.replaces(change(STANDARD_MS), change(FAST_MS));
-        let panel = self.panel.map(|panel| {
-            let content = match panel {
-                Panel::Queue => screens::queue(&self.state.queue, self.state.index, self.queue_version, colors),
-                Panel::Lyrics => self.side_lyrics().map_or_else(|| column(vec![]), |lyrics| side_lyrics(lyrics, colors)),
+        let panel = self.side_width().map(|width| {
+            let content = match self.panel {
+                Some(Panel::Queue) => screens::queue(&self.state.queue, self.state.index, self.queue_version, colors),
+                Some(Panel::Lyrics) => self.side_lyrics().map_or_else(|| column(vec![]), |lyrics| side_lyrics(lyrics, colors)),
+                None => column(vec![]),
             };
-            (panel, content)
+            Side { panel: self.panel, content, width }
         });
         let side = Sidebar { page: self.navigator.top(), playlists: self.shelves.shown.playlists.as_ref(), version, current };
         let mut body = vec![shell(&side, page, panel, &self.playback(), colors)];

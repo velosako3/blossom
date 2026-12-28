@@ -59,8 +59,9 @@ pub fn serve(answer: impl Fn(&Request, &str) -> Answer + Send + Sync + 'static) 
             let answer = answer(&request, &own);
             let location = answer.location.map(|to| format!("Location: {to}\r\n")).unwrap_or_default();
             let length = if answer.status == 204 { String::new() } else { format!("Content-Length: {}\r\n", answer.body.len()) };
-            let _ = write!(stream, "HTTP/1.1 {} x\r\n{location}{length}Connection: close\r\n\r\n{}", answer.status, answer.body);
+            // First, so that whoever gets the answer finds the request here.
             seen.lock().unwrap().push(request);
+            let _ = write!(stream, "HTTP/1.1 {} x\r\n{location}{length}Connection: close\r\n\r\n{}", answer.status, answer.body);
         }
     });
     Server { base, requests }

@@ -329,6 +329,7 @@ impl Shelf {
         column(vec![art(width - 8.0), below.fill_width().edges(0.0, 6.0, 0.0, 0.0).cross(Align::Center)])
             .padding(4.0, 4.0)
             .clip(RADIUS_SMALL)
+            .ripple(colors.on_surface)
             .on_click(open)
             .role(Role::Button, title)
     }

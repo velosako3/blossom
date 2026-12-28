@@ -127,10 +127,11 @@ impl<M: Clone> Tree<M> {
             return;
         }
         let Some(control) = hit.control else { return };
-        let Some((element, _)) = self.find(control) else { return };
+        let Some((element, place)) = self.find(control) else { return };
         if !element.view.enabled {
             return;
         }
+        let at = place.local(point);
         if let Kind::Slider(_) = element.view.kind {
             self.drag = Some(Drag { id: control, from: point, moving: false });
         } else if element.is_handle() {
@@ -142,6 +143,9 @@ impl<M: Clone> Tree<M> {
             widget.borrow_mut().press();
             self.pressed = Some(control);
         } else {
+            if element.view.look.ripple.is_some() {
+                self.states.entry(control).or_default().ripple.get_or_insert_default().press(Some(at));
+            }
             self.pressed = Some(control);
             // Clicking gives the keyboard to the control, as `clickable` does; a slider only takes it from Tab.
             self.set_focus(Some(control));
@@ -159,6 +163,7 @@ impl<M: Clone> Tree<M> {
             self.messages.extend(message);
         }
         self.focused = id;
+        self.focused_by_key = false;
         self.dirty = true;
     }
 
@@ -455,6 +460,7 @@ impl<M: Clone> Tree<M> {
             (None, true) => order[0],
             (None, false) => order[count - 1],
         }));
+        self.focused_by_key = true;
         true
     }
 
@@ -506,7 +512,7 @@ impl<M: Clone> Tree<M> {
             return false;
         }
         let before = hit.over.len();
-        let taker = inside && (element.is_control() || look.fill.is_some_and(|fill| fill.hover != fill.rest));
+        let taker = inside && (element.is_control() || (look.ripple.is_some() || look.fill.is_some_and(|fill| fill.hover != fill.rest)));
         if taker {
             hit.over.push(element.id);
         }

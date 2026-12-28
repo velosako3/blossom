@@ -12,7 +12,7 @@ use blossom_lyrics::{Cache, Lyrics, read_stored, resolve, write_stored};
 use blossom_shell::lyrics::clock::Reading;
 use blossom_shell::lyrics::{Lyrics as Shown, LyricsPanel};
 use blossom_shell::model::{Destination, Message, Panel};
-use blossom_shell::shell::{BESIDE_PAGE, RIGHT_PANEL};
+use blossom_shell::shell::page_size;
 use blossom_sources::TrackId;
 use blossom_ui::view::{View, widget};
 
@@ -67,7 +67,7 @@ impl Cache for Kept {
 impl App {
     /// How wide the page in the middle of the window is, in dp.
     fn page_width(&self) -> f32 {
-        self.size.0 - BESIDE_PAGE - if self.panel.is_some() { RIGHT_PANEL } else { 0.0 }
+        page_size(self.size, !self.system_title_bar, self.side_width()).0
     }
 
     pub(super) fn lyrics_beside_cover(&self) -> bool {

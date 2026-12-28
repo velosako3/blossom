@@ -16,7 +16,6 @@ use blossom_shell::model::{Arrange, Destination, Message, Naming, OwnPlaylist, S
 use blossom_shell::sheets::first_name;
 use blossom_shell::strings::library as strings;
 use blossom_sources::{SourceKind, Track};
-use blossom_store::Properties;
 
 use super::{App, Content, Wish};
 use crate::files;
@@ -73,7 +72,7 @@ impl App {
         {
             match std::fs::create_dir_all(folder).map_err(Into::into).and_then(|()| blossom_library::copy(&old.join("blossom.db"), &path)) {
                 Ok(()) => {
-                    self.preferences.take_over(&Properties::open(&old.join("preferences.properties")));
+                    // The settings came with the start.
                     self.save_preferences();
                     log::line("copied the library of the installed blossom");
                 }
@@ -519,6 +518,7 @@ pub(super) mod tests {
     use super::*;
     use blossom_shell::model::Page;
     use blossom_sources::{ArtistRef, TrackId};
+    use blossom_store::Properties;
 
     pub struct Folder(std::path::PathBuf);
 

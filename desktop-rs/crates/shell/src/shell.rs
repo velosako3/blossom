@@ -6,6 +6,7 @@ use std::rc::Rc;
 use blossom_library::Summary;
 use blossom_ui::components::{IconButton, chip, duration, mosaic, sidebar_entry, sidebar_item, slider};
 use blossom_ui::icons;
+use blossom_ui::motion::Spec;
 use blossom_ui::text::{BODY_MEDIUM, BODY_SMALL, HEADLINE_MEDIUM, LABEL_MEDIUM, LABEL_SMALL, TITLE_SMALL};
 use blossom_ui::theme::{Colors, RADIUS_LARGE};
 use blossom_ui::view::{Align, Fill, Kind, Lazy, Overlay, Role, View, artwork, column, icon, row, text};
@@ -20,15 +21,17 @@ const BAR: f32 = 88.0;
 pub const BAR_SPACE: f32 = BAR + EDGE;
 
 const SIDEBAR: f32 = 260.0;
-/// What a window is wider than its page, and how much more it is with the panel on the right.
-pub const BESIDE_PAGE: f32 = SIDEBAR + 3.0 * EDGE;
-pub const RIGHT_PANEL: f32 = 360.0 + EDGE;
+/// What a window is wider than its page without the panel on the right.
+const BESIDE_PAGE: f32 = SIDEBAR + 3.0 * EDGE;
+pub const RIGHT_PANEL: f32 = 360.0;
+/// `spring()`.
+pub const PANEL_SPRING: Spec = Spec::Spring { damping: 1.0, stiffness: 1_500.0 };
 
 pub(crate) const TITLE_BAR: f32 = 40.0;
 
 /// How large the page is in a window of this size, in dp.
-pub fn page_size((width, height): (f32, f32), title_bar: bool, panel: bool) -> (f32, f32) {
-    let width = width - BESIDE_PAGE - if panel { RIGHT_PANEL } else { 0.0 };
+pub fn page_size((width, height): (f32, f32), title_bar: bool, panel: Option<f32>) -> (f32, f32) {
+    let width = width - BESIDE_PAGE - panel.map_or(0.0, |panel| panel + EDGE);
     (width.max(1.0), (height - 2.0 * EDGE - if title_bar { TITLE_BAR } else { 0.0 }).max(1.0))
 }
 
@@ -41,15 +44,31 @@ pub struct Sidebar<'a> {
     pub current: &'a Destination,
 }
 
+/// What the right side shows, and how wide it is at the moment, in dp.
+pub struct Side {
+    /// None on its way out.
+    pub panel: Option<Panel>,
+    pub content: View<Message>,
+    pub width: f32,
+}
+
 /// The whole window. `page` is the screen of the current [`Page`], `panel` what the right side shows. The full player
 /// has controls of its own, so there the bar steps aside.
-pub fn shell(side: &Sidebar, page: View<Message>, panel: Option<(Panel, View<Message>)>, playback: &Playback, colors: &Colors) -> View<Message> {
+pub fn shell(side: &Sidebar, page: View<Message>, panel: Option<Side>, playback: &Playback, colors: &Colors) -> View<Message> {
     let bar_space = if *side.current == Destination::NowPlaying { 0.0 } else { BAR_SPACE };
     let mut middle = vec![
         row(vec![sidebar(side, colors)]).edges(0.0, 0.0, 0.0, bar_space).fill_height(),
         column(vec![page.fill()]).weight(1.0).fill_height().page(),
     ];
-    middle.extend(panel.map(|(panel, content)| right_panel(panel, content, bar_space, colors)));
+    middle.extend(panel.map(|side| {
+        let panel = right_panel(side.panel, side.content, bar_space, colors);
+        if side.width == RIGHT_PANEL && side.panel.is_some() {
+            return panel;
+        }
+        // Its right edge stays where it is, and the page makes room for it.
+        let panel = row(vec![panel]).overlay(Overlay { right: Some(0.0), top: Some(0.0), bottom: Some(0.0), left: None });
+        row(vec![panel]).width(side.width).fill_height().clip(0.0)
+    }));
     let mut children = vec![row(middle).fill().gap(EDGE)];
     if bar_space > 0.0 {
         children.push(player_bar(playback, colors).overlay(Overlay { left: Some(EDGE), right: Some(EDGE), bottom: Some(EDGE), top: None }));
@@ -92,13 +111,13 @@ fn playlists(all: &Rc<[Summary]>, side: &Sidebar, colors: &Colors) -> View<Messa
     View::new(Kind::Lazy(lazy)).fill()
 }
 
-fn right_panel(panel: Panel, content: View<Message>, bar_space: f32, colors: &Colors) -> View<Message> {
-    let choice = |which, label| chip(label, None, which == panel, colors, Message::ShowPanel(which));
+fn right_panel(panel: Option<Panel>, content: View<Message>, bar_space: f32, colors: &Colors) -> View<Message> {
+    let choice = |which, label| chip(label, None, Some(which) == panel, colors, Message::ShowPanel(which));
     let inside = column(vec![
         row(vec![choice(Panel::Queue, app::PANEL_QUEUE), choice(Panel::Lyrics, app::PANEL_LYRICS)]).gap(8.0).edges(0.0, 0.0, 0.0, 12.0),
         content.fill(),
     ]);
-    row(vec![row(vec![inside.fill()]).padding(16.0, 16.0).width(RIGHT_PANEL - EDGE).fill_height().glass(RADIUS_LARGE, false)]).edges(0.0, 0.0, 0.0, bar_space).fill_height()
+    row(vec![row(vec![inside.fill()]).padding(16.0, 16.0).width(RIGHT_PANEL).fill_height().glass(RADIUS_LARGE, false)]).edges(0.0, 0.0, 0.0, bar_space).fill_height()
 }
 
 /// The lyrics in the panel on the right, with the button that lets them fill the window.
@@ -127,7 +146,7 @@ fn mini_player(track: &Track, playback: &Playback, colors: &Colors) -> View<Mess
     let gone = duration(if length > 0 { playback.position_ms.min(length) } else { playback.position_ms });
     let times = if length > 0 { format!("{gone} / {}", duration(length)) } else { gone };
     let (glyph, name) = if playback.playing { (icons::PAUSE, np::NP_PAUSE) } else { (icons::PLAY_ARROW, np::NP_PLAY) };
-    let words = column(vec![text(track.title.clone(), TITLE_SMALL, colors.on_surface), text(track.artists.clone(), BODY_SMALL, quiet)]);
+    let words = column(vec![text(track.title.clone(), TITLE_SMALL, colors.on_surface).marquee(), text(track.artists.clone(), BODY_SMALL, quiet).marquee()]);
     let line = |share: f32, color| column(vec![]).width(share).height(2.0).background(Fill::solid(color));
     let whole = Overlay { left: Some(0.0), right: Some(0.0), bottom: Some(0.0), top: None };
     let share = (playback.position_ms as f32 / length.max(1) as f32).clamp(0.0, 1.0);
@@ -147,6 +166,7 @@ fn mini_player(track: &Track, playback: &Playback, colors: &Colors) -> View<Mess
     .cross(Align::Center)
     .glass(22.0, true)
     .on_click(Message::FullScreenLyrics(false))
+    .ripple(colors.on_surface)
     .role(Role::Button, np::NP_NOW_PLAYING)
 }
 
@@ -168,7 +188,7 @@ fn player_bar(playback: &Playback, colors: &Colors) -> View<Message> {
         left.push(IconButton::new(glyph, name, toggled(liked), Message::ToggleLike).size(40.0, 20.0).bare().view());
     }
     let left = row(left).cross(Align::Center).weight(1.0).fill_height();
-    let left = left.on_click(Message::OpenNowPlaying).enabled(track.is_some()).role(Role::Button, np::NP_NOW_PLAYING);
+    let left = left.ripple(colors.on_surface).on_click(Message::OpenNowPlaying).enabled(track.is_some()).role(Role::Button, np::NP_NOW_PLAYING);
 
     let (play_icon, play_name) = if playback.playing { (icons::PAUSE, np::NP_PAUSE) } else { (icons::PLAY_ARROW, np::NP_PLAY) };
     let (repeat_icon, repeat_name) = if playback.repeat == Repeat::One { (icons::REPEAT_ONE, np::NP_REPEAT_ONE) } else { (icons::REPEAT, np::NP_REPEAT) };

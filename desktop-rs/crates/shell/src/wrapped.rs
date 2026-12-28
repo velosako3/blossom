@@ -571,7 +571,7 @@ pub fn banner(period: &Period, colors: &Colors) -> V {
         Some(name) => fill(app::WRAPPED_BANNER_MONTH, &[&name]),
     };
     let label = row(vec![text(words.as_str(), TITLE_MEDIUM, colors.on_surface).weight(1.0)]).weight(1.0).edges(12.0, 0.0, 0.0, 0.0);
-    let line = row(vec![icon(icons::AUTO_AWESOME, 24.0, colors.accent), label]).cross(Align::Center).weight(1.0).padding(16.0, 16.0).glass(RADIUS_LARGE, false);
+    let line = row(vec![icon(icons::AUTO_AWESOME, 24.0, colors.accent), label]).cross(Align::Center).weight(1.0).padding(16.0, 16.0).glass(RADIUS_LARGE, false).ripple(colors.on_surface);
     let line = line.on_click(Message::Open(open(period))).role(Role::Button, words);
     row(vec![line]).fill_width().padding(16.0, 8.0)
 }

@@ -7,7 +7,9 @@ mod carry;
 mod edit;
 mod input;
 mod layout;
+mod marquee;
 mod paint;
+mod ripple;
 #[cfg(test)]
 mod tests;
 
@@ -80,11 +82,13 @@ struct State<M> {
     slide: Option<Animated<f32>>,
     /// The first frame of something that turns without end.
     since: Option<i64>,
+    ripple: Option<ripple::Ripple>,
+    marquee: Option<marquee::Marquee>,
 }
 
 impl<M> Default for State<M> {
     fn default() -> Self {
-        Self { press: None, fill: None, thumb: None, switch: None, list: None, strip: None, typed: None, appear: None, slide: None, since: None }
+        Self { press: None, fill: None, thumb: None, switch: None, list: None, strip: None, typed: None, appear: None, slide: None, since: None, ripple: None, marquee: None }
     }
 }
 
@@ -168,6 +172,8 @@ pub struct Tree<M> {
     /// The text a selection is being dragged in.
     selecting: Option<Id>,
     focused: Option<Id>,
+    /// Ripples show only the focus that came from Tab.
+    focused_by_key: bool,
     /// Whether the window has the keyboard.
     active: bool,
     /// The list whose row is being laid out.
@@ -209,6 +215,7 @@ impl<M: Clone> Tree<M> {
             pressed_since: None,
             selecting: None,
             focused: None,
+            focused_by_key: false,
             active: true,
             row_of: None,
             now: 0,
@@ -517,6 +524,21 @@ impl<M: Clone> Tree<M> {
             let target = self.fill_target(id, fill);
             self.states.entry(id).or_default().fill.get_or_insert_with(|| Animated::new(target)).animate_to(target, spring);
         }
+        if look.ripple.is_some() {
+            let (hovered, focused, pressed) = (self.hovered.contains(&id), self.focused == Some(id) && self.focused_by_key, self.is_pressed(id));
+            if hovered || focused || pressed || self.states.get(&id).is_some_and(|state| state.ripple.is_some()) {
+                let ripple = self.states.entry(id).or_default().ripple.get_or_insert_default();
+                if pressed && !ripple.is_held() {
+                    ripple.press(None);
+                }
+                ripple.frame(self.now, hovered, focused, pressed);
+            }
+        }
+        if let Some(label) = element.label.as_ref().filter(|_| look.marquee) {
+            let widths = (label.width, element.rect.width());
+            let state = self.states.entry(id).or_default();
+            state.marquee = (label.width > widths.1).then(|| marquee::Marquee::frame(state.marquee, widths, self.theme.scale, self.now));
+        }
         if let Some(appear) = look.appear {
             let enter = appear.enter.or_snap(self.theme.reduce_motion && appear.how.moves());
             self.states.entry(id).or_default().appear.get_or_insert_with(|| Animated::new(appear.how.away())).animate_to(1.0, enter);
@@ -579,6 +601,8 @@ impl<M> State<M> {
             || self.appear.as_ref().is_some_and(Animated::running)
             || self.slide.as_ref().is_some_and(Animated::running)
             || self.since.is_some()
+            || self.ripple.as_ref().is_some_and(ripple::Ripple::running)
+            || self.marquee.is_some_and(|marquee| marquee.running)
     }
 }
 

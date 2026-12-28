@@ -6,12 +6,11 @@ use std::rc::Rc;
 use blossom_offline as offline;
 use blossom_player::{BANDS, EqSettings, LIMIT, Preset};
 use blossom_sources::AudioQuality;
-use blossom_ui::color::Rgba;
 use blossom_ui::components::{button, chip, field, input, material_slider, progress, switch};
 use blossom_ui::icons;
 use blossom_ui::text::{BODY_MEDIUM, BODY_SMALL, HEADLINE_LARGE, LABEL_LARGE, TITLE_MEDIUM};
 use blossom_ui::theme::{Colors, RADIUS_LARGE};
-use blossom_ui::view::{Align, Fill, Input, Role, View, column, icon, lines, row, text};
+use blossom_ui::view::{Align, Input, Role, View, column, icon, lines, row, text};
 
 use crate::model::{Account, Accounts, Destination, GlassPreference, Message, Setting, Settings, Sheet, SignIn, ThemeMode};
 use crate::screens::{fill, list, scrolling, top_bar};
@@ -121,7 +120,7 @@ pub fn storage(used: i64, state: &offline::Settings, version: u64, colors: &Colo
             }
             4 => {
                 let labels = column(vec![title(s::STORAGE_WIFI_ONLY, colors), words(s::STORAGE_WIFI_ONLY_HINT, colors)]).weight(1.0);
-                let toggle = row(vec![labels, switch(state.wifi_only)]).fill_width().padding(20.0, 20.0).cross(Align::Center).background(touched(colors));
+                let toggle = row(vec![labels, switch(state.wifi_only)]).fill_width().padding(20.0, 20.0).cross(Align::Center).ripple(colors.on_surface);
                 let toggle = toggle.on_click(set(offline::Settings { wifi_only: !state.wifi_only, ..state })).role(Role::Switch, s::STORAGE_WIFI_ONLY).selected(state.wifi_only);
                 column(vec![toggle]).glass(RADIUS_LARGE, false)
             }
@@ -147,7 +146,7 @@ pub fn equalizer(sound: &EqSettings, version: u64, colors: &Colors) -> View<Mess
             0 => text(s::EQ_TITLE, HEADLINE_LARGE, colors.on_surface),
             1 => {
                 let labels = column(vec![title(s::EQ_ENABLED, colors), words(s::EQ_ENABLED_HINT, colors)]).weight(1.0);
-                let toggle = row(vec![labels, switch(sound.enabled)]).fill_width().padding(20.0, 20.0).cross(Align::Center).background(touched(colors));
+                let toggle = row(vec![labels, switch(sound.enabled)]).fill_width().padding(20.0, 20.0).cross(Align::Center).ripple(colors.on_surface);
                 let toggle = toggle.on_click(set(EqSettings { enabled: !sound.enabled, ..sound })).role(Role::Switch, s::EQ_ENABLED).selected(sound.enabled);
                 column(vec![toggle]).glass(RADIUS_LARGE, false)
             }
@@ -265,7 +264,7 @@ pub fn licenses(version: u64, colors: &Colors) -> View<Message> {
         let mut children = vec![lines(format!("{name} {version}").trim_end(), TITLE_MEDIUM, colors.on_surface, 2)];
         children.extend((!license.is_empty()).then(|| lines(license, BODY_MEDIUM, colors.on_surface_variant, 4)));
         let entry = column(children).weight(1.0).padding(0.0, 10.0);
-        let entry = if address.is_empty() { entry } else { entry.background(touched(colors)).on_click(Message::OpenUrl(address)).role(Role::Button, Rc::from(name)) };
+        let entry = if address.is_empty() { entry } else { entry.ripple(colors.on_surface).on_click(Message::OpenUrl(address)).role(Role::Button, Rc::from(name)) };
         row(vec![entry]).fill_width().padding(16.0, 0.0)
     });
     column(vec![top_bar("", true, colors), rows.weight(1.0)]).fill()
@@ -295,17 +294,11 @@ fn section(name: &'static str, rows: Vec<View<Message>>, colors: &Colors) -> Vie
     column(vec![name, column(rows).fill_width().padding(0.0, 4.0).glass(RADIUS_LARGE, false)]).gap(8.0)
 }
 
-/// The colours a row takes under the pointer: Material's state layers, without the ripple that grows from the click.
-pub(crate) fn touched(colors: &Colors) -> Fill {
-    let layer = |alpha| colors.on_surface.with_alpha(alpha);
-    Fill { rest: Rgba::TRANSPARENT, hover: layer(0.08), focus: layer(0.1), press: layer(0.1), animated: false }
-}
-
 /// A switch with its label; all of the row toggles it.
 fn switch_row(name: &'static str, hint: &'static str, on: bool, setting: fn(bool) -> Setting, colors: &Colors) -> View<Message> {
     let labels = column(vec![title(name, colors), words(hint, colors)]).weight(1.0).edges(0.0, 0.0, 12.0, 0.0);
     let view = row(vec![labels, switch(on)]).fill_width().padding(20.0, 12.0).cross(Align::Center);
-    view.background(touched(colors)).on_click(Message::Set(setting(!on))).role(Role::Switch, name).selected(on)
+    view.ripple(colors.on_surface).on_click(Message::Set(setting(!on))).role(Role::Switch, name).selected(on)
 }
 
 fn link_row(name: &'static str, message: Message, colors: &Colors) -> View<Message> {
@@ -315,7 +308,7 @@ fn link_row(name: &'static str, message: Message, colors: &Colors) -> View<Messa
 fn link(name: &'static str, arrow: bool, message: Message, colors: &Colors) -> View<Message> {
     let mut children = vec![title(name, colors).weight(1.0)];
     children.extend(arrow.then(|| icon(icons::KEYBOARD_ARROW_RIGHT, 24.0, colors.on_surface_variant)));
-    row(children).fill_width().padding(20.0, 14.0).cross(Align::Center).background(touched(colors)).on_click(message).role(Role::Button, Rc::from(name))
+    row(children).fill_width().padding(20.0, 14.0).cross(Align::Center).ripple(colors.on_surface).on_click(message).role(Role::Button, Rc::from(name))
 }
 
 #[cfg(test)]

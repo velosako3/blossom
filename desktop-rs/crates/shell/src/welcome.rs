@@ -13,7 +13,6 @@ use blossom_ui::view::{Align, Fill, Overlay, Role, View, column, icon, lines, ro
 
 use crate::model::{Destination, Message, Setting, ThemeMode};
 use crate::screens::fill;
-use crate::settings::touched;
 use crate::strings::{app, settings as s};
 
 pub const STEPS: u32 = 3;
@@ -31,7 +30,7 @@ pub fn welcome(step: u32, theme: ThemeMode, colors: &Colors) -> View<Message> {
         _ => {
             let extra = |words: &'static str, to| {
                 let children = vec![lines(words, TITLE_MEDIUM, colors.on_surface, 4).weight(1.0), icon(icons::KEYBOARD_ARROW_RIGHT, 24.0, colors.on_surface_variant)];
-                let view = row(children).fill_width().padding(0.0, 10.0).cross(Align::Center).background(touched(colors));
+                let view = row(children).fill_width().padding(0.0, 10.0).cross(Align::Center).ripple(colors.on_surface);
                 view.on_click(Message::Welcomed(Some(to))).role(Role::Button, Rc::from(words))
             };
             let extras = [(s::ONB_LOCAL, Destination::LocalFiles), (s::ONB_SYNC, Destination::Sync), (s::ONB_IMPORT, Destination::Import)];

@@ -18,7 +18,7 @@ use blossom_offline::{self as offline, Saved, State};
 use blossom_player::{EqSettings, Preset};
 use blossom_shell::lyrics::{Lyrics, LyricsPanel};
 use blossom_shell::lyrics::clock::Reading;
-use blossom_shell::model::{Account, Accounts, GlassPreference, Here, Load, Message, Settings, SignIn, Stats, ThemeMode};
+use blossom_shell::model::{self, Account, Accounts, Destination, GlassPreference, Here, Load, Message, Page, Panel, Repeat, Settings, SignIn, Stats, ThemeMode};
 use blossom_shell::strings::app as strings;
 use blossom_library::Entry;
 use blossom_library::import::{Failure, Job, Stage, Target};
@@ -32,6 +32,7 @@ use jiff::tz::TimeZone;
 use blossom_shell::import::{self as importing, Import, State as Importing};
 use blossom_shell::unreleased::{self, Artists, Catalog, Options, Shown};
 use blossom_shell::sync::{self, Code, Pair, Status, Syncing};
+use blossom_shell::shell::{PANEL_SPRING, RIGHT_PANEL, Side, Sidebar, shell};
 use blossom_shell::{library, screens, settings, welcome};
 use blossom_sources::links::{Kind as LinkKind, Link, Service};
 use blossom_sources::trackers::{self, ArtistCatalog, Era, TrackerSong};
@@ -42,11 +43,12 @@ use blossom_ui::background::{Background, STILL_PHASE, phase_at};
 use blossom_ui::color::Rgba;
 use blossom_ui::components::{IconButton, button, chip, material_slider, media_card, media_row, sidebar_item, slider};
 use blossom_ui::glass::{Glass, Quality, tint_alpha};
-use blossom_ui::text::surface_props;
+use blossom_ui::text::{TITLE_MEDIUM, surface_props};
 use blossom_ui::icons;
+use blossom_ui::motion::{Animated, Easing, FAST_MS, STANDARD_MS, Spec};
 use blossom_ui::theme::{DARK, DEFAULT_PALETTE, LIGHT, RADIUS_FULL, RADIUS_LARGE};
 use blossom_ui::tree::{Theme, Tree, Wheel};
-use blossom_ui::view::{Kind, Overlay, View, column, row};
+use blossom_ui::view::{Kind, Overlay, View, column, row, text};
 use skia_safe::{Canvas, Data, EncodedImageFormat, Image, ImageInfo, Paint, PaintStyle, Point, Rect, surfaces};
 
 const QUALITIES: [(Quality, &str); 3] = [(Quality::Off, "off"), (Quality::Reduced, "reduced"), (Quality::Full, "full")];
@@ -209,6 +211,87 @@ fn check_controls(report: &mut Report) {
                 tree.frame(frame * FRAME_NANOS);
             }
             check(&tree, *ms);
+        }
+    }
+}
+
+/// The Kotlin test's `ripples`.
+fn check_ripples(report: &mut Report) {
+    let size = (460.0, 160.0);
+    let at = |x: f32, y: f32, view: View<()>| view.overlay(Overlay { left: Some(x), top: Some(y), ..Default::default() });
+    let start = || {
+        let line = row(vec![text("Clear saved lyrics", TITLE_MEDIUM, DARK.on_surface)]).size(400.0, 56.0).padding(20.0, 14.0);
+        let long = text("Everything In Its Right Place (Live in Oxford)", TITLE_MEDIUM, DARK.on_surface).marquee();
+        let mut tree = Tree::new(Theme { colors: DARK, palette: DEFAULT_PALETTE, quality: Quality::Full, reduce_motion: false, scale: 1.0 }, size);
+        tree.show(row(vec![at(30.0, 30.0, line.ripple(DARK.on_surface).on_click(())), at(30.0, 110.0, column(vec![long]).width(200.0))]).fill());
+        tree.frame(0);
+        tree
+    };
+    let mut check = |tree: &Tree<()>, name: String| report.check(&name, &render((460, 160), |c| tree.draw(c, &|c| busy_shapes(c, size), &|_, _| None)));
+    for name in ["hover", "press", "click"] {
+        let mut tree = start();
+        tree.pointer_moved(100.0, 60.0);
+        let mut frame = 0;
+        if name != "hover" {
+            (1..=3).for_each(|frame| _ = tree.frame(frame * FRAME_NANOS));
+            frame = 3;
+            tree.pointer_down();
+        }
+        let start = frame;
+        if name == "click" {
+            tree.pointer_up();
+        }
+        for (ms, frames) in &MOMENTS[1..] {
+            while frame < start + *frames {
+                frame += 1;
+                tree.frame(frame * FRAME_NANOS);
+            }
+            check(&tree, format!("ripple_{name}_{ms}ms"));
+        }
+    }
+    let mut tree = start();
+    let mut frame = 0;
+    for (seconds, frames) in [(1, 62), (3, 188), (9, 563), (14, 875), (48, 3_000)] {
+        while frame < frames {
+            frame += 1;
+            // Compose needs a frame to find out that the text is too long.
+            tree.frame((frame - 1) * FRAME_NANOS);
+        }
+        check(&tree, format!("marquee_{seconds}s"));
+    }
+}
+
+/// The Kotlin test's `window`.
+fn check_window(report: &mut Report) {
+    let size = (1_000.0, 640.0);
+    let track = model::Track { id: "ytm:m0".into(), title: "Pink + White".into(), artists: "Frank Ocean".into(), cover: None, duration_ms: 184_000 };
+    let playback = model::Playback { track: Some(track), playing: true, shuffle: true, repeat: Repeat::All, position_ms: 61_000, duration_ms: 184_000, liked: Some(false), ..Default::default() };
+    let view = |page: Page, panel: Option<Panel>, width: f32| {
+        let content = row(vec![text("A page", TITLE_MEDIUM, DARK.on_surface)]).padding(20.0, 20.0).fill_width().glass(RADIUS_LARGE, false);
+        let content = column(vec![content.height(if page == Page::Home { 100.0 } else { 300.0 })]);
+        let tween = |ms| Spec::Tween { ms, easing: Easing::FAST_OUT_SLOW_IN };
+        let content = content.key(page as u64).replaces(tween(STANDARD_MS), tween(FAST_MS));
+        let queue = if panel.is_some() { text("Nothing queued.", TITLE_MEDIUM, DARK.on_surface) } else { column(vec![]) };
+        let side = (width > 0.0 || panel.is_some()).then_some(Side { panel, content: queue, width });
+        shell(&Sidebar { page, playlists: None, version: 0, current: &Destination::Top(page) }, content, side, &playback, &DARK)
+    };
+    let theme = Theme { colors: DARK, palette: DEFAULT_PALETTE, quality: Quality::Full, reduce_motion: false, scale: 1.0 };
+    for (name, page, from, to) in [("panel_opens", Page::Home, 0.0, RIGHT_PANEL), ("panel_closes", Page::Home, RIGHT_PANEL, 0.0), ("page", Page::Search, 0.0, 0.0)] {
+        let panel = |width: f32| (width > 0.0).then_some(Panel::Queue);
+        let mut tree = Tree::new(theme, size);
+        tree.show(view(Page::Home, panel(from), from));
+        tree.frame(0);
+        let mut width = Animated::new(from);
+        let mut frame = 0;
+        for (ms, frames) in &MOMENTS[1..] {
+            while frame < *frames {
+                frame += 1;
+                width.frame(frame * FRAME_NANOS);
+                width.animate_to(to, PANEL_SPRING);
+                tree.show(view(page, panel(to), width.value()));
+                tree.frame(frame * FRAME_NANOS);
+            }
+            report.check(&format!("window_{name}_{ms}ms"), &render((1_000, 640), |c| tree.draw(c, &|c| busy_shapes(c, size), &|_, _| None)));
         }
     }
 }
@@ -630,7 +713,7 @@ fn main() -> ExitCode {
     let mut parts: Vec<&(dyn Fn(&mut Report) + Sync)> = vec![&check_glass, &check_backgrounds, &check_sliders];
     let (m0_scenes, lyrics) = (|report: &mut Report| check_m0_scenes(report, covers_dir), |report: &mut Report| check_lyrics(report, &reference.join("../lyrics")));
     if text {
-        parts.extend([&check_controls as &(dyn Fn(&mut Report) + Sync), &check_pages, &check_more_pages, &check_wrapped, &m0_scenes, &lyrics]);
+        parts.extend([&check_controls as &(dyn Fn(&mut Report) + Sync), &check_ripples, &check_window, &check_pages, &check_more_pages, &check_wrapped, &m0_scenes, &lyrics]);
     }
     let empty = || Report { reference, out, table: String::new(), passed: 0, failed: Vec::new() };
     let one = |part: &(dyn Fn(&mut Report) + Sync)| {

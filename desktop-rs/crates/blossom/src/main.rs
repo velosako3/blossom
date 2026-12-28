@@ -18,6 +18,7 @@ use app::{App, Event, Wish};
 use blossom_shell::model::Message;
 use blossom_store::Properties;
 use blossom_ui::background::{Backdrop, STILL_PHASE, phase_at};
+use blossom_ui::motion::NANOS_PER_MS;
 use blossom_ui::theme::DEFAULT_PALETTE;
 use blossom_ui::tree::{Theme, Tree, Wheel};
 use blossom_window::{memory, process};
@@ -39,6 +40,8 @@ const REST: Duration = Duration::from_millis(500);
 const MEMORY_REPORTS: [u64; 5] = [20, 60, 300, 900, 1_800];
 /// When what starting up left behind is given back.
 const SETTLED: Duration = Duration::from_secs(12);
+/// A longer time without a frame has other reasons than slow drawing, unless the drawing itself took it.
+const INTERRUPTED: Duration = Duration::from_millis(200);
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// How far apart two clicks can be, and how far a press may wander before it moves the window, in dp.
 const NEAR: f64 = 4.0;
@@ -209,7 +212,7 @@ impl Main {
             cursor: CursorIcon::Default,
             ime: false,
             visible: true,
-            animating: true,
+            animating: false,
             last_frame: Instant::now(),
             pace,
         });
@@ -227,10 +230,17 @@ impl Main {
     fn draw(&mut self) -> Result<(), Box<dyn Error>> {
         let Some(shown) = &mut self.shown else { return Ok(()) };
         let Shown { renderer, tree, backdrop, .. } = shown;
-        shown.last_frame = Instant::now();
+        let began = Instant::now();
+        // Only a frame that followed the last one at once tells how long that took.
+        let since_last = shown.animating.then(|| began - shown.last_frame);
+        shown.last_frame = began;
         let elapsed = self.started.elapsed();
         let now = elapsed.as_nanos() as i64;
-        let moving = tree.frame(now);
+        let resizing = self.app.frame(now);
+        if resizing {
+            tree.show(self.app.view());
+        }
+        let moving = tree.frame(now) || resizing;
         let theme = *tree.theme();
         let fading = backdrop.frame(&theme.palette, theme.reduce_motion, now);
         // The background drifts for as long as it can be seen.
@@ -244,6 +254,11 @@ impl Main {
         renderer.frame(|canvas| tree.draw(canvas, &|c| backdrop.draw(c, tree.size(), theme.colors.is_dark, phase), &find))?;
         tree.drawn();
         self.frames += 1;
+        // While the window is moved or was hidden, nothing is drawn; that says nothing about the glass.
+        let took = since_last.filter(|gap| *gap < INTERRUPTED).unwrap_or(began.elapsed()).max(began.elapsed());
+        if since_last.is_some() && self.app.frame_took(took.as_secs_f64() * 1_000.0, now / NANOS_PER_MS) {
+            self.changed = true;
+        }
         Ok(())
     }
 
@@ -553,8 +568,8 @@ impl ApplicationHandler<Event> for Main {
         let drawn = matches!(event, WindowEvent::RedrawRequested);
         let result = self.input(event_loop, event);
         check(event_loop, result);
-        // A button held for long enough says so in the middle of a frame.
-        if !drawn || self.shown.as_ref().is_some_and(|shown| shown.tree.has_messages()) {
+        // A button held for long enough says so in the middle of a frame, and a slow frame changes the glass.
+        if !drawn || self.changed || self.shown.as_ref().is_some_and(|shown| shown.tree.has_messages()) {
             self.settle(event_loop);
         }
     }
@@ -603,13 +618,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Some(folder) = &data {
         log::open(folder);
     }
-    let file = |name: &str| Properties::open(&data.clone().unwrap_or_default().join(name));
-    let window_file = file("window.properties");
-    let saved = SavedWindow::load(&window_file);
+    let (window_file, saved, preferences) = files::open_settings(data.as_deref(), files::kotlin_folder().as_deref());
     let event_loop = EventLoop::with_user_event().build()?;
     let send = event_loop.create_proxy();
     let started = Instant::now();
-    let app = App::new(file("preferences.properties"), saved.system_title_bar, started, move |event| _ = send.send_event(event));
+    let app = App::new(preferences, saved.system_title_bar, started, move |event| _ = send.send_event(event));
     let mut main = Main {
         app,
         data,

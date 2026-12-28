@@ -11,9 +11,10 @@ use blossom_sources::{self as sources, names};
 use blossom_ui::color::Rgba;
 use blossom_ui::components::{IconButton, artist_row, button, chip, duration, list_item, media_card, media_row, text_field};
 use blossom_ui::icons;
+use blossom_ui::motion::Spec;
 use blossom_ui::text::{BODY_LARGE, BODY_MEDIUM, DISPLAY_SMALL, HEADLINE_LARGE, HEADLINE_MEDIUM, LABEL_LARGE, LABEL_MEDIUM, LABEL_SMALL, PLAIN, TITLE_LARGE, TITLE_MEDIUM};
 use blossom_ui::theme::{Colors, RADIUS_FULL, RADIUS_LARGE};
-use blossom_ui::view::{Align, Kind, Lazy, Overlay, Shadow, View, artwork, centered, column, icon, lines, row, spinner, strip, text};
+use blossom_ui::view::{Align, How, Kind, Lazy, Overlay, Shadow, View, artwork, centered, column, icon, lines, row, spinner, strip, text};
 
 use crate::library::drag_handle;
 use crate::model::{Collection, Destination, Load, Message, OfflineHome, Results, Search, SearchTab};
@@ -369,6 +370,8 @@ pub fn notices(offline: bool, out_of_space: bool, colors: &Colors) -> Option<Vie
 /// `PlaybackErrorBanner`: over everything, 48 dp from the top.
 pub fn error_banner(title: &str, colors: &Colors) -> View<Message> {
     let pill = row(vec![centered(fill(np::NP_FAILED, &[&title]), BODY_MEDIUM, colors.on_surface)]).max_width(480.0).padding(20.0, 12.0).glass(RADIUS_FULL, false);
+    let fade = Spec::Spring { damping: 1.0, stiffness: 400.0 };
+    let pill = pill.appear(How::Fade, fade, fade).key(1);
     column(vec![pill]).cross(Align::Center).overlay(Overlay { left: Some(0.0), right: Some(0.0), top: Some(48.0), bottom: None })
 }
 

@@ -24,6 +24,8 @@ struct Text {
     color: Rgba,
     max_lines: usize,
     center: bool,
+    /// As long as it is, however wide its frame is.
+    whole: bool,
 }
 
 /// Asked for an unlimited number of lines, Skia would cut the text off after one.
@@ -40,6 +42,11 @@ impl<M: Clone> Tree<M> {
         let mut taffy: TaffyTree<Text> = TaffyTree::new();
         taffy.disable_rounding();
         let root = self.build(&mut taffy, &view, None);
+        self.compute(&mut taffy, root, size);
+        self.element(&mut taffy, root, view, id, None)
+    }
+
+    fn compute(&mut self, taffy: &mut TaffyTree<Text>, root: NodeId, size: (f32, f32)) {
         let mut style = taffy.style(root).expect("node").clone();
         style.size.width = length(size.0);
         if size.1.is_finite() {
@@ -56,11 +63,10 @@ impl<M: Clone> Tree<M> {
                     AvailableSpace::MaxContent | AvailableSpace::MinContent => f32::INFINITY,
                 });
                 let label = self.label(text, max_width);
-                Size { width: known.width.unwrap_or(label.width), height: known.height.unwrap_or(label.height) }
+                Size { width: known.width.unwrap_or(label.width.min(max_width)), height: known.height.unwrap_or(label.height) }
                 })
             })
             .expect("layout");
-        self.element(&taffy, root, view, id, None)
     }
 
     fn build(&self, taffy: &mut TaffyTree<Text>, view: &View<M>, parent: Option<Direction>) -> NodeId {
@@ -68,11 +74,11 @@ impl<M: Clone> Tree<M> {
         if let Kind::Input(input) = &view.kind {
             // As high as its line, however long the text is.
             let (text, max_lines) = if input.wrap { (input.value.clone(), MANY) } else { ("".into(), 1) };
-            let text = Text { text, kind: input.kind, color: input.color, max_lines, center: input.center };
+            let text = Text { text, kind: input.kind, color: input.color, max_lines, center: input.center, whole: false };
             return taffy.new_leaf_with_context(style, text).expect("node");
         }
         if let Kind::Text { text, kind, color, max_lines, center } = &view.kind {
-            let text = Text { text: text.clone(), kind: *kind, color: *color, max_lines: *max_lines, center: *center };
+            let text = Text { text: text.clone(), kind: *kind, color: *color, max_lines: *max_lines, center: *center, whole: view.look.marquee };
             return taffy.new_leaf_with_context(style, text).expect("node");
         }
         let children: Vec<NodeId> = view.children.iter().map(|child| self.build(taffy, child, Some(view.layout.direction))).collect();
@@ -80,17 +86,22 @@ impl<M: Clone> Tree<M> {
     }
 
     fn label(&mut self, text: &Text, max_width: f32) -> Rc<crate::text::Label> {
-        let Text { text, kind, color, max_lines, center } = text;
+        let Text { text, kind, color, max_lines, center, whole } = text;
+        let max_width = if *whole { f32::INFINITY } else { max_width };
         let style = [kind.weight as u32, kind.size.to_bits(), kind.line.to_bits(), kind.tracking.to_bits(), kind.face as u32];
         let key = (text.clone(), style, *color, max_width.to_bits(), *max_lines, *center);
         let (fonts, scale) = (&self.fonts, self.theme.scale);
         self.labels.entry(key).or_insert_with(|| Rc::new(fonts.lay_out(text, *kind, *color, scale, max_width, *max_lines, *center))).clone()
     }
 
-    fn element(&mut self, taffy: &TaffyTree<Text>, node: NodeId, mut view: View<M>, id: Id, cell: Option<(f32, f32)>) -> Element<M> {
-        let layout = taffy.layout(node).expect("layout");
+    fn element(&mut self, taffy: &mut TaffyTree<Text>, node: NodeId, mut view: View<M>, id: Id, cell: Option<(f32, f32)>) -> Element<M> {
+        let layout = *taffy.layout(node).expect("layout");
         let mut rect = Rect::from_xywh(round(layout.location.x), round(layout.location.y), round(layout.size.width), round(layout.size.height));
         if let Some((left, width)) = cell {
+            if (width - layout.size.width).abs() > 0.01 {
+                // What is in it goes by the whole pixels too.
+                self.compute(taffy, node, (width, layout.size.height));
+            }
             rect = Rect::from_xywh(left, rect.top, width, rect.height());
         }
         if let Some(most) = view.layout.square {

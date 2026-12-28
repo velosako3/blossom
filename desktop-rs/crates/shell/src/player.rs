@@ -63,11 +63,11 @@ pub fn full_player(playback: &Playback, artist: Option<&str>, lyrics: Sung, colo
     let cover = artwork(track.and_then(|track| track.cover.clone()), 20.0, 72.0).square(360.0).shadow(shadow);
 
     let words = |choose: fn(&crate::model::Track) -> &std::rc::Rc<str>| track.map_or_else(|| "".into(), |track| choose(track).clone());
-    let mut artists = text(words(|track| &track.artists), TITLE_MEDIUM, quiet);
+    let mut artists = text(words(|track| &track.artists), TITLE_MEDIUM, quiet).marquee();
     if let Some(id) = artist {
-        artists = artists.on_click(Message::Open(Destination::Artist(id.into()))).role(Role::Button, np::NP_GO_ARTIST);
+        artists = artists.ripple(quiet).on_click(Message::Open(Destination::Artist(id.into()))).role(Role::Button, np::NP_GO_ARTIST);
     }
-    let names = column(vec![text(words(|track| &track.title), HEADLINE_SMALL, colors.on_surface), artists]).weight(1.0);
+    let names = column(vec![text(words(|track| &track.title), HEADLINE_SMALL, colors.on_surface).marquee(), artists]).weight(1.0);
     let mut title = vec![names];
     if let (Some(_), Some(liked)) = (track, playback.liked) {
         let (glyph, name, tint) = if liked { (icons::FAVORITE, np::NP_UNLIKE, colors.accent) } else { (icons::FAVORITE_BORDER, np::NP_LIKE, colors.on_surface) };

@@ -161,13 +161,17 @@ pub struct Look {
     pub alpha: f32,
     /// Size while pressed.
     pub press_scale: f32,
+    /// The colour of what the pointer, the keyboard and presses show on it: `ripple()`.
+    pub ripple: Option<Rgba>,
+    /// A line that is too long passes by instead of ending in "…": `basicMarquee()`.
+    pub marquee: bool,
     /// What floating glass bends: `Modifier.glassPageSource()`.
     pub page: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { glass: None, radius: None, top_only: false, appear: None, fill: None, shadow: None, elevation: None, alpha: 1.0, press_scale: 1.0, page: false }
+        Self { glass: None, radius: None, top_only: false, appear: None, fill: None, shadow: None, elevation: None, alpha: 1.0, press_scale: 1.0, ripple: None, marquee: false, page: false }
     }
 }
 
@@ -471,6 +475,14 @@ impl<M> View<M> {
     }
     pub fn press_scale(mut self, scale: f32) -> Self {
         self.look.press_scale = scale;
+        self
+    }
+    pub fn ripple(mut self, color: Rgba) -> Self {
+        self.look.ripple = Some(color);
+        self
+    }
+    pub fn marquee(mut self) -> Self {
+        self.look.marquee = true;
         self
     }
     pub fn page(mut self) -> Self {

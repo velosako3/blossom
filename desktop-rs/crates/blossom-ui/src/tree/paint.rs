@@ -4,10 +4,11 @@
 use skia_safe::utils::shadow_utils;
 use skia_safe::{BlurStyle, Canvas, M44, MaskFilter, Paint, Path, Point3, RRect, Rect, paint};
 
+use super::marquee::Marquee;
 use super::{Element, FindImage, Place, THUMB, Tree};
 use crate::glass::{rounded, sigma};
 use crate::painter::{draw_artwork, draw_bars, draw_material_slider, draw_slider, draw_squares, draw_switch, switch_thumb};
-use crate::motion::{Easing, NANOS_PER_MS};
+use crate::motion::{Animated, Easing, NANOS_PER_MS};
 use crate::color::Rgba;
 use crate::view::{Elevation, How, Kind, Shadow, Slider};
 
@@ -75,6 +76,11 @@ impl<M: Clone> Tree<M> {
             squeeze.pre_translate(-w / 2.0, -h / 2.0, 0.0);
             canvas.concat_44(&squeeze);
         }
+        let changes = || self.states.get(&element.id)?.appear.as_ref().map(Animated::running);
+        if look.appear.is_some_and(|appear| appear.replaces) && changes() == Some(true) {
+            // `AnimatedContent` clips from its first frame on.
+            canvas.clip_rect(bounds, None, false);
+        }
         if alpha < 1.0 {
             canvas.clip_rect(bounds, None, true);
             canvas.save_layer_alpha_f(bounds, alpha);
@@ -116,6 +122,14 @@ impl<M: Clone> Tree<M> {
     }
 
     fn draw_content(&self, canvas: &Canvas, element: &Element<M>, place: Place, scene: &Scene<M>) {
+        self.draw_inside(canvas, element, place, scene);
+        let ripple = || Some((element.view.look.ripple?, self.states.get(&element.id)?.ripple.as_ref()?));
+        if let Some((color, ripple)) = ripple() {
+            ripple.draw(canvas, Rect::from_wh(element.rect.width(), element.rect.height()), color, self.theme.scale);
+        }
+    }
+
+    fn draw_inside(&self, canvas: &Canvas, element: &Element<M>, place: Place, scene: &Scene<M>) {
         let bounds = Rect::from_wh(element.rect.width(), element.rect.height());
         if let Some(fill) = element.view.look.fill {
             let animated = self.states.get(&element.id).and_then(|s| s.fill.as_ref()).filter(|_| fill.animated);
@@ -130,7 +144,20 @@ impl<M: Clone> Tree<M> {
             Kind::Box => {}
             Kind::Text { .. } => {
                 if let Some(label) = &element.label {
-                    label.draw(canvas, 0.0, 0.0);
+                    match self.states.get(&element.id).and_then(|state| state.marquee).filter(|_| element.view.look.marquee) {
+                        Some(marquee) => {
+                            canvas.save();
+                            canvas.clip_rect(bounds, None, true);
+                            let next = Marquee::next((label.width, bounds.width()));
+                            for left in [-marquee.at, next - marquee.at] {
+                                if left < bounds.width() && left + label.width > 0.0 {
+                                    label.draw(canvas, left, 0.0);
+                                }
+                            }
+                            canvas.restore();
+                        }
+                        None => label.draw(canvas, 0.0, 0.0),
+                    }
                 }
             }
             Kind::Icon { icon, size, tint } => self.icons.draw(canvas, icon, 0.0, 0.0, size * self.theme.scale, *tint),

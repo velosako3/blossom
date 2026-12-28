@@ -20,12 +20,16 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -104,6 +108,8 @@ import io.github.velosako3.blossom.feature.lyrics.ui.panel.PlayerSettings
 import io.github.velosako3.blossom.feature.lyrics.ui.panel.SyncedLyricsPanel
 import io.github.velosako3.blossom.feature.nowplaying.PlayerBar
 import io.github.velosako3.blossom.shell.ExpandedShell
+import io.github.velosako3.blossom.shell.RightPanel
+import io.github.velosako3.blossom.shell.ShellState
 import io.github.velosako3.blossom.shell.ShellSlots
 import io.github.velosako3.blossom.feature.library.LikedList
 import io.github.velosako3.blossom.feature.library.LocalFilesScreen
@@ -349,6 +355,92 @@ class DesktopRsReferenceTest {
                     MediaRow("Pink + White", "Frank Ocean", null, trailingText = "3:04", onClick = {})
                 }
                 MediaCard("A title long enough for two lines", "Frank Ocean", null, {}, Modifier.offset(30.dp, 220.dp))
+            }
+        }
+    }
+
+    /** Material's ripple on a row, and a line that is too long passing by. */
+    @Test fun ripples() {
+        if (out == null) return
+        val steps: List<Pair<String, MouseInjectionScope.() -> Unit>> = listOf(
+            "hover" to {},
+            "press" to { press() },
+            "click" to { press(); release() },
+        )
+        val scene: @Composable () -> Unit = {
+            BlossomTheme(darkTheme = true, palette = ArtworkPalette.Default, glassQuality = GlassQuality.FULL, reduceMotion = false) {
+                BusyShapes(Modifier.glassBackdropSource())
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.offset(30.dp, 30.dp).size(400.dp, 56.dp).clickable {}.padding(20.dp, 14.dp)) {
+                        Text("Clear saved lyrics", style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        "Everything In Its Right Place (Live in Oxford)", Modifier.offset(30.dp, 110.dp).width(200.dp).basicMarquee(),
+                        style = androidx.compose.material3.MaterialTheme.typography.titleMedium, maxLines = 1,
+                    )
+                }
+            }
+        }
+        for ((name, step) in steps) runDesktopComposeUiTest(460, 160) {
+            mainClock.autoAdvance = false
+            setContent { scene() }
+            mainClock.advanceTimeByFrame()
+            onRoot().performMouseInput { moveTo(Offset(100f, 60f)) }
+            // Nobody gets to a control and presses it within the same frame; the focus would count as older than the pointer.
+            if (name != "hover") repeat(3) { mainClock.advanceTimeByFrame() }
+            onRoot().performMouseInput(step)
+            var frame = 0
+            for ((ms, frames) in listOf(16 to 1, 50 to 4, 100 to 7, 150 to 10, 280 to 18, 450 to 29)) {
+                while (frame < frames) { mainClock.advanceTimeByFrame(); frame++ }
+                save("ripple_${name}_${ms}ms")
+            }
+        }
+        runDesktopComposeUiTest(460, 160) {
+            mainClock.autoAdvance = false
+            setContent { scene() }
+            var frame = 0
+            for ((s, frames) in listOf(1 to 62, 3 to 188, 9 to 563, 14 to 875, 48 to 3000)) {
+                while (frame < frames) { mainClock.advanceTimeByFrame(); frame++ }
+                save("marquee_${s}s")
+            }
+        }
+    }
+
+    /** The whole window while the panel on the right comes and goes, and while one page gives way to another. */
+    @Test fun window() {
+        if (out == null) return
+        val steps: List<Pair<String, (ShellState, Navigator) -> Unit>> = listOf(
+            "panel_opens" to { shell, _ -> shell.rightPanel = RightPanel.QUEUE },
+            "panel_closes" to { shell, _ -> shell.rightPanel = null },
+            "page" to { _, navigator -> navigator.navigate(Destination.Search) },
+        )
+        val player = StillPlayer("")
+        for ((name, step) in steps) runDesktopComposeUiTest(1000, 640) {
+            val shell = ShellState().apply { if (name == "panel_closes") rightPanel = RightPanel.QUEUE }
+            val navigator = Navigator()
+            val slots = ShellSlots(
+                playerBar = { PlayerBar(player, onOpenNowPlaying = {}, onToggleQueue = {}, onToggleLyrics = {}, liked = false, onToggleLike = {}) },
+                queuePanel = { Text("Nothing queued.", style = androidx.compose.material3.MaterialTheme.typography.titleMedium) },
+                screen = { page ->
+                    GlassSurface(Modifier.fillMaxWidth().height(if (page == Destination.Home) 100.dp else 300.dp)) {
+                        Text("A page", Modifier.padding(20.dp), style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+                    }
+                    true
+                },
+            )
+            mainClock.autoAdvance = false
+            setContent {
+                BlossomTheme(darkTheme = true, palette = ArtworkPalette.Default, glassQuality = GlassQuality.FULL, reduceMotion = false) {
+                    BusyShapes(Modifier.glassBackdropSource())
+                    ExpandedShell(navigator, slots, shell = shell)
+                }
+            }
+            mainClock.advanceTimeBy(1_000)
+            runOnIdle { step(shell, navigator) }
+            var frame = 0
+            for ((ms, frames) in listOf(16 to 1, 50 to 4, 100 to 7, 150 to 10, 280 to 18, 450 to 29)) {
+                while (frame < frames) { mainClock.advanceTimeByFrame(); frame++ }
+                save("window_${name}_${ms}ms")
             }
         }
     }

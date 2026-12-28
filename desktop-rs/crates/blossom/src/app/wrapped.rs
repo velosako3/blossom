@@ -113,7 +113,7 @@ impl App {
     pub(super) fn story_page(&self, colors: &Colors) -> Option<View<Message>> {
         let told = self.told.as_ref()?;
         let title_bar = !self.system_title_bar;
-        Some(screen(&told.story, page_size(self.size, title_bar, self.panel.is_some()), self.audible().then_some(told.muted), colors))
+        Some(screen(&told.story, page_size(self.size, title_bar, self.side_width()), self.audible().then_some(told.muted), colors))
     }
 
     pub(super) fn story_step(&mut self, step: Step) {
