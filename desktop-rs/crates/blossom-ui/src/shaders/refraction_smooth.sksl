@@ -1,0 +1,79 @@
+/*
+   Copyright 2025 Kyant
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+ */
+// From io.github.kyant0:backdrop 2.0.1, internal/Shaders.kt.
+// Modified for blossom, 2026: for a content without detail. The seven samples of the dispersion lie on one line, along
+// which such a content changes evenly, so three are taken and the others put together from them.
+
+uniform shader content;
+
+uniform float2 size;
+uniform float2 offset;
+uniform float4 cornerRadii;
+uniform float refractionHeight;
+uniform float refractionAmount;
+uniform float depthEffect;
+uniform float chromaticAberration;
+
+$RoundedRectSDF
+
+float circleMap(float x) {
+    return 1.0 - sqrt(1.0 - x * x);
+}
+
+// Nothing to the right of the panel or below it, where the layer that Compose's lens looks at is empty on a graphics
+// card; to the left and above, its edge goes on. The lens reaches further than the smallest round buttons are wide,
+// which gives those a coloured rim on one side.
+half within(float2 at) {
+    return at.x <= size.x && at.y <= size.y ? 1.0 : 0.0;
+}
+
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float2 centeredCoord = (coord + offset) - halfSize;
+    float radius = radiusAt(coord, cornerRadii);
+
+    float sd = min(sdRoundedRect(centeredCoord, halfSize, radius), 0.0);
+    float2 refractedCoord = coord;
+    float2 dispersedCoord = float2(0.0);
+    if (-sd < refractionHeight) {
+        float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
+        float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+        float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * normalize(centeredCoord));
+        refractedCoord = coord + d * grad;
+        dispersedCoord = d * grad * chromaticAberration * ((centeredCoord.x * centeredCoord.y) / (halfSize.x * halfSize.y));
+    }
+
+    half3 middle = content.eval(refractedCoord).rgb;
+    half3 ahead = content.eval(refractedCoord + dispersedCoord).rgb - middle;
+    half3 behind = content.eval(refractedCoord - dispersedCoord).rgb - middle;
+
+    half3 red = half3(within(refractedCoord + dispersedCoord), within(refractedCoord + dispersedCoord * (2.0 / 3.0)), within(refractedCoord + dispersedCoord * (1.0 / 3.0)));
+    half green = within(refractedCoord);
+    half3 blue = half3(within(refractedCoord - dispersedCoord * (1.0 / 3.0)), within(refractedCoord - dispersedCoord * (2.0 / 3.0)), within(refractedCoord - dispersedCoord));
+    // How much each channel takes from red, orange and yellow, from green, and from cyan, blue and purple.
+    const half3 steps = half3(1.0, 2.0 / 3.0, 1.0 / 3.0);
+    half3 r = red / 3.5;
+    half3 g = half3(0.0, red.y / 7.0, red.z / 3.5);
+    half3 b = blue / 3.0;
+    half purple = blue.z / 7.0;
+    half cyan = blue.x / 3.5;
+    half4 color;
+    color.r = middle.r * (r.x + r.y + r.z + purple) + ahead.r * dot(r, steps) + behind.r * purple;
+    color.g = middle.g * (g.y + g.z + green / 3.5 + cyan) + ahead.g * dot(g, steps) + behind.g * cyan / 3.0;
+    color.b = middle.b * (b.x + b.y + b.z) + behind.b * dot(b, steps.zyx);
+    color.a = (red.x + red.y + red.z + green + blue.x + blue.y + blue.z) / 7.0;
+    return color;
+}

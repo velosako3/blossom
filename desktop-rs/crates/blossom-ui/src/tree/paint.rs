@@ -2,12 +2,12 @@
 //! Drawing the elements, with the calls Compose makes for the same modifiers.
 
 use skia_safe::utils::shadow_utils;
-use skia_safe::{BlendMode, BlurStyle, Canvas, Image, ImageInfo, M44, MaskFilter, Paint, Path, Point3, RRect, Rect, paint};
+use skia_safe::{BlurStyle, Canvas, M44, MaskFilter, Paint, Path, Point3, RRect, Rect, Shader, paint};
 
 use super::marquee::Marquee;
 use super::{Element, FindImage, Place, THUMB, Tree};
-use crate::glass::{Quality, on_whole_pixels, rounded, sigma};
-use crate::text::surface_props;
+use crate::background::Painted;
+use crate::glass::{Behind, hand_back, rounded, sigma};
 use crate::painter::{draw_artwork, draw_bars, draw_material_slider, draw_slider, draw_squares, draw_switch, switch_thumb};
 use crate::motion::{Animated, Easing, NANOS_PER_MS};
 use crate::color::Rgba;
@@ -16,29 +16,35 @@ use crate::view::{Elevation, How, Kind, Shadow, Slider};
 /// `Modifier.verticalScroll` and the lazy lists cut rows off above and below, and this many dp to the sides.
 const SIDE_ROOM: f32 = 30.0;
 
+/// A layer of more pixels than this is worth the while to use twice in a frame.
+const LARGE: f32 = 512.0 * 512.0;
+
 struct Scene<'a, M> {
     background: &'a dyn Fn(&Canvas),
+    /// The background as glass with nothing else behind it shows it. Only on a graphics card.
+    smooth: Option<&'a Shader>,
     image: FindImage<'a>,
     /// What floating glass bends, with the place of its parent.
     page: Option<(&'a Element<M>, Place)>,
 }
 
 impl<M: Clone> Tree<M> {
-    /// Draws what [`Tree::frame`] left. `background` fills the window, `image` finds a cover that has loaded.
-    pub fn draw(&self, canvas: &Canvas, background: &dyn Fn(&Canvas), image: FindImage) {
-        let kept = self.keep_background(canvas, background);
-        let background = |canvas: &Canvas| match kept.as_ref().filter(|_| on_whole_pixels(canvas)) {
-            Some(picture) => {
-                let mut copy = Paint::default();
-                copy.set_blend_mode(BlendMode::Src);
-                canvas.draw_image(picture, (0, 0), Some(&copy));
-            }
-            None => background(canvas),
-        };
+    /// Draws what [`Tree::frame`] left on the app's own background. `image` finds a cover that has loaded.
+    pub fn draw(&self, canvas: &Canvas, background: &Painted, image: FindImage) {
+        let smooth = canvas.recording_context().map(|_| background.smooth());
+        self.draw_scene(canvas, &|canvas| background.draw(canvas), smooth.as_ref(), image);
+    }
+
+    /// The same on anything else: `background` fills the window.
+    pub fn draw_over(&self, canvas: &Canvas, background: &dyn Fn(&Canvas), image: FindImage) {
+        self.draw_scene(canvas, background, None, image);
+    }
+
+    fn draw_scene(&self, canvas: &Canvas, background: &dyn Fn(&Canvas), smooth: Option<&Shader>, image: FindImage) {
         background(canvas);
         let Some(root) = &self.root else { return };
         let page = self.page(root, Place::default());
-        let scene = Scene { background: &background, image, page };
+        let scene = Scene { background, smooth, image, page };
         self.draw_element(canvas, root, Place::default(), &scene);
         for ghost in self.ghosts.iter().filter(|ghost| !self.alive.contains(&ghost.within)) {
             canvas.save();
@@ -63,31 +69,11 @@ impl<M: Clone> Tree<M> {
 
     /// Lets go of the pictures kept from frame to frame, for a window that isn't seen for a while.
     pub fn rest(&self) {
-        self.background.take();
         self.visit(&mut |element, _| {
             if let Some(glass) = &element.glass {
                 glass.rest();
             }
         });
-    }
-
-    /// The background as a picture, if there is glass to show it more than once. Drawing it takes seven passes over its
-    /// whole area, copying it one.
-    fn keep_background(&self, canvas: &Canvas, background: &dyn Fn(&Canvas)) -> Option<Image> {
-        let mut kept = self.background.borrow_mut();
-        let mut has_glass = false;
-        self.visit(&mut |element, _| has_glass |= element.glass.is_some());
-        if self.theme.quality == Quality::Off || !has_glass || !on_whole_pixels(canvas) {
-            *kept = None;
-            return None;
-        }
-        let size = (self.size.0.ceil() as i32, self.size.1.ceil() as i32);
-        if kept.as_ref().is_none_or(|kept| (kept.width(), kept.height()) != size) {
-            *kept = canvas.new_surface(&ImageInfo::new_n32_premul(size, None), Some(&surface_props()));
-        }
-        let surface = kept.as_mut()?;
-        background(surface.canvas());
-        Some(surface.image_snapshot())
     }
 
     fn draw_element(&self, canvas: &Canvas, element: &Element<M>, parent: Place, scene: &Scene<M>) {
@@ -134,17 +120,19 @@ impl<M: Clone> Tree<M> {
         }
         match (&element.glass, look.glass) {
             (Some(glass), Some(panel)) => {
+                let page = scene.page.filter(|_| panel.floating);
                 let backdrop = |c: &Canvas| {
                     (scene.background)(c);
-                    if let Some((page, parent)) = scene.page.filter(|_| panel.floating) {
+                    if let Some((page, parent)) = page {
                         c.save();
                         c.translate((parent.x, parent.y));
                         // Within its own backdrop the page has nothing floating over it.
-                        self.draw_element(c, page, parent, &Scene { background: scene.background, image: scene.image, page: None });
+                        self.draw_element(c, page, parent, &Scene { page: None, ..*scene });
                         c.restore();
                     }
                 };
-                glass.draw(canvas, (place.x, place.y), &backdrop, &|c| self.draw_content(c, element, place, scene));
+                let behind = scene.smooth.filter(|_| page.is_none()).map_or(Behind::Any(&backdrop), Behind::Smooth);
+                glass.draw(canvas, (place.x, place.y), behind, &|c| self.draw_content(c, element, place, scene));
             }
             _ if look.radius.is_some() => {
                 canvas.save();
@@ -156,6 +144,10 @@ impl<M: Clone> Tree<M> {
         }
         if alpha < 1.0 {
             canvas.restore();
+            // Pages fade over each other, each on a layer as large as the page: the second takes over the first's.
+            if w * h > LARGE {
+                hand_back(canvas);
+            }
         }
         canvas.restore();
     }

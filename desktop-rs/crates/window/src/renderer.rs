@@ -25,9 +25,10 @@ const GL_RGBA8: u32 = 0x8058;
 const GLYPH_ATLAS: usize = 2 * 1024 * 1024;
 const MB: usize = 1024 * 1024;
 /// What a frame has not used for this long is let go.
-const UNUSED: Duration = Duration::from_secs(5);
+const UNUSED: Duration = Duration::from_secs(2);
 
-/// The most Skia may keep on the graphics card for a window of this size: about 37 MB are in use at 1920x1080. Too little is
+/// The most Skia may keep on the graphics card for a window of this size: about 11 MB are in use at 1920x1080, and
+/// 30 while pages fade over each other. Too little is
 /// far worse than too much. A cache that can't hold a frame makes every texture anew in every frame, and the driver keeps
 /// tens of megabytes of main memory for those it has yet to delete.
 fn cache_limit(size: PhysicalSize<u32>) -> usize {

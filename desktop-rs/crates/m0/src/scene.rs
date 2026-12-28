@@ -59,7 +59,7 @@ impl Scene {
     /// Draws one frame. `image` finds a loaded cover by its address and size.
     pub fn draw(&self, canvas: &Canvas, phase: f32, image: &dyn Fn(&Rc<str>, i32) -> Option<Image>) {
         let theme = self.tree.theme();
-        self.tree.draw(canvas, &|c| self.background.draw(c, self.tree.size(), &theme.palette, theme.colors.is_dark, phase), image);
+        self.tree.draw(canvas, &self.background.at(self.tree.size(), &theme.palette, theme.colors.is_dark, phase), image);
     }
 }
 

@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// `BlossomBackground` in one pass: the base, four blobs, the vignette and the grain, each over what is below it.
+
+uniform shader grain;
+
+uniform float3 base;
+// Where each blob's middle is, its radius and how strong it is there. It fades out evenly towards the edge.
+uniform float4 blob[4];
+uniform float3 color[4];
+// The same for the vignette, which is black and gets stronger towards the edge.
+uniform float4 vignette;
+// How much of the grain shows, and the grey that stands in for it: below 0, the grain itself is taken.
+uniform float2 noise;
+
+// Compose draws one of these after the other, and each leaves whole steps of 1/255 in the picture.
+float3 kept(float3 c) {
+    return floor(c * 255.0 + 0.5) / 255.0;
+}
+
+half4 main(float2 at) {
+    float3 c = kept(base);
+    for (int i = 0; i < 4; i++) {
+        float share = blob[i].w * saturate(1.0 - distance(at, blob[i].xy) / blob[i].z);
+        c = kept(mix(c, color[i], share));
+    }
+    c = kept(c * (1.0 - vignette.w * saturate(distance(at, vignette.xy) / vignette.z)));
+    float grey = noise.y < 0.0 ? grain.eval(at).r : noise.y;
+    return half4(half3(mix(c, float3(grey), noise.x)), 1.0);
+}

@@ -6,7 +6,7 @@ use std::cell::{OnceCell, RefCell};
 
 use skia_safe::canvas::SaveLayerRec;
 use skia_safe::runtime_effect::{RuntimeEffect, RuntimeShaderBuilder};
-use skia_safe::{BlendMode, BlurStyle, Canvas, Image, ImageFilter, ImageInfo, MaskFilter, Paint, PaintStyle, RRect, Rect, Shader, TileMode, color_filters, image_filters};
+use skia_safe::{BlendMode, BlurStyle, Canvas, ClipOp, Data, Image, ImageFilter, ImageInfo, MaskFilter, Matrix, Paint, PaintStyle, RRect, Rect, Shader, TileMode, color_filters, image_filters};
 
 use crate::color::{Rgba, required_scrim_alpha};
 use crate::text::surface_props;
@@ -29,7 +29,32 @@ const HAIRLINE_ALPHA: f32 = 0.12;
 
 const SDF: &str = include_str!("shaders/rounded_rect_sdf.sksl");
 const REFRACTION: &str = include_str!("shaders/refraction_dispersion.sksl");
+const REFRACTION_SMOOTH: &str = include_str!("shaders/refraction_smooth.sksl");
 const HIGHLIGHT: &str = include_str!("shaders/highlight.sksl");
+
+/// The values of a shader that looks at another one, which Skia's own builder can't be given here.
+pub(crate) struct Uniforms<'a> {
+    effect: &'a RuntimeEffect,
+    bytes: Vec<u8>,
+}
+
+impl<'a> Uniforms<'a> {
+    pub(crate) fn new(effect: &'a RuntimeEffect) -> Self {
+        Self { effect, bytes: vec![0; effect.uniform_size()] }
+    }
+
+    pub(crate) fn set(&mut self, name: &str, values: &[f32]) {
+        let uniform = self.effect.find_uniform(name).unwrap_or_else(|| panic!("no uniform {name}"));
+        assert_eq!(uniform.size_in_bytes(), size_of_val(values), "{name}");
+        for (bytes, value) in self.bytes[uniform.offset()..].as_chunks_mut().0.iter_mut().zip(values) {
+            *bytes = value.to_ne_bytes();
+        }
+    }
+
+    pub(crate) fn shader(&self, seen: Shader) -> Shader {
+        self.effect.make_shader(Data::new_copy(&self.bytes), &[seen.into()], None).expect("shader")
+    }
+}
 
 fn effect(body: &str) -> RuntimeEffect {
     RuntimeEffect::make_for_shader(body.replace("$RoundedRectSDF", SDF), None).unwrap_or_else(|e| panic!("glass shader: {e}"))
@@ -37,6 +62,7 @@ fn effect(body: &str) -> RuntimeEffect {
 
 thread_local! {
     static REFRACTION_EFFECT: OnceCell<RuntimeEffect> = const { OnceCell::new() };
+    static REFRACTION_SMOOTH_EFFECT: OnceCell<RuntimeEffect> = const { OnceCell::new() };
     static HIGHLIGHT_EFFECT: OnceCell<RuntimeEffect> = const { OnceCell::new() };
 }
 
@@ -55,6 +81,14 @@ pub fn tint_alpha(quality: Quality, dark: bool, tint: Rgba, text: Rgba, dominant
     spec.max(required_scrim_alpha(text, dominant, tint.with_alpha(1.0), 4.5)).min(spec.max(cap))
 }
 
+/// What a panel shows, in the window's coordinates.
+#[derive(Clone, Copy)]
+pub enum Behind<'a> {
+    /// Without any detail that blurring would take away.
+    Smooth(&'a Shader),
+    Any(&'a dyn Fn(&Canvas)),
+}
+
 /// One glass panel. Filters and shaders are built once per size and reused every frame.
 pub struct Glass {
     /// In pixels.
@@ -71,8 +105,7 @@ pub struct Glass {
     backdrop: Paint,
     highlight: Paint,
     shadow: Paint,
-    /// The shadow and the highlight as drawn: they stay the same from frame to frame.
-    drawn_shadow: RefCell<Option<Image>>,
+    /// The highlight as drawn: it stays the same from frame to frame. Only how much of its white shows is kept.
     drawn_highlight: RefCell<Option<Image>>,
 }
 
@@ -94,7 +127,6 @@ impl Glass {
             backdrop: Paint::default(),
             highlight: Paint::default(),
             shadow: Paint::default(),
-            drawn_shadow: RefCell::default(),
             drawn_highlight: RefCell::default(),
         };
         glass.shadow = glass.shadow_paint();
@@ -121,20 +153,23 @@ impl Glass {
         if !lensed {
             return (blurred, blur);
         }
-        let height = LENS_HEIGHT * self.scale;
-        let padding = (blur - height).max(0.0);
+        let padding = (blur - LENS_HEIGHT * self.scale).max(0.0);
         let mut shader = RuntimeShaderBuilder::new(REFRACTION_EFFECT.with(|e| e.get_or_init(|| effect(REFRACTION)).clone()));
-        let mut set = |name: &str, v: &[f32]| shader.set_uniform_float(name, v).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        self.lens(padding, &mut |name, v| shader.set_uniform_float(name, v).unwrap_or_else(|e| panic!("{name}: {e:?}")));
+        let lens = image_filters::runtime_shader(&shader, "content", None).expect("lens");
+        (image_filters::compose(lens, blurred).expect("glass filter"), padding)
+    }
+
+    /// The values of the lens shader.
+    fn lens(&self, padding: f32, set: &mut dyn FnMut(&str, &[f32])) {
         set("size", &[self.size.0, self.size.1]);
         set("offset", &[-padding, -padding]);
         let bottom = if self.top_only { 0.0 } else { self.radius };
         set("cornerRadii", &[self.radius, self.radius, bottom, bottom]);
-        set("refractionHeight", &[height]);
+        set("refractionHeight", &[LENS_HEIGHT * self.scale]);
         set("refractionAmount", &[-LENS_AMOUNT * self.scale]);
         set("depthEffect", &[1.0]);
         set("chromaticAberration", &[1.0]);
-        let lens = image_filters::runtime_shader(&shader, "content", None).expect("lens");
-        (image_filters::compose(lens, blurred).expect("glass filter"), padding)
     }
 
     /// `Highlight.Default`: a half-dp rim lit from 45 degrees.
@@ -168,57 +203,71 @@ impl Glass {
         paint
     }
 
-    /// Lets go of the pictures, which the next frame makes again.
+    /// Lets go of the picture, which the next frame makes again.
     pub(crate) fn rest(&self) {
-        self.drawn_shadow.take();
         self.drawn_highlight.take();
     }
 
-    /// Draws the panel at the canvas's origin, which lies at `place` in the window. `backdrop` draws what is behind it
-    /// in the window's coordinates; `content` draws what is on it.
-    pub fn draw(&self, canvas: &Canvas, place: (f32, f32), backdrop: &dyn Fn(&Canvas), content: &dyn Fn(&Canvas)) {
+    /// Draws the panel at the canvas's origin, which lies at `place` in the window. `content` draws what is on it.
+    pub fn draw(&self, canvas: &Canvas, place: (f32, f32), behind: Behind, content: &dyn Fn(&Canvas)) {
         if self.quality == Quality::Off {
             self.draw_solid(canvas, content);
         } else {
             self.draw_shadow(canvas);
-            self.draw_body(canvas, place, backdrop, content);
-            hand_back(canvas);
+            if let Behind::Smooth(shader) = behind {
+                self.draw_behind(canvas, place, shader);
+            }
+            canvas.save();
+            canvas.clip_rrect(self.shape, None, true);
+            if let Behind::Any(backdrop) = behind {
+                self.draw_backdrop(canvas, place, backdrop);
+            }
+            self.draw_tint(canvas);
+            content(canvas);
+            canvas.restore();
             self.draw_highlight(canvas);
         }
     }
 
-    /// The shadow, with the panel's own area cut out so it never darkens the glass.
+    /// The shadow, with the panel's own area left out so it never darkens the glass.
     fn draw_shadow(&self, canvas: &Canvas) {
         let radius = SHADOW_RADIUS * self.scale;
         let offset = radius / 6.0;
+        canvas.save();
+        // As far as Compose's layer for it reaches.
         let bounds = Rect::from_wh((self.size.0 + radius * 4.0).ceil(), (self.size.1 + radius * 4.0 + offset).ceil());
-        layer(canvas, &self.drawn_shadow, bounds, radius * 2.0, &Paint::default(), &|canvas| {
-            let mut clear = Paint::default();
-            clear.set_anti_alias(true).set_blend_mode(BlendMode::Clear);
-            canvas.translate((radius * 2.0, radius * 2.0 + offset));
-            canvas.draw_rrect(self.shape, &self.shadow);
-            canvas.translate((0.0, -offset));
-            canvas.draw_rrect(self.shape, &clear);
-        });
+        canvas.clip_rect(bounds.with_offset((-radius * 2.0, -radius * 2.0)), None, false);
+        canvas.clip_rrect(self.shape, ClipOp::Difference, true);
+        canvas.translate((0.0, offset));
+        canvas.draw_rrect(self.shape, &self.shadow);
+        canvas.restore();
     }
 
-    fn draw_body(&self, canvas: &Canvas, place: (f32, f32), backdrop: &dyn Fn(&Canvas), content: &dyn Fn(&Canvas)) {
+    /// What blurring wouldn't change is seen through the lens as it is: in one pass, and without a texture for each step.
+    fn draw_behind(&self, canvas: &Canvas, place: (f32, f32), behind: &Shader) {
+        let behind = behind.with_local_matrix(&Matrix::translate((-place.0, -place.1))).with_color_filter(vibrancy());
+        let mut paint = Paint::default();
+        if self.quality == Quality::Full {
+            let effect = REFRACTION_SMOOTH_EFFECT.with(|e| e.get_or_init(|| effect(REFRACTION_SMOOTH)).clone());
+            let mut lens = Uniforms::new(&effect);
+            self.lens(0.0, &mut |name, v| lens.set(name, v));
+            paint.set_shader(lens.shader(behind));
+        } else {
+            paint.set_shader(behind);
+        }
+        paint.set_anti_alias(true);
+        canvas.draw_rrect(self.shape, &paint);
+    }
+
+    fn draw_backdrop(&self, canvas: &Canvas, place: (f32, f32), backdrop: &dyn Fn(&Canvas)) {
         let (w, h) = (self.size.0, self.size.1);
         let pad = self.padding.trunc();
-        canvas.save();
-        canvas.clip_rrect(self.shape, None, true);
-        canvas.save_layer(&SaveLayerRec::default().bounds(&Rect::from_wh(w, h)));
-
+        hand_back(canvas);
         canvas.save();
         canvas.translate((-pad, -pad));
         canvas.save_layer(&SaveLayerRec::default().bounds(&Rect::from_wh(w.trunc() + pad * 2.0, h.trunc() + pad * 2.0)).paint(&self.backdrop));
         canvas.translate((self.padding - place.0, self.padding - place.1));
         backdrop(canvas);
-        canvas.restore();
-        canvas.restore();
-
-        self.draw_tint(canvas);
-        content(canvas);
         canvas.restore();
         canvas.restore();
     }
@@ -232,7 +281,7 @@ impl Glass {
     fn draw_highlight(&self, canvas: &Canvas) {
         let bounds = Rect::from_wh(self.size.0.ceil() + 2.0, self.size.1.ceil() + 2.0);
         let mut plus = Paint::default();
-        plus.set_blend_mode(BlendMode::Plus);
+        plus.set_color(Rgba::WHITE.skia()).set_blend_mode(BlendMode::Plus);
         layer(canvas, &self.drawn_highlight, bounds, 1.0, &plus, &|canvas| {
             canvas.translate((1.0, 1.0));
             canvas.clip_rrect(self.shape, None, true);
@@ -271,7 +320,7 @@ pub(crate) fn on_whole_pixels(canvas: &Canvas) -> bool {
     at.is_translate() && at.translate_x().fract() == 0.0 && at.translate_y().fract() == 0.0
 }
 
-/// What `draw` leaves on a layer that starts `outset` above and to the left of the origin. The layer is kept in `drawn`
+/// What `draw` leaves, all of it in white, on a layer that starts `outset` above and to the left of the origin. The layer is kept in `drawn`
 /// for as long as it lies on whole pixels; under a button being pressed or a sheet sliding in it is drawn anew.
 fn layer(canvas: &Canvas, drawn: &RefCell<Option<Image>>, bounds: Rect, outset: f32, paint: &Paint, draw: &dyn Fn(&Canvas)) {
     canvas.save();
@@ -279,7 +328,7 @@ fn layer(canvas: &Canvas, drawn: &RefCell<Option<Image>>, bounds: Rect, outset: 
     let whole = on_whole_pixels(canvas);
     let mut drawn = drawn.borrow_mut();
     if whole && drawn.is_none() {
-        let info = ImageInfo::new_n32_premul((bounds.width() as i32, bounds.height() as i32), None);
+        let info = ImageInfo::new_a8((bounds.width() as i32, bounds.height() as i32));
         *drawn = canvas.new_surface(&info, Some(&surface_props())).map(|mut surface| {
             draw(surface.canvas());
             surface.image_snapshot()
@@ -302,9 +351,8 @@ pub(crate) fn rounded(rect: Rect, radius: f32, top_only: bool) -> RRect {
     RRect::new_rect_radii(rect, &[(radius, radius).into(), (radius, radius).into(), (bottom, bottom).into(), (bottom, bottom).into()])
 }
 
-/// Until Skia is told to draw, every layer holds a texture of its own. After that the next layers take those over, which
-/// takes the layers of the home page from 35 MB to 22 at 1920x1080.
-fn hand_back(canvas: &Canvas) {
+/// Until Skia is told to draw, every layer holds a texture of its own. After that the next ones take those over.
+pub(crate) fn hand_back(canvas: &Canvas) {
     if let Some(mut skia) = canvas.direct_context() {
         // Without sending it off: that is a call into the graphics driver's kernel part, and once per frame will do.
         skia.flush(None);

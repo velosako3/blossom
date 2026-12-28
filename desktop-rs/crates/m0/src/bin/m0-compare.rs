@@ -42,7 +42,7 @@ use blossom_sync::{BackendConfig, BackendKind, Row};
 use blossom_ui::background::{Background, STILL_PHASE, phase_at};
 use blossom_ui::color::Rgba;
 use blossom_ui::components::{IconButton, button, chip, material_slider, media_card, media_row, sidebar_item, slider};
-use blossom_ui::glass::{Glass, Quality, tint_alpha};
+use blossom_ui::glass::{Behind, Glass, Quality, tint_alpha};
 use blossom_ui::text::{TITLE_MEDIUM, surface_props};
 use blossom_ui::icons;
 use blossom_ui::motion::{Animated, Easing, FAST_MS, STANDARD_MS, Spec};
@@ -107,7 +107,7 @@ fn glass_scene(quality: Quality, dark: bool) -> Image {
         ] {
             canvas.save();
             canvas.translate((x, y));
-            Glass::new((w, h), radius, false, 1.0, quality, tint).draw(canvas, (x, y), &|c| busy_shapes(c, size), &|_| {});
+            Glass::new((w, h), radius, false, 1.0, quality, tint).draw(canvas, (x, y), Behind::Any(&|c| busy_shapes(c, size)), &|_| {});
             canvas.restore();
         }
     })
@@ -192,7 +192,7 @@ fn check_controls(report: &mut Report) {
         tree.frame(0);
         // What the pointer did shows from the next frame on; at 0 ms the window still has the last one.
         let mut check = |tree: &Tree<Used>, ms| {
-            let image = render((640, 460), |c| tree.draw(c, &|c| busy_shapes(c, size), &|_, _| None));
+            let image = render((640, 460), |c| tree.draw_over(c, &|c| busy_shapes(c, size), &|_, _| None));
             report.check(&format!("control_{name}_{ms}ms"), &image);
         };
         check(&tree, 0);
@@ -227,7 +227,7 @@ fn check_ripples(report: &mut Report) {
         tree.frame(0);
         tree
     };
-    let mut check = |tree: &Tree<()>, name: String| report.check(&name, &render((460, 160), |c| tree.draw(c, &|c| busy_shapes(c, size), &|_, _| None)));
+    let mut check = |tree: &Tree<()>, name: String| report.check(&name, &render((460, 160), |c| tree.draw_over(c, &|c| busy_shapes(c, size), &|_, _| None)));
     for name in ["hover", "press", "click"] {
         let mut tree = start();
         tree.pointer_moved(100.0, 60.0);
@@ -291,7 +291,7 @@ fn check_window(report: &mut Report) {
                 tree.show(view(page, panel(to), width.value()));
                 tree.frame(frame * FRAME_NANOS);
             }
-            report.check(&format!("window_{name}_{ms}ms"), &render((1_000, 640), |c| tree.draw(c, &|c| busy_shapes(c, size), &|_, _| None)));
+            report.check(&format!("window_{name}_{ms}ms"), &render((1_000, 640), |c| tree.draw_over(c, &|c| busy_shapes(c, size), &|_, _| None)));
         }
     }
 }
@@ -312,7 +312,7 @@ fn check_sliders(report: &mut Report) {
         tree.pointer_down();
         tree.pointer_moved(90.0, 92.0);
         tree.frame(FRAME_NANOS);
-        let image = render((400, 420), |c| tree.draw(c, &|c| _ = c.clear(colors.background.skia()), &|_, _| None));
+        let image = render((400, 420), |c| tree.draw_over(c, &|c| _ = c.clear(colors.background.skia()), &|_, _| None));
         report.check(&format!("sliders_{}", theme(dark)), &image);
     }
 }
@@ -337,7 +337,7 @@ fn check_page(report: &mut Report, name: &str, (w, h): (i32, i32), view: View<Me
         // Whatever faded in under the pointer fades out again.
         (120..240i64).for_each(|frame| _ = tree.frame(frame * FRAME_NANOS));
     }
-    let image = render((w, h), |c| tree.draw(c, &|c| busy_shapes(c, size), &|_, _| None));
+    let image = render((w, h), |c| tree.draw_over(c, &|c| busy_shapes(c, size), &|_, _| None));
     report.check(&format!("page_{name}"), &image);
 }
 
@@ -639,7 +639,7 @@ fn check_sung(report: &mut Report, folder: &Path, name: &str, scene: Sung, momen
     for (ms, frames) in moments {
         advance(&mut tree, frames - done);
         done = *frames;
-        let image = render((412, 760), |c| tree.draw(c, &|c| _ = c.clear(Rgba::argb(0xFF4A2A5E).skia()), &|_, _| None));
+        let image = render((412, 760), |c| tree.draw_over(c, &|c| _ = c.clear(Rgba::argb(0xFF4A2A5E).skia()), &|_, _| None));
         let name = if moments.len() > 1 { format!("lyrics_{name}_{ms}ms") } else { format!("lyrics_{name}") };
         report.check(&name, &image);
     }
@@ -740,7 +740,7 @@ fn check_backgrounds(report: &mut Report) {
     let background = Background::new();
     for dark in [true, false] {
         for ms in [0, 48, 96, 144, 288, 448, 5_008, 12_336, 19_984] {
-            let image = render((1280, 720), |c| background.draw(c, (1280.0, 720.0), &DEFAULT_PALETTE, dark, phase_at(ms as f64)));
+            let image = render((1280, 720), |c| background.at((1280.0, 720.0), &DEFAULT_PALETTE, dark, phase_at(ms as f64)).draw(c));
             report.check(&format!("background_{}_{ms}ms", theme(dark)), &image);
         }
     }

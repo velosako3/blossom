@@ -17,7 +17,7 @@ The first build froze on exit on that computer. The freeze matches one reproduce
 past the OpenGL context, and Skia waits in `while (glGetError() != 0)` for a driver that reports the missing context as an
 error. `Gl` now releases everything first.
 
-**The app itself is `crates/blossom`, installed as "blossom preview" beside the Kotlin app.** Version 0.5.0 has every
+**The app itself is `crates/blossom`, installed as "blossom preview" beside the Kotlin app.** Version 0.5.1 has every
 screen and feature of the Kotlin desktop app that could be found in its source, except what "Not in it" below names:
 
 - **Library** (`crates/library`): the Kotlin app's SQLite format, everything as operations in a log. The first start copies
@@ -41,9 +41,9 @@ screen and feature of the Kotlin desktop app that could be found in its source, 
 
 Nothing is drawn while the window is minimised or wholly covered, and after ten seconds of that Skia's caches are emptied.
 
-**The real app was just over the limit of 80 MB when it was last measured on real hardware: the user read 84 MB and 1.5 % of
-the processor in Task Manager for 0.4.0** (0.3.1 had 110 idle and 120 playing). 0.5.0 has not been measured there. See
-"Memory of the real app".
+**The real app is over the limit of 80 MB. The user read 140 to 180 MB in Task Manager for 0.5.0**, after 84 MB and 1.5 % of
+the processor for 0.4.0 (0.3.1 had 110 idle and 120 playing). 0.5.1 asks the graphics driver for less than half of what
+0.4.0 did, but has not been measured on a graphics card. See "Memory of the real app".
 
 Not in it, or not tried:
 
@@ -73,37 +73,50 @@ Errors go to `blossom.log` in the data folder. `BLOSSOM_DATA_DIR` sets another f
 `BLOSSOM_IMPORT_DIR` names a Kotlin app's folder), `BLOSSOM_LOG=1` prints a line of state every second, and `BLOSSOM_SCRIPT`
 names a file of steps the app goes through by itself (`crates/blossom/src/script.rs`).
 
-Next step: the user's report of `measure.cmd` for 0.5.0, which says whether the five states pass.
+Next step: the user's figure for 0.5.1, with `blossom.log` or the report of `measure.cmd`, which say what the memory is.
 
 ## Memory of the real app
 
 - Found and fixed after 0.3.1: Skia's texture cache was full in every frame, so every frame made its textures anew,
   about 2,700 in 11 seconds; now about 72. Drivers keep freed textures for a while, so this may be a large part of the
   user's figure. **Its effect on a real graphics driver has not been measured.**
-- Skia's cache now settles at 34 to 37 MB at 1920x1080 with a limit of 64 MB; on a graphics card most of that is video memory.
+- **0.5.0 was a regression: 140 to 180 MB on the user's NVIDIA card.** What 0.4.0 and 0.5.0 ask of OpenGL was compared with
+  `apitrace` on the same home page at 1920x1080. The same 33 programs, but 49.5 MB of textures instead of 30.8: the kept
+  pictures of shadows and rims (10 MB) and the kept background (8 MB). Memory here grew by about as much (22 to 28 MB), the
+  app's own part of it not at all. That this is the whole reason on the user's computer is likely, not proven.
+- **0.5.1 has 13.0 MB of textures on the home page and 14 MB in the full player (0.5.0: 28).** Skia's cache holds 11 MB instead
+  of 54, 39 at most while pages fade instead of 52. Memory here at rest: 175 MB PSS, against 209 for 0.5.0 and 182 for 0.4.0,
+  most of it Mesa's. The main thread's time per frame is 2.7 times shorter than in 0.5.0 (4.8 ms against 12.8 in turn on a
+  busy machine). How:
+  - The background is one shader in one pass (`shaders/background.sksl`) instead of seven, and isn't kept.
+  - Glass that shows only the background, which is all of it except the sidebar and the player bar, looks at that shader
+    through the lens (`refraction_smooth.sksl`) without layers or a blur: blurring the background changes nothing but the
+    grain, whose mean takes its place. The processor-only renderer still takes Compose's way.
+  - The shadow is drawn straight away, the rim is kept with one byte per pixel, and panels have no layer of their own.
+  - Pages that fade over each other use one layer, one after the other; what is unused goes after two seconds, not five.
+  - On a graphics card the result is up to one or two steps of 255 away from Compose's in the background (mean 0.19 of 0.3
+    allowed). All 245 scenes and the six OpenGL windows pass at the same threshold as before.
+- In 0.4.0 Skia's cache settled at 34 to 37 MB at 1920x1080 with a limit of 64 MB.
 - `heaptrack` on the real app, 32 seconds with a search and a song, 1920x1080, OpenGL in software: 137.5 MB of heap at the
   peak, of which **6.1 MB belong to the app and Skia together** and 131.4 MB to Mesa and X11. (A debug build, because only
   that plays a local file; the trace doesn't say when the peak was.) So "rewrite what isn't Rust" would not help: Skia,
   libopus and SQLite are part of those 6 MB. What counts is how much the graphics driver is asked for.
-- After 0.4.0, on the home page at 1920x1080: the shadow and the rim of each glass panel are kept as pictures, Skia is
-  flushed twice instead of six times per frame and panel and no longer asks for errors. 1,830 OpenGL calls and 59 render
+- After 0.4.0, on the home page at 1920x1080: the shadow and the rim of each glass panel were kept as pictures (the
+  shadow no longer is), Skia is flushed twice instead of six times per frame and panel and no longer asks for errors. 1,830 OpenGL calls and 59 render
   passes per frame became 1,488 and 36, and the main thread's time went from 8.2 to 7.0 ms here (a quick measurement with
   software OpenGL). One HTTP client instead of two. **Not measured on a graphics card.**
 - The log says how much memory there was at each step of the start ("with OpenGL", "after the first frame" and so on).
 - `blossom.log` gets a `memory=` line after 20 s, 1, 5, 15 and 30 minutes that says what kind of memory it is.
-- In 0.5.0 the background is drawn once per frame and copied to the glass panels: 1,954 OpenGL calls became 1,622, 173 changes
-  of program 151 and the main thread's 8.37 ms 8.07 (software OpenGL), for 8 MB more of graphics memory at 1080p.
 - In 0.5.0 on Windows the app waits for the desktop's own clock instead of the driver's, if all screens have the same rate.
   The idea is that some drivers spin while they wait, which would show as processor time. **Not measured.**
 - `scripts/measure-app.sh` and `measure-app.ps1` run the real app through all five states. Here, with software OpenGL, which
   doesn't count: 186, 207, 200 and 221 MB PSS for (a) to (d), nearly all Mesa's; first frame 205 to 238 ms warm.
-- State (e) there: 246 MB after 30 minutes, 38 more than in (b). It is no leak: 90 songs in a row and three minutes of one
-  song add nothing, and after (d) the figure stays the same for over five minutes. The first visit to the full player adds
-  about 28 MB and scrolling 1,000 covers about 20. `heaptrack` on the full player's part: 18 MB are Mesa's compiled shaders
-  and their code, 11 MB textures, which a graphics card keeps in its own memory, and about 1 MB everything else. Giving
-  freed memory back after every change of page was tried and changed nothing.
+- State (e) there in 0.5.0: 246 MB after 30 minutes, 38 more than in (b). 90 songs in a row and three minutes of one song
+  add nothing, and after (d) the figure stays the same for over five minutes. The first visit to the full player adds about
+  28 MB and scrolling 1,000 covers about 20: 18 MB of the first are compiled shaders and their code, 11 MB textures. These
+  notes used to put that down to the software driver; the user's figure says that a real one keeps much of it as well.
 - That script found a crash: a playlist's cover without room for its icon ended the app. Fixed, with a test.
-- Ideas if that isn't enough, unmeasured: Direct3D instead of OpenGL, storing Skia's compiled programs (33 are compiled at
+- Ideas if that isn't enough, unmeasured: Direct3D instead of OpenGL, storing Skia's compiled programs (35 are compiled at
   every start), fewer threads. Trimming the working set would lower the figure without needing less, so it isn't done.
 
 ## What M0 is

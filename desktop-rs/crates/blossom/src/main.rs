@@ -299,7 +299,8 @@ impl Main {
             shown.tell_at.get_or_insert(began + TELL);
         }
         let find = |url: &std::rc::Rc<str>, edge: i32| covers.as_ref()?.find(url, edge);
-        renderer.frame(|canvas| tree.draw(canvas, &|c| backdrop.draw(c, tree.size(), theme.colors.is_dark, phase), &find))?;
+        let background = backdrop.at(tree.size(), theme.colors.is_dark, phase);
+        renderer.frame(|canvas| tree.draw(canvas, &background, &find))?;
         tree.drawn();
         self.frames += 1;
         // While the window is moved or was hidden, nothing is drawn; that says nothing about the glass.
@@ -700,7 +701,9 @@ impl ApplicationHandler<Event> for Main {
             let worked = process::worked().unwrap_or_default();
             let (since, before) = std::mem::replace(&mut self.worked, (now, worked));
             let busy = worked.saturating_sub(before).as_secs_f64() / (now - since).as_secs_f64().max(0.001);
-            log::line(&format!("cpu={:.1}% of one core | {} | {}", busy * 100.0, memory::report(), self.app.status()));
+            let (size, (bytes, _)) = self.shown.as_ref().map_or_else(Default::default, |shown| (shown.renderer.window().inner_size(), shown.renderer.gpu_cache()));
+            let window = format!("window={}x{} gpu={}KB", size.width, size.height, bytes / 1024);
+            log::line(&format!("cpu={:.1}% of one core | {} | {window} | {}", busy * 100.0, memory::report(), self.app.status()));
             self.reports += 1;
             report_at = None;
         }

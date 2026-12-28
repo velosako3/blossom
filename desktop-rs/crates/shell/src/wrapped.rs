@@ -95,7 +95,7 @@ impl Widget<Message> for Behind {
     }
 
     fn draw(&self, canvas: &Canvas) {
-        self.backdrop.draw(canvas, self.size, self.dark, self.phase);
+        self.backdrop.at(self.size, self.dark, self.phase).draw(canvas);
         let shade = [0.15, 0.45].map(|alpha| Rgba::BLACK.with_alpha(alpha).skia4f());
         let mut paint = Paint::default();
         paint.set_anti_alias(true).set_shader(shaders::linear_gradient(((0.0, 0.0), (0.0, self.size.1)), &premul_gradient(&shade, None), None));
@@ -546,7 +546,7 @@ pub fn export(shown: &Card, palette: Palette, image: FindImage) -> Option<Vec<u8
     // What pops in is there with the second frame.
     (0..3).for_each(|frame| _ = tree.frame(frame * 1_000 * NANOS_PER_MS));
     let mut surface = surfaces::raster(&ImageInfo::new_n32_premul(size, None), None, Some(&surface_props()))?;
-    tree.draw(surface.canvas(), &|_| {}, image);
+    tree.draw_over(surface.canvas(), &|_| {}, image);
     Some(surface.image_snapshot().encode(None, EncodedImageFormat::PNG, None)?.as_bytes().to_vec())
 }
 

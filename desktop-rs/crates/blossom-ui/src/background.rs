@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `BlossomBackground`: four soft blobs in the artwork's colours drifting on a 20 s loop, a vignette and grain.
+//! `BlossomBackground`: four soft blobs in the artwork's colours drifting on a 20 s loop, a vignette and grain. On a
+//! graphics card a shader draws all of it in one pass, where Compose takes seven; without one, the seven are quicker.
+
+use std::cell::OnceCell;
 
 use skia_safe::gradient::{self, shaders, Colors, Gradient, Interpolation};
+use skia_safe::runtime_effect::RuntimeEffect;
 use skia_safe::{AlphaType, Canvas, ColorType, FilterMode, Image, ImageInfo, MipmapMode, Paint, Point, Rect, SamplingOptions, Shader, TileMode, images};
 
 use crate::color::{Rgba, lerp};
+use crate::glass::Uniforms;
 use crate::motion::{Animated, Easing, Spec};
 use crate::theme::{DEFAULT_PALETTE, Palette};
 
@@ -14,6 +19,8 @@ pub const STILL_PHASE: f32 = 0.18;
 
 /// How the colours change with the artwork.
 const PALETTE_FADE: Spec = Spec::Tween { ms: 600, easing: Easing::FAST_OUT_SLOW_IN };
+
+const GRAIN: f32 = 0.025;
 
 /// Where the loop is after `elapsed_ms`.
 pub fn phase_at(elapsed_ms: f64) -> f32 {
@@ -25,8 +32,95 @@ pub fn premul_gradient<'a>(colors: &'a [skia_safe::Color4f], stops: Option<&'a [
     Gradient::new(Colors::new(colors, stops, TileMode::Clamp, None), interpolation)
 }
 
+thread_local! {
+    static EFFECT: OnceCell<RuntimeEffect> = const { OnceCell::new() };
+}
+
 pub struct Background {
     grain: Shader,
+    /// The mean of the grain, from 0 to 1.
+    grey: f32,
+}
+
+/// The background at one moment, in the window's coordinates.
+pub struct Painted {
+    size: (f32, f32),
+    base: Rgba,
+    blobs: [Blob; 4],
+    /// How dark the corners get.
+    vignette: f32,
+    grain: Shader,
+    /// The mean of the grain, from 0 to 1.
+    grey: f32,
+}
+
+/// A colour that fades out evenly from `alpha` in the middle to nothing at `radius`.
+struct Blob {
+    color: Rgba,
+    alpha: f32,
+    middle: Point,
+    radius: f32,
+}
+
+impl Painted {
+    /// Fills the window.
+    pub fn draw(&self, canvas: &Canvas) {
+        if canvas.recording_context().is_none() {
+            return self.draw_passes(canvas);
+        }
+        canvas.draw_rect(Rect::from_size(self.size), &shaded(Some(self.shader(-1.0)), 1.0));
+    }
+
+    /// What is left of it on a graphics card when it is blurred a little, as under glass: the same without the grain.
+    /// Everything else changes far more slowly than such a blur reaches.
+    pub fn smooth(&self) -> Shader {
+        self.shader(self.grey)
+    }
+
+    fn vignette(&self) -> Blob {
+        let (w, h) = self.size;
+        Blob { color: Rgba::BLACK, alpha: self.vignette, middle: Point::new(w / 2.0, h * 0.45), radius: w.max(h) * 0.8 }
+    }
+
+    fn shader(&self, grey: f32) -> Shader {
+        let rgb = |color: Rgba| [color.red(), color.green(), color.blue()];
+        let place = |blob: &Blob| [blob.middle.x, blob.middle.y, blob.radius, blob.alpha];
+        let effect = EFFECT.with(|e| e.get_or_init(effect).clone());
+        let mut shader = Uniforms::new(&effect);
+        shader.set("base", &rgb(self.base));
+        shader.set("blob", self.blobs.each_ref().map(place).as_flattened());
+        shader.set("color", self.blobs.each_ref().map(|blob| rgb(blob.color)).as_flattened());
+        shader.set("vignette", &place(&self.vignette()));
+        shader.set("noise", &[GRAIN, grey]);
+        shader.shader(self.grain.clone())
+    }
+
+    fn draw_passes(&self, canvas: &Canvas) {
+        let area = Rect::from_size(self.size);
+        canvas.draw_rect(area, &fill(self.base));
+        let radial = |blob: &Blob, colors: &[skia_safe::Color4f], stops: Option<&[f32]>| {
+            let shader = shaders::radial_gradient((blob.middle, blob.radius), &premul_gradient(colors, stops), None);
+            canvas.draw_rect(area, &shaded(shader, 1.0));
+        };
+        for blob in &self.blobs {
+            radial(blob, &[blob.alpha, blob.alpha * 0.5, 0.0].map(|alpha| blob.color.with_alpha(alpha).skia4f()), Some(&[0.0, 0.5, 1.0]));
+        }
+        let vignette = self.vignette();
+        radial(&vignette, &[Rgba::TRANSPARENT, vignette.color.with_alpha(vignette.alpha)].map(Rgba::skia4f), None);
+        canvas.draw_rect(area, &shaded(Some(self.grain.clone()), GRAIN));
+    }
+}
+
+fn fill(color: Rgba) -> Paint {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true).set_color(color.skia());
+    paint
+}
+
+fn shaded(shader: Option<Shader>, alpha: f32) -> Paint {
+    let mut paint = fill(Rgba::BLACK.with_alpha(alpha));
+    paint.set_shader(shader);
+    paint
 }
 
 impl Default for Background {
@@ -38,38 +132,40 @@ impl Default for Background {
 impl Background {
     pub fn new() -> Self {
         let sampling = SamplingOptions::new(FilterMode::Nearest, MipmapMode::None);
-        let grain = grain_tile().to_shader((TileMode::Repeat, TileMode::Repeat), sampling, None).expect("grain shader");
-        Self { grain }
+        let (tile, grey) = grain_tile();
+        let grain = tile.to_shader((TileMode::Repeat, TileMode::Repeat), sampling, None).expect("grain shader");
+        Self { grain, grey }
     }
 
-    /// Fills `size` (from the canvas origin) for the loop at `phase` in 0..1.
-    pub fn draw(&self, canvas: &Canvas, size: (f32, f32), palette: &Palette, dark: bool, phase: f32) {
+    /// For a window of `size` and the loop at `phase` in 0..1.
+    pub fn at(&self, size: (f32, f32), palette: &Palette, dark: bool, phase: f32) -> Painted {
         let (w, h) = size;
-        let area = Rect::from_wh(w, h);
         let Palette { dominant, vibrant, muted, .. } = *palette;
         // Near-black artwork would leave a black void: lift the base towards the muted colour instead.
         let tone = if dominant.red() + dominant.green() + dominant.blue() < 0.12 { lerp(muted, vibrant, 0.3) } else { dominant };
         let base = if dark { lerp(tone, Rgba::BLACK, 0.45) } else { lerp(tone, Rgba::WHITE, 0.72) };
-        canvas.draw_rect(area, &fill(base));
 
         let t = phase * 2.0 * std::f32::consts::PI;
         let strength = if dark { 1.0 } else { 0.7 };
-        let blob = |color: Rgba, alpha: f32, fx: f32, fy: f32, radius: f32| {
-            let colors = [color.with_alpha(alpha).skia4f(), color.with_alpha(alpha * 0.5).skia4f(), color.with_alpha(0.0).skia4f()];
-            let gradient = premul_gradient(&colors, Some(&[0.0, 0.5, 1.0]));
-            let shader = shaders::radial_gradient((Point::new(w * fx, h * fy), w.max(h) * radius), &gradient, None);
-            canvas.draw_rect(area, &shaded(shader, 1.0));
-        };
-        blob(vibrant, strength, 0.22 + 0.14 * t.cos(), 0.20 + 0.12 * t.sin(), 0.55);
-        blob(muted, strength, 0.82 + 0.10 * (t + 1.3).sin(), 0.28 + 0.16 * (t + 0.7).cos(), 0.50);
-        blob(lerp(dominant, vibrant, 0.35), strength, 0.62 + 0.16 * (t + 2.6).cos(), 0.88 + 0.08 * (t + 2.1).sin(), 0.60);
-        blob(lerp(vibrant, muted, 0.5), strength * 0.85, 0.12 + 0.10 * (t + 4.0).sin(), 0.82 + 0.10 * (t + 3.3).cos(), 0.45);
-
-        let colors = [Rgba::TRANSPARENT.skia4f(), Rgba::BLACK.with_alpha(if dark { 0.28 } else { 0.06 }).skia4f()];
-        let vignette = shaders::radial_gradient((Point::new(w / 2.0, h * 0.45), w.max(h) * 0.8), &premul_gradient(&colors, None), None);
-        canvas.draw_rect(area, &shaded(vignette, 1.0));
-        canvas.draw_rect(area, &shaded(Some(self.grain.clone()), 0.025));
+        let blob = |color: Rgba, alpha: f32, fx: f32, fy: f32, radius: f32| Blob { color, alpha, middle: Point::new(w * fx, h * fy), radius: w.max(h) * radius };
+        Painted {
+            size,
+            base,
+            blobs: [
+                blob(vibrant, strength, 0.22 + 0.14 * t.cos(), 0.20 + 0.12 * t.sin(), 0.55),
+                blob(muted, strength, 0.82 + 0.10 * (t + 1.3).sin(), 0.28 + 0.16 * (t + 0.7).cos(), 0.50),
+                blob(lerp(dominant, vibrant, 0.35), strength, 0.62 + 0.16 * (t + 2.6).cos(), 0.88 + 0.08 * (t + 2.1).sin(), 0.60),
+                blob(lerp(vibrant, muted, 0.5), strength * 0.85, 0.12 + 0.10 * (t + 4.0).sin(), 0.82 + 0.10 * (t + 3.3).cos(), 0.45),
+            ],
+            vignette: if dark { 0.28 } else { 0.06 },
+            grain: self.grain.clone(),
+            grey: self.grey,
+        }
     }
+}
+
+fn effect() -> RuntimeEffect {
+    RuntimeEffect::make_for_shader(include_str!("shaders/background.sksl"), None).unwrap_or_else(|e| panic!("background shader: {e}"))
 }
 
 /// The background with its colours, which fade when the artwork changes.
@@ -93,26 +189,15 @@ impl Backdrop {
         self.colors.iter().any(Animated::running)
     }
 
-    pub fn draw(&self, canvas: &Canvas, size: (f32, f32), dark: bool, phase: f32) {
+    pub fn at(&self, size: (f32, f32), dark: bool, phase: f32) -> Painted {
         let [dominant, vibrant, muted] = self.colors.map(|color| color.value());
-        self.painter.draw(canvas, size, &Palette { dominant, vibrant, muted, ..DEFAULT_PALETTE }, dark, phase);
+        self.painter.at(size, &Palette { dominant, vibrant, muted, ..DEFAULT_PALETTE }, dark, phase)
     }
 }
 
-fn fill(color: Rgba) -> Paint {
-    let mut paint = Paint::default();
-    paint.set_anti_alias(true).set_color(color.skia());
-    paint
-}
-
-fn shaded(shader: Option<Shader>, alpha: f32) -> Paint {
-    let mut paint = fill(Rgba::BLACK.with_alpha(alpha));
-    paint.set_shader(shader);
-    paint
-}
-
-/// The 128x128 noise tile of `GlassShaders.grainTile`: `kotlin.random.Random(0x5EED)`, one grey per pixel.
-fn grain_tile() -> Image {
+/// The 128x128 noise tile of `GlassShaders.grainTile`: `kotlin.random.Random(0x5EED)`, one grey per pixel, and
+/// their mean.
+fn grain_tile() -> (Image, f32) {
     const SIZE: usize = 128;
     let mut random = KotlinRandom::new(0x5EED);
     let mut pixels = Vec::with_capacity(SIZE * SIZE * 4);
@@ -122,7 +207,9 @@ fn grain_tile() -> Image {
         pixels.extend_from_slice(&[c.r, c.g, c.b, 255]);
     }
     let info = ImageInfo::new((SIZE as i32, SIZE as i32), ColorType::RGBA8888, AlphaType::Premul, None);
-    images::raster_from_data(&info, skia_safe::Data::new_copy(&pixels), SIZE * 4).expect("grain tile")
+    let grey = pixels.iter().step_by(4).map(|v| f32::from(*v)).sum::<f32>() / (SIZE * SIZE) as f32 / 255.0;
+    let image = images::raster_from_data(&info, skia_safe::Data::new_copy(&pixels), SIZE * 4).expect("grain tile");
+    (image, grey)
 }
 
 /// `kotlin.random.Random(seed: Int)`, a xorwow generator.
