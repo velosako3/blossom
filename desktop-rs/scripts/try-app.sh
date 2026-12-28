@@ -14,6 +14,8 @@ out=$(mktemp -d "$out/run-XXXXXX")
 export HOME=$out BLOSSOM_DATA_DIR=$out/data BLOSSOM_LOG=1 DISPLAY=:93
 export XDG_RUNTIME_DIR=$out/runtime
 mkdir -m 700 "$XDG_RUNTIME_DIR"
+# The welcome of the first start would lie over everything.
+mkdir "$BLOSSOM_DATA_DIR" && echo 'ui.onboarded=true' >"$BLOSSOM_DATA_DIR/preferences.properties"
 started=() tries=0
 stop() { kill "${started[@]}" 2>/dev/null || true; }
 trap stop EXIT

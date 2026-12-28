@@ -125,7 +125,7 @@ impl Fonts {
             .set_font_families(if kind.mono { MONO } else { &[INTER] })
             .set_font_size(size)
             .set_letter_spacing(kind.tracking * size)
-            .set_height(kind.line / kind.size)
+            .set_height(line_height(kind, size))
             .set_height_override(true)
             .set_half_leading(kind.whole)
             .set_font_edging(Edging::AntiAlias)
@@ -159,6 +159,15 @@ impl Fonts {
         let (_, metrics) = Font::from_typeface(face.expect("bundled Inter"), kind.size * scale).metrics();
         (-metrics.ascent, metrics.descent)
     }
+}
+
+/// The height of a line in parts of the font's size. Compose measures it against the letters' own height in whole
+/// pixels where that is less, so that a line of 16 px letters, 19.36 px high, is taller by 0.36/19.
+fn line_height(kind: Type, size: f32) -> f32 {
+    /// From the top to the bottom of Inter's letters, in parts of its size.
+    const INTER_HEIGHT: f32 = (1984.0 + 494.0) / 2048.0;
+    let own = size * INTER_HEIGHT;
+    kind.line / kind.size * if kind.mono { 1.0 } else { (own / own.round()).max(1.0) }
 }
 
 fn font_style(kind: Type) -> FontStyle {
@@ -196,5 +205,26 @@ impl Label {
 
     pub fn draw(&self, canvas: &Canvas, x: f32, y: f32) {
         self.paragraph.paint(canvas, (x + self.shift, y));
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The numbers are what Compose's `TextLayoutResult` says for the same text and width.
+    #[test]
+    fn lines_are_where_compose_has_them() {
+        let fonts = Fonts::new();
+        let words = "Your music from YouTube Music, SoundCloud, untitled and your own files, in one glassy player. No account needed, no ads, nothing tracked.";
+        for (kind, baselines, height) in [
+            (BODY_LARGE, [15.125, 39.125, 63.140625], 67.0),
+            (TITLE_MEDIUM, [15.53125, 37.53125, 60.140625], 64.0),
+            (BODY_MEDIUM, [14.012914, 34.012913, 53.623047], 57.0),
+        ] {
+            let label = fonts.lay_out(words, kind, Rgba::WHITE, 1.0, 464.0, 100, false);
+            let found: Vec<f64> = label.paragraph.get_line_metrics().iter().map(|line| line.baseline).collect();
+            assert!(found.len() == 3 && found.iter().zip(baselines).all(|(a, b)| (a - b).abs() < 0.001), "{kind:?}: {found:?}");
+            assert_eq!(label.height, height, "{kind:?}");
+        }
     }
 }
