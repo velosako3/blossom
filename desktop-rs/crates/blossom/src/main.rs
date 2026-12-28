@@ -149,6 +149,21 @@ fn note_memory(step: &str) {
     }
 }
 
+/// The window as Windows knows it.
+#[cfg(windows)]
+fn handle(window: &Window) -> isize {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match window.window_handle().map(|handle| handle.as_raw()) {
+        Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get(),
+        _ => 0,
+    }
+}
+
+#[cfg(not(windows))]
+fn handle(_: &Window) -> isize {
+    0
+}
+
 fn window_icon() -> Option<Icon> {
     let image = Image::from_encoded(Data::new_copy(include_bytes!("../../../../composeApp/icons/blossom.png")))?;
     let info = ImageInfo::new((64, 64), ColorType::RGBA8888, AlphaType::Unpremul, None);
@@ -232,7 +247,7 @@ impl Main {
         log::line(&format!("first_frame_ms={:.0} {about}", age.as_secs_f64() * 1000.0));
         note_memory("after the first frame");
         // The window can be used; only now touch the network and the sound card.
-        self.app.start(self.data.clone())?;
+        self.app.start(self.data.clone(), handle(&window))?;
         note_memory("with the library and the player");
         Ok(())
     }
@@ -608,6 +623,7 @@ impl ApplicationHandler<Event> for Main {
 
 fn main() -> Result<(), Box<dyn Error>> {
     process::tune_allocator();
+    process::identify();
     let data = files::data_folder();
     if let Some(folder) = &data {
         log::open(folder);

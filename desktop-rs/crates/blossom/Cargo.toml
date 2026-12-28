@@ -12,6 +12,7 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 blossom-audio = { path = "../blossom-audio" }
 blossom-library = { path = "../library" }
 blossom-lyrics = { path = "../lyrics" }
+blossom-media = { path = "../media" }
 blossom-player = { path = "../player" }
 blossom-shell = { path = "../shell" }
 blossom-sources = { path = "../sources" }

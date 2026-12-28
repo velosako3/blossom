@@ -72,6 +72,17 @@ pub fn give_back_memory() {
 #[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"))))]
 pub fn give_back_memory() {}
 
+/// The name the Start menu entry carries too, by which Windows finds blossom's name and icon for its player controls.
+#[cfg(windows)]
+pub fn identify() {
+    use windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    // SAFETY: a constant string that ends in a zero.
+    unsafe { SetCurrentProcessExplicitAppUserModelID(windows_sys::w!("blossom.preview")) };
+}
+
+#[cfg(not(windows))]
+pub fn identify() {}
+
 /// A message box, for a start by double click, which has no console to print to.
 #[cfg(windows)]
 pub fn show_error(title: &str, text: &str) {

@@ -13,8 +13,12 @@
     <ComponentGroup Id="Program">
       <Files Directory="INSTALLFOLDER" Include="app\**" />
       <Component Id="Shortcuts" Directory="INSTALLFOLDER">
-        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="blossom preview" Target="[INSTALLFOLDER]blossom.exe" WorkingDirectory="INSTALLFOLDER" Icon="Blossom" />
-        <Shortcut Id="Desktop" Directory="DesktopFolder" Name="blossom preview" Target="[INSTALLFOLDER]blossom.exe" WorkingDirectory="INSTALLFOLDER" Icon="Blossom" />
+        <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="blossom preview" Target="[INSTALLFOLDER]blossom.exe" WorkingDirectory="INSTALLFOLDER" Icon="Blossom">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="blossom.preview" />
+        </Shortcut>
+        <Shortcut Id="Desktop" Directory="DesktopFolder" Name="blossom preview" Target="[INSTALLFOLDER]blossom.exe" WorkingDirectory="INSTALLFOLDER" Icon="Blossom">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="blossom.preview" />
+        </Shortcut>
         <RegistryValue Root="HKCU" Key="Software\blossom-preview" Name="installed" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>

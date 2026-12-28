@@ -37,6 +37,8 @@ keyboard shortcuts and the colours of the cover. YouTube Music plays as a guest.
   the Kotlin app uses, so it also makes everything about 12 dB quieter when it is on. Differences, on purpose: a
   crossfade keeps the loudness even at every sample instead of setting volumes every 50 ms, and after the sleep timer
   the volume is what it was before instead of 100 %. Heard through PulseAudio in the container; not on a real sound card.
+- Media keys and the system's player controls (`crates/media`): MPRIS on Linux, tried with `gdbus` against the running
+  app; the System Media Transport Controls on Windows, where a test asks Windows what it shows and presses pause.
 - Settings: theme (also following the system), glass, reduced motion, the system's title bar, autoplay, about. Only what
   does something is shown; the other rows come with what they set. The hint under "Glass effects" says Auto steps down
   when the device can't keep up; that needs the frame budget monitor, which is missing, so Auto is FULL.
@@ -49,7 +51,7 @@ keyboard shortcuts and the colours of the cover. YouTube Music plays as a guest.
 Not in it yet: Wrapped, the rest of Settings, Local files, Saved, Import, Unreleased (their pages say they are on their way),
 sign-in, offline songs, sync, Discord, scrobbling, updates. Also missing in what is there: the fade between pages and of
 the error message, the sliding panel, swiping playlist rows away, long titles that scroll in the full player, narrow
-windows (MediumShell), the frame budget monitor, screen readers, and media keys. When
+windows (MediumShell), the frame budget monitor, and screen readers. When
 YouTube refuses the VISIONOS client, there is no second way (NewPipe's) yet.
 
 One deliberate difference: sheets and dialogs lie over everything. In the Kotlin app those of the library are part of
@@ -59,7 +61,7 @@ It keeps its data in `blossom-preview` instead of `blossom` until it can take ov
 there. `BLOSSOM_DATA_DIR` sets another folder (nothing is copied into it unless `BLOSSOM_IMPORT_DIR` names a Kotlin
 app's folder), `BLOSSOM_LOG=1` prints a line of state every second.
 
-Next step: media keys, then local files and offline songs. The user's `memory=` log lines are still wanted.
+Next step: local files and offline songs. The user's `memory=` log lines are still wanted.
 
 ## Memory of the real app
 
@@ -97,7 +99,7 @@ scrolling grid of 200 covers (1,000 with `--covers 1000`), and a streamed Opus t
 - `library`: the database. `testdata/kotlin.db` was written by the Kotlin code (`DesktopRsFixtureTest`), and a test checks
   that both project the same operations to the same rows.
 - `sources`: YouTube Music. `player`: the queue and what happens when a stream breaks. `blossom-audio`: one voice.
-- `window`: the renderer and process code. `blossom`: `main.rs` is the window, `app.rs` what the app knows and does.
+- `media`: media keys and the system's player controls. `window`: the renderer and process code. `blossom`: `main.rs` is the window, `app.rs` what the app knows and does.
 
 ## Commands
 

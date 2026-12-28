@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use blossom_media::{MediaControls, Request, Song};
 use blossom_player::{Command, EqSettings, Player, State};
 use blossom_shell::model::{
     self, Collection, Destination, GlassPreference, Load, Message, Navigator, OwnPlaylist, Page, Panel, Playback, Results, Search, SearchTab, Setting, Settings, Sheet, ThemeMode,
@@ -53,6 +54,8 @@ pub enum Event {
     /// The player has something new.
     Player,
     Lyrics(TrackId, Option<blossom_lyrics::Lyrics>),
+    /// A media key or the system's player controls.
+    Media(Request),
 }
 
 /// Something only the window can do.
@@ -82,6 +85,7 @@ struct Services {
     online: Arc<Online>,
     covers: Covers,
     player: Player,
+    media: MediaControls,
 }
 
 pub struct App {
@@ -172,7 +176,8 @@ impl App {
         }
     }
 
-    pub fn start(&mut self, data: Option<PathBuf>) -> reqwest::Result<()> {
+    /// `window` is its handle on Windows.
+    pub fn start(&mut self, data: Option<PathBuf>, window: isize) -> reqwest::Result<()> {
         if let Some(folder) = &data {
             self.open_library(folder);
         }
@@ -185,7 +190,9 @@ impl App {
         let player = Player::new(online.clone(), http, move || send(Event::Player));
         player.send(Command::SetCrossfade(self.crossfade()));
         player.send(Command::SetEqualizer(self.equalizer()));
-        self.services = Some(Services { online, covers, player });
+        let send = self.send.clone();
+        let media = MediaControls::new(window, move |request| send(Event::Media(request)), |e| log::line(&format!("no media controls: {e}")));
+        self.services = Some(Services { online, covers, player, media });
         self.load_home();
         Ok(())
     }
@@ -394,6 +401,7 @@ impl App {
                 }
             }
             Event::Player => self.player_changed(),
+            Event::Media(request) => self.asked_by_system(request),
             Event::Lyrics(id, found) => self.lyrics_found(&id, found),
         }
     }
@@ -432,8 +440,28 @@ impl App {
         let Some(services) = &self.services else { return };
         let old = std::mem::replace(&mut self.state, services.player.state());
         self.follow(old);
+        self.tell_system();
         self.listen();
         self.learn_length();
+    }
+
+    fn tell_system(&self) {
+        if let Some(services) = &self.services {
+            services.media.playback(self.state.playing, self.state.position.ms, self.volume);
+        }
+    }
+
+    fn asked_by_system(&mut self, request: Request) {
+        match request {
+            Request::Play => self.command(Command::Play),
+            Request::Pause => self.command(Command::Pause),
+            Request::PlayPause => self.message(Message::PlayPause),
+            Request::Next => self.command(Command::Next),
+            Request::Previous => self.command(Command::Previous),
+            Request::SeekBy(ms) => self.command(Command::SeekTo((self.state.position.ms + ms).max(0))),
+            Request::SeekTo(ms) => self.command(Command::SeekTo(ms.max(0))),
+            Request::Volume(volume) => self.message(Message::Volume(volume)),
+        }
     }
 
     fn follow(&mut self, old: State) {
@@ -446,6 +474,17 @@ impl App {
         }
         if new_song {
             self.look_up_like();
+            let song = self.state.current().map(|track| Song {
+                id: track.id.as_str().to_owned(),
+                title: track.title.clone(),
+                artists: track.artists.iter().map(|artist| artist.name.clone()).collect(),
+                album: track.album.as_ref().map(|album| album.title.clone()),
+                cover: track.artwork_url.clone(),
+                length_ms: track.duration_ms,
+            });
+            if let Some(services) = &self.services {
+                services.media.song(song);
+            }
         }
         if self.state.error != old.error {
             if let Some(error) = &self.state.error {
@@ -554,6 +593,7 @@ impl App {
             Message::Volume(volume) => {
                 self.volume = volume;
                 self.command(Command::SetVolume(volume));
+                self.tell_system();
             }
             Message::SkipTo(index) => self.command(Command::SkipTo(index)),
             Message::RemoveFromQueue(index) => self.command(Command::Remove(index)),
