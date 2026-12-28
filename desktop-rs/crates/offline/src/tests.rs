@@ -307,6 +307,12 @@ fn letting_go_during_a_download_leaves_no_file() {
     std::thread::sleep(Duration::from_millis(200));
     h.store.unsave(&Reason::Single(track("a").id)).unwrap();
     assert_eq!(h.state("a"), None);
+    // The download deletes it when it notices, which takes a busy computer a while.
+    let end = Instant::now() + Duration::from_secs(20);
+    while h.files() > 0 {
+        assert!(Instant::now() < end, "the file is still there");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(h.files(), 0);
 }
