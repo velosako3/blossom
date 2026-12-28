@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Who holds the Rust app's memory on Windows. Runs only when the probe itself is changed.
+name: desktop-rs memory probe
+on:
+  push:
+    branches-ignore: [main]
+    paths: ['desktop-rs/scripts/probe-memory.*', '.github/workflows/desktop-rs-probe.yml']
+permissions:
+  contents: read
+concurrency:
+  group: desktop-rs-probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  probe:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop-rs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo build --locked --profile fast -p blossom -p blossom-m0 --bins
+        env:
+          CARGO_PROFILE_FAST_DEBUG: 1
+          CARGO_PROFILE_FAST_STRIP: none
+      - run: scripts\angle.ps1 target\fast
+      - run: scripts\probe-memory.ps1
+      - run: |
+          $env:_NT_SYMBOL_PATH = "$PWD\target\fast;srv*$PWD\probe\symbols*https://msdl.microsoft.com/download/symbols"
+          foreach ($state in 'idle', 'playing') {
+            & 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\umdh.exe' "probe\$state.umdh" "-f:probe\$state.txt"
+            "=== $state"
+            Get-Content "probe\$state.txt" -TotalCount 45
+            python -I scripts\probe-memory.py "probe\$state.txt" 70
+          }

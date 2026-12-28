@@ -1,7 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What this process's memory goes to, for the log: which part is ours and which the graphics driver's.
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+/// The system's allocator, which also knows how much of the heap is Rust's. The rest is Skia's, SQLite's and the driver's.
+pub struct Counted;
+
+static OWN: AtomicUsize = AtomicUsize::new(0);
+
+// SAFETY: every call goes to the system's allocator as it came.
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        OWN.fetch_add(layout.size(), Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        OWN.fetch_add(layout.size(), Relaxed);
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        OWN.fetch_sub(layout.size(), Relaxed);
+        unsafe { System.dealloc(at, layout) }
+    }
+
+    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        OWN.fetch_add(size, Relaxed);
+        OWN.fetch_sub(layout.size(), Relaxed);
+        unsafe { System.realloc(at, layout, size) }
+    }
+}
 
 /// Megabytes in all, as Task Manager counts them. Quick, unlike [`report`]; None on a Windows too old to say.
 #[cfg(windows)]
@@ -29,7 +60,7 @@ pub fn report() -> String {
     parts.sort_by_key(|(name, kb)| (std::cmp::Reverse(*kb), name.clone()));
     let mb = |kb: usize| kb as f32 / 1024.0;
     let total: usize = parts.iter().map(|(_, kb)| kb).sum();
-    let mut line = format!("memory={:.1}MB", mb(total));
+    let mut line = format!("memory={:.1}MB | Rust's {:.1}", mb(total), mb(OWN.load(Relaxed) / 1024));
     for (name, kb) in parts.iter().take(14) {
         line += &format!(" | {name} {:.1}", mb(*kb));
     }
@@ -156,6 +187,11 @@ fn parts() -> HashMap<String, usize> {
         } else {
             *other.entry(base).or_default() += resident;
         }
+    }
+    if std::env::var_os("BLOSSOM_BLOCKS").is_some() {
+        let mut sizes: std::collections::BTreeMap<usize, usize> = Default::default();
+        other.values().for_each(|kb| *sizes.entry(*kb).or_default() += 1);
+        eprintln!("blocks by size in KB: {}", sizes.iter().rev().take(60).map(|(kb, n)| format!("{n}x{kb}")).collect::<Vec<_>>().join(" "));
     }
     let count = other.len();
     let largest = other.values().max().copied().unwrap_or(0) / 1024;

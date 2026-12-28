@@ -9,6 +9,7 @@
 //! scroll SPEED SECONDS   the page in the middle, in dp per second; as far, but slower, where frames take long
 //! say TEXT               and the window's size, to standard output
 //! lose                   the graphics device, as when its driver is updated
+//! memory TEXT            writes to the log what the memory goes to
 //! quit
 //! ```
 
@@ -17,8 +18,11 @@ use std::time::{Duration, Instant};
 
 use blossom_shell::model::Message;
 use blossom_ui::tree::{Tree, Wheel};
+use blossom_window::memory;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
+
+use crate::log;
 
 /// How often a page is scrolled on.
 const TICK: Duration = Duration::from_millis(16);
@@ -89,6 +93,7 @@ impl Script {
                 }
                 ("press", _) => self.at = now + Duration::from_millis(100),
                 ("say", _) => println!("{with} [{}x{}]", window.inner_size().width, window.inner_size().height),
+                ("memory", _) => log::line(&format!("MEMORY {with}: {}", memory::report())),
                 ("lose", _) => {
                     self.steps.pop_front();
                     return Ok(Next::Lose);

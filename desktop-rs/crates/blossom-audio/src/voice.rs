@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, StreamConfig};
@@ -351,7 +351,41 @@ impl Device for cpal::Stream {
     }
 }
 
+/// Plays to nobody at the pace of a real one, for measuring on computers without a sound card.
+struct Silent(Arc<AtomicBool>);
+
+impl Device for Silent {
+    fn play(&self) {}
+    fn pause(&self) {}
+}
+
+impl Drop for Silent {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
+    }
+}
+
+fn silent_device(rate: u32, mut output: Output) -> Result<Box<dyn Device>, String> {
+    const TURN: Duration = Duration::from_millis(10);
+    let closed = Arc::<AtomicBool>::default();
+    let done = closed.clone();
+    let run = move || {
+        let mut samples = vec![0.0; rate as usize / 100 * 2];
+        let mut next = Instant::now();
+        while !done.load(Relaxed) {
+            output.fill(&mut samples);
+            next += TURN;
+            std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+    };
+    std::thread::Builder::new().name("silence".into()).stack_size(128 * 1024).spawn(run).map_err(|e| e.to_string())?;
+    Ok(Box::new(Silent(closed)))
+}
+
 fn open_default_device(rate: u32, mut output: Output) -> Result<Box<dyn Device>, String> {
+    if std::env::var_os("BLOSSOM_SILENT").is_some() {
+        return silent_device(rate, output);
+    }
     let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
     let config = StreamConfig { channels: 2, sample_rate: rate, buffer_size: BufferSize::Default };
     let shared = output.shared.clone();

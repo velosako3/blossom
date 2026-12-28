@@ -36,6 +36,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::ModifiersState;
 use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowAttributes, WindowId};
 
+#[global_allocator]
+static ALLOCATOR: memory::Counted = memory::Counted;
+
 /// The edge of the undecorated window that resizes it, in dp.
 const BORDER: f64 = 8.0;
 /// The window's place is written down once it has rested this long.
