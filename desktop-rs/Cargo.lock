@@ -675,6 +675,7 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "url",
+ "uuid",
 ]
 
 [[package]]

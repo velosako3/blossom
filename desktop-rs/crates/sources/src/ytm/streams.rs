@@ -3,11 +3,15 @@
 // shared/src/jvmSharedMain/kotlin/com/music/bitchord/data/innertube/{StreamResolver,PlayerClient}.kt, and from
 // InnerTubeX (https://github.com/MetrolistGroup/innertubex) v0.12.0, src/commonMain/kotlin/com/metrolist/innertubex/
 // {models/YouTubeClient,extraction/FormatSelectors,extraction/InnerTubeExtractor}.kt (both GPL-3.0).
-// Modified for blossom, 2026: only the client InnerTubeX is left with when no PoToken can be minted; in Rust.
+// Modified for blossom, 2026: only the client InnerTubeX is left with when no PoToken can be minted; in Rust. The second
+// way sends what NewPipeExtractor (https://github.com/TeamNewPipe/NewPipeExtractor) v0.27.1 (GPL-3.0) sends.
 //! From a video ID to a stream address. Nothing is returned before a ranged request has fetched real audio from it.
 //!
 //! InnerTubeX, asked the way blossom's desktop app asks it (no PoToken, no SABR, no HLS), sends exactly one kind of
 //! player request: visionOS 0.1 with a visitor ID. Its addresses are ready to use, without running YouTube's script.
+//!
+//! NewPipe is the failsafe, as in the Kotlin app. It asks as a newer visionOS with a visitor ID made for that client, and
+//! has been answered where the first request was taken for a bot's. What it sends was recorded from the Kotlin app.
 
 use std::io::Read;
 use std::sync::Arc;
@@ -27,6 +31,10 @@ const CLIENT_NAME: &str = "VISIONOS";
 const CLIENT_ID: &str = "101";
 const CLIENT_VERSION: &str = "0.1";
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15";
+/// NewPipe's visionOS, whose language and country are always these.
+const NEWPIPE_VISITOR: &str = "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false";
+const NEWPIPE_PLAYER: &str = "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false";
+const NEWPIPE_USER_AGENT: &str = "com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; GB)";
 const FIELDS: &str = "playabilityStatus(status,reason,desktopLegacyAgeGateReason),streamingData(formats(itag,url,mimeType,bitrate,averageBitrate,width,height,contentLength,quality,audioQuality,approxDurationMs,audioSampleRate,audioChannels,loudnessDb,lastModified,xtags,audioTrack,isDrc,signatureCipher,drmFamilies,drmTrackType),adaptiveFormats(itag,url,mimeType,bitrate,averageBitrate,width,height,contentLength,quality,audioQuality,approxDurationMs,audioSampleRate,audioChannels,loudnessDb,lastModified,xtags,audioTrack,isDrc,signatureCipher,drmFamilies,drmTrackType),expiresInSeconds,hlsManifestUrl,dashManifestUrl,serverAbrStreamingUrl,drmParams,licenseInfos),videoDetails(videoId,title,author,channelId,lengthSeconds,musicVideoType,viewCount,thumbnail,isLiveContent),playbackTracking(videostatsPlaybackUrl,videostatsWatchtimeUrl,atrUrl,videostatsScheduledFlushWalltimeSeconds,videostatsDefaultFlushIntervalSeconds),playerConfig(audioConfig(loudnessDb,perceptualLoudnessDb),mediaCommonConfig(mediaUstreamerRequestConfig(videoPlaybackUstreamerConfig)))";
 const PROBE_BYTES: u64 = 16 * 1024;
 const FALLBACK_LIFETIME: Duration = Duration::from_secs(5 * 3600);
@@ -42,18 +50,46 @@ impl Streams {
     }
 
     pub fn resolve(&self, video: &str, quality: AudioQuality) -> Result<StreamInfo, Error> {
-        let mut found = pick(&self.player(video)?, quality)?;
-        let mut refused = match self.probe(&found) {
-            Ok(()) => return Ok(found),
-            Err(why) => why,
+        let first = self.player(video).and_then(|player| self.playable(&player, quality, None));
+        first.or_else(|_| self.playable(&self.newpipe_player(video)?, quality, Some(WEB_USER_AGENT)))
+    }
+
+    /// The stream to play, once its audio could be fetched as `agent`.
+    fn playable(&self, player: &Value, quality: AudioQuality, agent: Option<&str>) -> Result<StreamInfo, Error> {
+        let mut found = pick(player, quality)?;
+        found.headers = agent.map(|agent| ("User-Agent".into(), agent.into())).into_iter().collect();
+        self.probe(&found).map_err(|why| Error::Failed(format!("YouTube's audio server refused the stream: {why}")))?;
+        Ok(found)
+    }
+
+    fn newpipe_player(&self, video: &str) -> Result<Value, Error> {
+        let mut body = json!({
+            "context": {
+                "client": {
+                    "clientName": CLIENT_NAME, "clientVersion": "1.04", "clientScreen": "WATCH", "platform": "MOBILE",
+                    "deviceMake": "Apple", "deviceModel": "RealityDevice17,1", "osName": "visionOS", "osVersion": "26.6.0.23O770",
+                    "hl": "en-GB", "gl": "GB", "utcOffsetMinutes": 0,
+                },
+                "request": { "internalExperimentFlags": [], "useSsl": true },
+                "user": { "lockedSafetyMode": false },
+            },
+        });
+        let ask = |url: &str, body: &Value| -> Result<Value, Error> {
+            let send = || {
+                let request = self.http.post(url).header("User-Agent", NEWPIPE_USER_AGENT).header("X-Goog-Api-Format-Version", "2");
+                let request = request.header("Content-Type", "application/json").header("Accept-Language", "en-GB, en;q=0.9");
+                request.body(body.to_string()).send()?.error_for_status()?.bytes()
+            };
+            serde_json::from_slice(&with_retry(send)?).map_err(|e| Error::Failed(format!("YouTube's player: {e}")))
         };
-        // InnerTubeX sends nothing along with this client's addresses; blossom's NewPipe path sends the web player's name.
-        found.headers = vec![("User-Agent".into(), WEB_USER_AGENT.into())];
-        match self.probe(&found) {
-            Ok(()) => return Ok(found),
-            Err(why) => refused = format!("{refused}, then {why}"),
-        }
-        Err(Error::Failed(format!("YouTube's audio server refused the stream: {refused}")))
+        let answer = ask(NEWPIPE_VISITOR, &body)?;
+        let visitor = Some(&answer).o("responseContext").s("visitorData").ok_or_else(|| Error::Failed("YouTube gave no visitor ID".into()))?;
+        body["context"]["client"]["visitorData"] = visitor.into();
+        body["videoId"] = video.into();
+        body["cpn"] = nonce(16).into();
+        body["contentCheckOk"] = true.into();
+        body["racyCheckOk"] = true.into();
+        ask(&format!("{NEWPIPE_PLAYER}&t={}&id={video}", nonce(12)), &body)
     }
 
     fn player(&self, video: &str) -> Result<Value, Error> {
@@ -110,6 +146,13 @@ impl Streams {
         let mut start = [0; 1024];
         response.take(PROBE_BYTES).read_exact(&mut start).map_err(|e| e.to_string())
     }
+}
+
+/// Up to 22 letters, digits, `-` and `_`, new every time.
+fn nonce(length: usize) -> String {
+    let mut nonce = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(uuid::Uuid::new_v4().as_bytes());
+    nonce.truncate(length);
+    nonce
 }
 
 /// The stream for `quality` from a player response.
@@ -301,6 +344,19 @@ mod tests {
             format("audio/webm; codecs=\"opus\"", 70_000, "opus-low"),
             format("audio/webm; codecs=\"opus\"", 144_000, "opus"),
         ]
+    }
+
+    #[test]
+    #[ignore = "asks YouTube"]
+    fn how_often_each_client_is_given_addresses() {
+        let http = crate::http_client().unwrap();
+        let streams = Streams::new(http.clone(), Arc::new(Client::new(http, Box::new(|| None))));
+        for video in ["4NRXx6U8ABQ", "dQw4w9WgXcQ", "FGBhQbmPwH8"] {
+            for (client, answer) in [("InnerTubeX", streams.player(video)), ("NewPipe", streams.newpipe_player(video))] {
+                let found = answer.and_then(|player| pick(&player, AudioQuality::High));
+                println!("{video} {client}: {:?}", found.map(|stream| (stream.mime_type, stream.bitrate_kbps)));
+            }
+        }
     }
 
     #[test]

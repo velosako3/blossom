@@ -47,7 +47,6 @@ the processor in Task Manager for 0.4.0** (0.3.1 had 110 idle and 120 playing). 
 
 Not in it, or not tried:
 
-- NewPipe's way to a stream when YouTube refuses the VISIONOS client.
 - Songs in HLS with MPEG-TS parts, chained Ogg, and WebM's `DiscardPadding`.
 - Google Drive, Dropbox, Last.fm and Discord need the app's own keys, which the workflow takes from the repository's
   secrets. Without them these rows are hidden or off, as in the Kotlin app.
@@ -64,6 +63,9 @@ Different from the Kotlin app on purpose:
 - "Import Spotify Liked Songs" works. A press on Wrapped of more than half a second only pauses.
 - Names of months and days are English; the Kotlin app takes the system's.
 - `animations.md` has those of the motion.
+
+YouTube is asked for a stream in two ways, InnerTubeX's and then NewPipe's, as in the Kotlin app (`sources/src/ytm/streams.rs`).
+Both were given addresses in the container; fetching sound from them can't be tried there.
 
 The equalizer makes everything about 12 dB quieter when it is on, because VLC's does, which the Kotlin app uses.
 
