@@ -11,12 +11,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use blossom_audio::{Begin, Equalizer, Event, Source, Voice};
-use blossom_sources::{StreamInfo, Track, TrackId};
+use blossom_sources::{Track, TrackId};
 
 pub use crate::core::{PlaybackError, Sleep, State};
 pub use crate::eq::{BANDS, EqSettings, LIMIT, Preset};
 pub use crate::queue::Repeat;
-pub use crate::streams::{Lookup, StreamCache};
+pub use crate::streams::{Lookup, Media, StreamCache};
 
 use crate::core::{Core, Engine};
 
@@ -27,6 +27,8 @@ pub trait Streams: Send + Sync + 'static {
     fn invalidate(&self, id: &TrackId);
     /// Similar songs, for when the queue runs out.
     fn radio(&self, last: &Track) -> Vec<Track>;
+    /// Whether there is a network. The player hears of a change through [`Command::Online`].
+    fn is_online(&self) -> bool;
 }
 
 pub enum Command {
@@ -50,6 +52,8 @@ pub enum Command {
     AddToQueue(Vec<Track>),
     Move { from: usize, to: usize },
     Remove(usize),
+    /// The network is back.
+    Online,
 }
 
 enum Message {
@@ -117,32 +121,39 @@ struct Voices {
 }
 
 impl Voices {
-    fn source(&self, stream: &StreamInfo) -> Source {
-        Source::Remote { client: self.http.clone(), url: stream.url.clone(), headers: stream.headers.clone() }
+    fn source(&self, media: &Media) -> Source {
+        match media {
+            Media::Stream(stream) => Source::Remote { client: self.http.clone(), url: stream.url.clone(), headers: stream.headers.clone() },
+            Media::File(path) => Source::File(path.clone()),
+            Media::Open(open) => {
+                let open = open.clone();
+                Source::Open(Box::new(move || open()))
+            }
+        }
     }
 
-    fn start(&mut self, stream: &StreamInfo, at_ms: i64, playing: bool, volume: f32, fade_ms: u32) -> u64 {
+    fn start(&mut self, media: &Media, at_ms: i64, playing: bool, volume: f32, fade_ms: u32) -> u64 {
         self.id += 1;
         let (id, events) = (self.id, self.events.clone());
         let notify = move |event| {
             let _ = events.send(Message::Event(id, event));
         };
         let begin = Begin { at_ms, playing, volume, fade_ms, equalizer: self.equalizer.clone() };
-        self.voice = Some(Voice::start(self.source(stream), begin, notify));
+        self.voice = Some(Voice::start(self.source(media), begin, notify));
         id
     }
 }
 
 impl Engine for Voices {
-    fn load(&mut self, stream: &StreamInfo, start_ms: i64, playing: bool, volume: f32) -> u64 {
+    fn load(&mut self, media: &Media, start_ms: i64, playing: bool, volume: f32) -> u64 {
         (self.voice, self.fading) = (None, None);
-        self.start(stream, start_ms, playing, volume, 0)
+        self.start(media, start_ms, playing, volume, 0)
     }
 
-    fn crossfade(&mut self, stream: &StreamInfo, over_ms: u32, volume: f32) -> u64 {
+    fn crossfade(&mut self, media: &Media, over_ms: u32, volume: f32) -> u64 {
         self.fading = self.voice.take();
         self.fading.iter().for_each(|voice| voice.fade_out(over_ms));
-        self.start(stream, 0, true, volume, over_ms)
+        self.start(media, 0, true, volume, over_ms)
     }
 
     fn end_fade(&mut self) {
@@ -150,8 +161,8 @@ impl Engine for Voices {
         self.voice.iter().for_each(Voice::end_fade);
     }
 
-    fn follow(&mut self, stream: Option<&StreamInfo>) {
-        let source = stream.map(|stream| self.source(stream));
+    fn follow(&mut self, media: Option<&Media>) {
+        let source = media.map(|media| self.source(media));
         if let Some(voice) = &self.voice {
             voice.follow(source);
         }

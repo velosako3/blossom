@@ -11,4 +11,5 @@ pub use decode::{Decoder, Error};
 pub use http::HttpRangeReader;
 pub use output::{Player, Stats};
 pub use equalizer::Equalizer;
-pub use voice::{Begin, Event, Source, Voice};
+pub use symphonia::core::io::MediaSource;
+pub use voice::{Begin, Event, Opener, Source, Voice, media};

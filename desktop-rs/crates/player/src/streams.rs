@@ -2,14 +2,26 @@
 //! `StreamResolver.kt`: every address is kept until five minutes before it expires.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use blossom_audio::MediaSource;
 use blossom_sources::{Error, StreamInfo, TrackId};
 
-#[derive(Debug)]
+/// What a song can be read from.
+#[derive(Clone)]
+pub enum Media {
+    Stream(StreamInfo),
+    File(PathBuf),
+    /// For what isn't plain on the disk.
+    Open(Arc<dyn Fn() -> std::io::Result<Box<dyn MediaSource>> + Send + Sync>),
+}
+
 pub enum Lookup {
-    Ready(StreamInfo),
+    Ready(Media),
+    /// Nothing to play it from here and now, such as a song that isn't saved while there is no network.
+    Missing,
     /// Can't be played at all: move on.
     Unavailable(String),
     /// The lookup failed on the way; the song itself may be fine.
@@ -27,12 +39,12 @@ impl StreamCache {
         let fresh = |stream: &StreamInfo| stream.expires_at.is_none_or(|at| SystemTime::now() + EXPIRY_MARGIN < at);
         self.0.lock().unwrap().retain(|_, stream| fresh(stream));
         if let Some(stream) = self.0.lock().unwrap().get(id) {
-            return Lookup::Ready(stream.clone());
+            return Lookup::Ready(Media::Stream(stream.clone()));
         }
         match find() {
             Ok(stream) => {
                 self.0.lock().unwrap().insert(id.clone(), stream.clone());
-                Lookup::Ready(stream)
+                Lookup::Ready(Media::Stream(stream))
             }
             Err(Error::Unavailable(why)) => Lookup::Unavailable(why),
             Err(Error::Failed(why)) => Lookup::Failed(why),

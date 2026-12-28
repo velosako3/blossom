@@ -2,7 +2,8 @@
 //! `DefaultBlossomPlayer.kt` without its threads: commands, engine events and time go in, the state comes out.
 //!
 //! A stream that breaks is looked up again and goes on where it was, twice; then the song is reported and skipped.
-//! A lookup that fails on the way is tried again after 2, 5 and 15 seconds.
+//! A lookup that fails on the way is tried again after 2, 5 and 15 seconds. Without a network, only what is on this device
+//! plays; if that is nothing, the player waits for the network.
 //!
 //! Two songs fade into each other, or the second is handed over early and follows to the sample. The sleep timer
 //! (`SleepTimer.kt`) turns the sound down over its last ten seconds and pauses.
@@ -12,11 +13,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use blossom_audio::Event;
-use blossom_sources::{StreamInfo, Track, TrackId};
+use blossom_sources::{Track, TrackId};
 
 use crate::eq::EqSettings;
 use crate::queue::{Move, Queue, Repeat};
-use crate::{Command, Lookup, Streams};
+use crate::{Command, Lookup, Media, Streams};
 
 const MAX_RERESOLVES: u32 = 2;
 const RETRY_DELAYS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(15)];
@@ -35,13 +36,13 @@ pub struct Position {
 
 pub trait Engine {
     /// Replaces what plays, and names it: events carry the name.
-    fn load(&mut self, stream: &StreamInfo, start_ms: i64, playing: bool, volume: f32) -> u64;
-    /// Fades from what plays to `stream`, and names that.
-    fn crossfade(&mut self, stream: &StreamInfo, over_ms: u32, volume: f32) -> u64;
+    fn load(&mut self, media: &Media, start_ms: i64, playing: bool, volume: f32) -> u64;
+    /// Fades from what plays to `media`, and names that.
+    fn crossfade(&mut self, media: &Media, over_ms: u32, volume: f32) -> u64;
     /// Ends a crossfade at once.
     fn end_fade(&mut self);
-    /// Goes on with this stream without a gap when the song ends, under the same name. `None` calls it off.
-    fn follow(&mut self, stream: Option<&StreamInfo>);
+    /// Goes on with this without a gap when the song ends, under the same name. `None` calls it off.
+    fn follow(&mut self, media: Option<&Media>);
     fn play(&mut self);
     fn pause(&mut self);
     fn seek(&mut self, ms: i64);
@@ -99,6 +100,9 @@ pub struct Core<E> {
     state: State,
     /// What the engine holds, and the name of its events.
     loaded: Option<(TrackId, u64)>,
+    /// Whether that comes from the network.
+    streamed: bool,
+    next_streamed: bool,
     reresolves: u32,
     failures: u32,
     retry_at: Option<Instant>,
@@ -109,6 +113,8 @@ pub struct Core<E> {
     fading: Option<Instant>,
     /// The song that was looked up to come next, whether or not that worked: it is asked for once.
     following: Option<TrackId>,
+    /// It stopped only because the network went away, and starts again when that is back.
+    resume_online: bool,
 }
 
 /// Not between neighbours on one album: they are meant to run into each other.
@@ -125,6 +131,8 @@ impl<E: Engine> Core<E> {
             queue: Queue::default(),
             state: State::default(),
             loaded: None,
+            streamed: false,
+            next_streamed: false,
             reresolves: 0,
             failures: 0,
             retry_at: None,
@@ -133,6 +141,7 @@ impl<E: Engine> Core<E> {
             crossfade_ms: 0,
             fading: None,
             following: None,
+            resume_online: false,
         }
     }
 
@@ -172,7 +181,14 @@ impl<E: Engine> Core<E> {
                 self.next_tick = now;
             }
             Command::Pause => {
+                self.resume_online = false;
                 self.pause();
+            }
+            Command::Online => {
+                if std::mem::take(&mut self.resume_online) && self.queue.current().is_some() {
+                    self.state.playing = true;
+                    self.load(self.state.position.ms, now);
+                }
             }
             Command::SeekTo(ms) => self.seek(ms, now),
             Command::Next => self.advance(true, false, now),
@@ -253,6 +269,7 @@ impl<E: Engine> Core<E> {
                     self.reresolves = 0;
                     self.show(&track, 0, false, now);
                     self.loaded = Some((track.id, id));
+                    self.streamed = self.next_streamed;
                     self.next_tick = now;
                 }
             }
@@ -264,7 +281,7 @@ impl<E: Engine> Core<E> {
             Event::Failed { message, .. } => {
                 let Some(track) = self.queue.current().cloned() else { return };
                 self.read_position(now);
-                if self.reresolves < MAX_RERESOLVES {
+                if self.reresolves < MAX_RERESOLVES && self.streamed {
                     self.reresolves += 1;
                     self.streams.invalidate(&track.id);
                     return self.load(self.state.position.ms, now);
@@ -355,9 +372,10 @@ impl<E: Engine> Core<E> {
         }
         self.following = Some(next.id.clone());
         // What can't be played is dealt with when this song ends.
-        let Lookup::Ready(stream) = self.streams.resolve(&next) else { return };
+        let Lookup::Ready(media) = self.streams.resolve(&next) else { return };
         if !fades {
-            return self.engine.follow(Some(&stream));
+            self.next_streamed = matches!(media, Media::Stream(_));
+            return self.engine.follow(Some(&media));
         }
         let over = left.min(self.crossfade_ms);
         self.queue.next(false);
@@ -365,7 +383,8 @@ impl<E: Engine> Core<E> {
         self.following = None;
         self.state.error = None;
         self.show(&next, 0, false, now);
-        let id = self.engine.crossfade(&stream, over as u32, self.volume(now));
+        self.streamed = matches!(media, Media::Stream(_));
+        let id = self.engine.crossfade(&media, over as u32, self.volume(now));
         self.loaded = Some((next.id, id));
         self.fading = Some(now + Duration::from_millis(over as u64));
     }
@@ -447,13 +466,16 @@ impl<E: Engine> Core<E> {
         self.retry_at = None;
         self.loaded = None;
         self.following = None;
+        self.resume_online = false;
+        let start = self.queue.index();
         for _ in 0..self.queue.tracks().len() {
             let Some(track) = self.queue.current().cloned() else { break };
             match self.streams.resolve(&track) {
-                Lookup::Ready(stream) => {
+                Lookup::Ready(media) => {
                     self.failures = 0;
+                    self.streamed = matches!(media, Media::Stream(_));
                     self.show(&track, start_ms, false, now);
-                    let id = self.engine.load(&stream, start_ms, self.state.playing, self.volume(now));
+                    let id = self.engine.load(&media, start_ms, self.state.playing, self.volume(now));
                     self.loaded = Some((track.id, id));
                     self.next_tick = now;
                     return;
@@ -471,10 +493,16 @@ impl<E: Engine> Core<E> {
                     return;
                 }
                 Lookup::Unavailable(message) => self.fail(message),
+                Lookup::Missing => {}
             }
             if !matches!(self.queue.next(true), Move::To(index) if index > 0 || self.queue.repeat != Repeat::Off) {
                 break;
             }
+        }
+        if let Some(start) = start.filter(|_| self.state.playing && !self.streams.is_online()) {
+            // Not the last song of the queue, but the one that was up.
+            self.queue.jump_to(start);
+            self.resume_online = true;
         }
         self.engine.pause();
         self.state.playing = false;
@@ -499,11 +527,13 @@ impl<E: Engine> Core<E> {
     }
 }
 
-/// `DefaultBlossomPlayerTest.kt`, but for the cases about saved songs and being offline.
+/// `DefaultBlossomPlayerTest.kt`.
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+
+    use blossom_sources::StreamInfo;
 
     use super::*;
     use crate::queue::tests::tracks;
@@ -518,25 +548,33 @@ mod tests {
         done: Vec<String>,
     }
 
+    fn name(media: &Media) -> String {
+        match media {
+            Media::Stream(stream) => stream.url.clone(),
+            Media::File(path) => path.display().to_string(),
+            Media::Open(_) => "open".into(),
+        }
+    }
+
     impl Engine for FakeEngine {
-        fn load(&mut self, stream: &StreamInfo, start_ms: i64, playing: bool, volume: f32) -> u64 {
+        fn load(&mut self, media: &Media, start_ms: i64, playing: bool, volume: f32) -> u64 {
             self.volume = volume;
-            self.loads.push((stream.url.clone(), start_ms));
+            self.loads.push((name(media), start_ms));
             (self.playing, self.position) = (playing, Position { ms: start_ms, ..Position::default() });
             self.loads.len() as u64
         }
 
-        fn crossfade(&mut self, stream: &StreamInfo, over_ms: u32, volume: f32) -> u64 {
-            self.done.push(format!("fade {} {over_ms}", stream.url));
-            self.load(stream, 0, true, volume)
+        fn crossfade(&mut self, media: &Media, over_ms: u32, volume: f32) -> u64 {
+            self.done.push(format!("fade {} {over_ms}", name(media)));
+            self.load(media, 0, true, volume)
         }
 
         fn end_fade(&mut self) {
             self.done.push("end".into());
         }
 
-        fn follow(&mut self, stream: Option<&StreamInfo>) {
-            self.done.push(stream.map_or("off".into(), |s| s.url.clone()));
+        fn follow(&mut self, media: Option<&Media>) {
+            self.done.push(media.map_or("off".into(), name));
         }
 
         fn play(&mut self) {
@@ -567,11 +605,19 @@ mod tests {
         dropped: Mutex<Vec<String>>,
         gone: Vec<&'static str>,
         radio: Vec<Track>,
+        saved: Vec<&'static str>,
+        offline: AtomicBool,
     }
 
     impl Streams for Counting {
         fn resolve(&self, track: &Track) -> Lookup {
             let id = track.id.source_id();
+            if self.saved.contains(&id) {
+                return Lookup::Ready(Media::File(format!("saved {id}").into()));
+            }
+            if self.offline.load(Relaxed) {
+                return Lookup::Missing;
+            }
             if self.gone.contains(&id) {
                 return Lookup::Unavailable("gone".into());
             }
@@ -579,7 +625,7 @@ mod tests {
                 return Lookup::Failed("no connection".into());
             }
             let n = self.dropped.lock().unwrap().iter().filter(|d| *d == id).count() + 1;
-            Lookup::Ready(StreamInfo { url: format!("{id}#{n}"), headers: Vec::new(), mime_type: String::new(), bitrate_kbps: None, expires_at: None })
+            Lookup::Ready(Media::Stream(StreamInfo { url: format!("{id}#{n}"), headers: Vec::new(), mime_type: String::new(), bitrate_kbps: None, expires_at: None }))
         }
 
         fn invalidate(&self, id: &TrackId) {
@@ -588,6 +634,10 @@ mod tests {
 
         fn radio(&self, _last: &Track) -> Vec<Track> {
             self.radio.clone()
+        }
+
+        fn is_online(&self) -> bool {
+            !self.offline.load(Relaxed)
         }
     }
 
@@ -866,5 +916,37 @@ mod tests {
         assert_eq!(t.last(), ("t0#1", 0));
         t.event(Event::Ended);
         assert_eq!((t.core.state().playing, t.core.state().index), (true, Some(1)));
+    }
+
+    #[test]
+    fn without_a_network_only_saved_songs_play() {
+        let t = Test::new(Counting { saved: vec!["t1"], offline: true.into(), ..Default::default() }, 3);
+        assert_eq!((t.last(), t.core.state().index), (("saved t1", 0), Some(1)));
+    }
+
+    #[test]
+    fn it_waits_for_the_network_on_the_song_that_was_up() {
+        let mut t = Test::new(Counting::default(), 3);
+        t.at(60_000);
+        t.streams.offline.store(true, Relaxed);
+        t.expired();
+        assert_eq!((t.core.state().playing, t.core.state().index, t.core.state().error.is_none()), (false, Some(0), true));
+        t.streams.offline.store(false, Relaxed);
+        t.command(Command::Online);
+        assert_eq!((t.last(), t.core.state().playing), (("t0#2", 60_000), true));
+        // After a pause it doesn't start by itself.
+        t.streams.offline.store(true, Relaxed);
+        t.expired();
+        t.command(Command::Pause);
+        t.streams.offline.store(false, Relaxed);
+        t.command(Command::Online);
+        assert!(!t.core.state().playing);
+    }
+
+    #[test]
+    fn a_broken_file_is_not_looked_up_again() {
+        let mut t = Test::new(Counting { saved: vec!["t0"], ..Default::default() }, 2);
+        t.event(Event::Failed { status: None, message: "damaged".into() });
+        assert_eq!((t.last(), t.streams.dropped.lock().unwrap().len(), t.core.state().error.is_some()), (("t1#1", 0), 0, true));
     }
 }

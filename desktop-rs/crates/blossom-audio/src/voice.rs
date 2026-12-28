@@ -3,6 +3,7 @@
 //! owns the device stream; the device callback only takes from the ring. Another song can follow in the same stream,
 //! without a gap, and two voices can fade into each other.
 
+use std::io::{Read, Seek};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
@@ -12,6 +13,7 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
+use symphonia::core::io::MediaSource;
 
 use crate::decode::{Decoder, Error};
 use crate::equalizer::{Equalizer, Filters};
@@ -25,6 +27,42 @@ const RAMP_MS: f32 = 10.0;
 pub enum Source {
     Remote { client: reqwest::blocking::Client, url: String, headers: Vec<(String, String)> },
     File(PathBuf),
+    /// Something else that can be read from any place, opened on the voice's thread.
+    Open(Opener),
+}
+
+pub type Opener = Box<dyn FnOnce() -> std::io::Result<Box<dyn MediaSource>> + Send>;
+
+struct Measured<T> {
+    inner: T,
+    length: u64,
+}
+
+impl<T: Read> Read for Measured<T> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buffer)
+    }
+}
+
+impl<T: Seek> Seek for Measured<T> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+impl<T: Read + Seek + Send + Sync> MediaSource for Measured<T> {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.length)
+    }
+}
+
+/// For [`Source::Open`].
+pub fn media(inner: impl Read + Seek + Send + Sync + 'static, length: u64) -> Box<dyn MediaSource> {
+    Box::new(Measured { inner, length })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -327,6 +365,7 @@ fn open(source: Source) -> Result<Decoder, Error> {
     match source {
         Source::Remote { client, url, headers } => Decoder::new(Box::new(HttpRangeReader::open(client, url, headers).map_err(io)?)),
         Source::File(path) => Decoder::new(Box::new(std::fs::File::open(path).map_err(io)?)),
+        Source::Open(open) => Decoder::new(open().map_err(io)?),
     }
 }
 
