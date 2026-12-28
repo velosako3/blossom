@@ -97,6 +97,11 @@ Next step: the user's report of `measure.cmd` for 0.5.0, which says whether the 
   The idea is that some drivers spin while they wait, which would show as processor time. **Not measured.**
 - `scripts/measure-app.sh` and `measure-app.ps1` run the real app through all five states. Here, with software OpenGL, which
   doesn't count: 186, 207, 200 and 221 MB PSS for (a) to (d), nearly all Mesa's; first frame 205 to 238 ms warm.
+- State (e) there: 246 MB after 30 minutes, 38 more than in (b). It is no leak: 90 songs in a row and three minutes of one
+  song add nothing, and after (d) the figure stays the same for over five minutes. The first visit to the full player adds
+  about 28 MB and scrolling 1,000 covers about 20. `heaptrack` on the full player's part: 18 MB are Mesa's compiled shaders
+  and their code, 11 MB textures, which a graphics card keeps in its own memory, and about 1 MB everything else. Giving
+  freed memory back after every change of page was tried and changed nothing.
 - That script found a crash: a playlist's cover without room for its icon ended the app. Fixed, with a test.
 - Ideas if that isn't enough, unmeasured: Direct3D instead of OpenGL, storing Skia's compiled programs (33 are compiled at
   every start), fewer threads. Trimming the working set would lower the figure without needing less, so it isn't done.
