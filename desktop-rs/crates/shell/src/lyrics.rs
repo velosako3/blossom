@@ -514,14 +514,14 @@ mod tests {
         let times: Vec<i64> = (0..30).map(|i| i * 1_000 + 1_000).collect();
         let mut lyrics = panel(&times, 0);
         show(&mut lyrics, 0, 3);
-        for i in 0..30 {
+        for (i, time) in times.into_iter().enumerate() {
             let part = lyrics.parts().into_iter().find(|part| part.index == i).unwrap_or_else(|| panic!("line {i} is out of reach"));
             assert_eq!((&*part.name, part.can_press), (&*format!("line {i}"), true));
             lyrics.focus(Some(i));
             show(&mut lyrics, 3 + i as i64, 1);
             let part = lyrics.parts().into_iter().find(|part| part.index == i).unwrap();
             assert!(part.area.top >= 0.0 && part.area.bottom <= SIZE.1, "{part:?}");
-            assert_eq!(lyrics.activate(i), Some(Message::SeekTo(times[i])));
+            assert_eq!(lyrics.activate(i), Some(Message::SeekTo(time)));
         }
         assert!(LyricsPanel::new(Lyrics::None, lyrics.reading).parts().iter().all(|part| !part.can_press));
     }
