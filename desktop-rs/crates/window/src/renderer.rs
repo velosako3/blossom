@@ -52,7 +52,36 @@ pub struct Gl {
     /// None: from the size of the window.
     cache: Option<usize>,
     tidied: Instant,
+    /// Frames wait for the desktop's clock instead of the driver's.
+    #[cfg(windows)]
+    with_desktop: bool,
     window: Rc<Window>,
+}
+
+impl Gl {
+    /// Drivers such as NVIDIA's wait for the screen by asking over and over whether it is time, which keeps a processor busy.
+    /// The desktop's clock lets the thread sleep. With screens of different speeds it is unclear whose clock that is, so
+    /// there the driver waits.
+    #[cfg(windows)]
+    fn choose_clock(&mut self) {
+        let mut rates = self.window.available_monitors().map(|screen| screen.refresh_rate_millihertz());
+        let first = rates.next().flatten();
+        self.with_desktop = first.is_some() && rates.all(|rate| rate == first) && self.wait_in_driver(false);
+        if !self.with_desktop {
+            self.wait_in_driver(true);
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn choose_clock(&mut self) {
+        self.wait_in_driver(true);
+    }
+
+    /// Not every driver can be told; frames then come as fast as the window system asks for them.
+    fn wait_in_driver(&self, wait: bool) -> bool {
+        let interval = if wait { SwapInterval::Wait(NonZeroU32::MIN) } else { SwapInterval::DontWait };
+        self.surface.set_swap_interval(&self.context, interval).is_ok()
+    }
 }
 
 impl Drop for Gl {
@@ -84,8 +113,6 @@ impl Renderer {
             (context, surface)
         };
         let context = context.make_current(&surface)?;
-        // Not every driver offers vsync control; frames then come as fast as the window system asks for them.
-        let _ = surface.set_swap_interval(&context, SwapInterval::Wait(NonZeroU32::MIN));
         // GLX answers every name with a pointer, so Skia would take its EGL extras for present and call them.
         let load = |name: &str| match CString::new(name) {
             Ok(function) if !name.starts_with("egl") => display.get_proc_address(&function),
@@ -103,7 +130,21 @@ impl Renderer {
         skia.set_resource_cache_limit(cache.unwrap_or_else(|| cache_limit(window.inner_size())));
         let stencil = config.stencil_size() as usize;
         let target = target(&mut skia, &window, stencil)?;
-        Ok(Self::Gl(Box::new(Gl { target, skia, surface, context, stencil, name, cache, tidied: Instant::now(), window })))
+        let mut gl = Gl {
+            target,
+            skia,
+            surface,
+            context,
+            stencil,
+            name,
+            cache,
+            tidied: Instant::now(),
+            #[cfg(windows)]
+            with_desktop: false,
+            window,
+        };
+        gl.choose_clock();
+        Ok(Self::Gl(Box::new(gl)))
     }
 
     pub fn raster(event_loop: &ActiveEventLoop, attributes: WindowAttributes) -> Result<Self, Box<dyn Error>> {
@@ -134,6 +175,7 @@ impl Renderer {
                 gl.window.resize_surface(&gl.surface, &gl.context);
                 gl.target = target(&mut gl.skia, &gl.window, gl.stencil)?;
                 gl.skia.set_resource_cache_limit(gl.cache.unwrap_or_else(|| cache_limit(gl.window.inner_size())));
+                gl.choose_clock();
                 Ok(())
             }
             Self::Raster(raster) => resize_raster(&mut raster.surface, &raster.window),
@@ -156,6 +198,11 @@ impl Renderer {
                 gl.skia.flush_and_submit();
                 gl.window.pre_present_notify();
                 gl.surface.swap_buffers(&gl.context)?;
+                #[cfg(windows)]
+                if gl.with_desktop && !crate::desktop::wait_for_composition() {
+                    gl.with_desktop = false;
+                    gl.wait_in_driver(true);
+                }
                 if gl.tidied.elapsed() > Duration::from_secs(1) {
                     gl.tidied = Instant::now();
                     gl.skia.perform_deferred_cleanup(UNUSED, None);
@@ -190,6 +237,13 @@ impl Renderer {
                 draw(surface.canvas());
                 Some(surface.image_snapshot())
             }
+        }
+    }
+
+    /// Lets go of what can be made again, for a window that isn't seen for a while.
+    pub fn rest(&mut self) {
+        if let Self::Gl(gl) = self {
+            gl.skia.free_gpu_resources();
         }
     }
 

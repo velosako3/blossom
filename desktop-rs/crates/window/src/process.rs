@@ -22,19 +22,47 @@ pub fn age() -> Option<Duration> {
 pub fn age() -> Option<Duration> {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
+    let [created, ..] = times()?;
+    let mut now = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    // SAFETY: a live FILETIME to write to.
+    unsafe { GetSystemTimePreciseAsFileTime(&mut now) };
+    Some(Duration::from_nanos(ticks(now).checked_sub(created)? * 100))
+}
+
+/// How long processors have worked for this process so far.
+#[cfg(target_os = "linux")]
+pub fn worked() -> Option<Duration> {
+    // SAFETY: `used` is plain data to write to.
+    let used = unsafe {
+        let mut used = std::mem::zeroed::<libc::rusage>();
+        (libc::getrusage(libc::RUSAGE_SELF, &mut used) == 0).then_some(used)
+    }?;
+    let time = |t: libc::timeval| Duration::from_secs(t.tv_sec as u64) + Duration::from_micros(t.tv_usec as u64);
+    Some(time(used.ru_utime) + time(used.ru_stime))
+}
+
+#[cfg(windows)]
+pub fn worked() -> Option<Duration> {
+    let [_, kernel, user] = times()?;
+    Some(Duration::from_nanos((kernel + user) * 100))
+}
+
+/// When the process was created, and its time in the kernel and outside, in steps of 100 ns.
+#[cfg(windows)]
+fn times() -> Option<[u64; 3]> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
     let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-    let (mut created, mut exited, mut kernel, mut user, mut now) = (zero, zero, zero, zero, zero);
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
     // SAFETY: every pointer is to a live FILETIME, and the pseudo handle needs no closing.
-    unsafe {
-        if GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) == 0 {
-            return None;
-        }
-        GetSystemTimePreciseAsFileTime(&mut now);
-    }
-    let ticks = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
-    Some(Duration::from_nanos(ticks(now).checked_sub(ticks(created))? * 100))
+    let known = unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) } != 0;
+    known.then(|| [created, kernel, user].map(ticks))
+}
+
+#[cfg(windows)]
+fn ticks(t: windows_sys::Win32::Foundation::FILETIME) -> u64 {
+    (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64
 }
 
 /// glibc keeps an arena per thread and grows its mmap threshold after the first large free, so every decoded cover

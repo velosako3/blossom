@@ -168,6 +168,12 @@ impl Glass {
         paint
     }
 
+    /// Lets go of the pictures, which the next frame makes again.
+    pub(crate) fn rest(&self) {
+        self.drawn_shadow.take();
+        self.drawn_highlight.take();
+    }
+
     /// Draws the panel at the canvas's origin, which lies at `place` in the window. `backdrop` draws what is behind it
     /// in the window's coordinates; `content` draws what is on it.
     pub fn draw(&self, canvas: &Canvas, place: (f32, f32), backdrop: &dyn Fn(&Canvas), content: &dyn Fn(&Canvas)) {
@@ -259,13 +265,18 @@ impl Glass {
     }
 }
 
+/// Whether a picture comes out on this canvas pixel by pixel as it is.
+pub(crate) fn on_whole_pixels(canvas: &Canvas) -> bool {
+    let at = canvas.local_to_device_as_3x3();
+    at.is_translate() && at.translate_x().fract() == 0.0 && at.translate_y().fract() == 0.0
+}
+
 /// What `draw` leaves on a layer that starts `outset` above and to the left of the origin. The layer is kept in `drawn`
 /// for as long as it lies on whole pixels; under a button being pressed or a sheet sliding in it is drawn anew.
 fn layer(canvas: &Canvas, drawn: &RefCell<Option<Image>>, bounds: Rect, outset: f32, paint: &Paint, draw: &dyn Fn(&Canvas)) {
     canvas.save();
     canvas.translate((-outset, -outset));
-    let at = canvas.local_to_device_as_3x3();
-    let whole = at.is_translate() && at.translate_x().fract() == 0.0 && at.translate_y().fract() == 0.0;
+    let whole = on_whole_pixels(canvas);
     let mut drawn = drawn.borrow_mut();
     if whole && drawn.is_none() {
         let info = ImageInfo::new_n32_premul((bounds.width() as i32, bounds.height() as i32), None);

@@ -21,6 +21,8 @@ use blossom_ui::background::{Backdrop, STILL_PHASE, phase_at};
 use blossom_ui::motion::NANOS_PER_MS;
 use blossom_ui::theme::DEFAULT_PALETTE;
 use blossom_ui::tree::{Theme, Tree, Wheel};
+#[cfg(windows)]
+use blossom_window::desktop;
 use blossom_window::{memory, process};
 use blossom_window::renderer::Renderer;
 use files::{MIN_SIZE, SavedWindow};
@@ -43,6 +45,11 @@ const SETTLED: Duration = Duration::from_secs(12);
 /// A longer time without a frame has other reasons than slow drawing, unless the drawing itself took it.
 const INTERRUPTED: Duration = Duration::from_millis(200);
 /// A screen reader hears of changes at most this often: a song that plays would otherwise keep it busy.
+/// How often to look whether the window can be seen, while it can and while it can't.
+#[cfg(windows)]
+const LOOK: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(100)];
+/// A window that nobody has seen for this long isn't about to come back.
+const UNSEEN: Duration = Duration::from_secs(10);
 const TELL: Duration = Duration::from_millis(100);
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// How far apart two clicks can be, and how far a press may wander before it moves the window, in dp.
@@ -93,8 +100,11 @@ struct Shown {
     backdrop: Backdrop,
     cursor: CursorIcon,
     ime: bool,
-    /// Whether anything of the window can be seen.
-    visible: bool,
+    minimized: bool,
+    /// Nothing of the window can be seen, says the system.
+    covered: bool,
+    /// When to look again whether it is, on Windows, which doesn't tell.
+    look_at: Option<Instant>,
     /// A frame of an animation is due.
     animating: bool,
     last_frame: Instant,
@@ -124,6 +134,17 @@ struct Main {
     /// How many of [`MEMORY_REPORTS`] have been written.
     reports: usize,
     give_back_at: Option<Instant>,
+    /// When a window nobody sees lets go of what it needs only for drawing.
+    rest_at: Option<Instant>,
+    /// When the last of the reports was written, and what processors had done for the app by then.
+    worked: (Instant, Duration),
+}
+
+impl Shown {
+    /// Whether anything of the window can be seen.
+    fn visible(&self) -> bool {
+        !self.minimized && !self.covered
+    }
 }
 
 /// What the memory was at a step of the start.
@@ -230,7 +251,9 @@ impl Main {
             backdrop: Backdrop::new(&DEFAULT_PALETTE),
             cursor: CursorIcon::Default,
             ime: false,
-            visible: true,
+            minimized: false,
+            covered: false,
+            look_at: cfg!(windows).then(Instant::now),
             animating: false,
             last_frame: Instant::now(),
             pace,
@@ -282,6 +305,14 @@ impl Main {
             self.changed = true;
         }
         Ok(())
+    }
+
+    /// The system says, or it was found, that the window can or can't be seen.
+    fn cover(&mut self, covered: bool) {
+        let Some(shown) = self.shown.as_mut().filter(|shown| shown.covered != covered) else { return };
+        shown.covered = covered;
+        shown.animating |= !covered;
+        self.rest_at = covered.then(|| Instant::now() + UNSEEN);
     }
 
     /// A screen reader came, went, or wants something done.
@@ -356,7 +387,7 @@ impl Main {
             let window = shown.renderer.window();
             window.set_ime_cursor_area(PhysicalPosition::new(area.left, area.top), PhysicalSize::new(area.width(), area.height()));
         }
-        if shown.tree.dirty() && shown.visible {
+        if shown.tree.dirty() && shown.visible() {
             shown.renderer.window().request_redraw();
         }
     }
@@ -483,8 +514,9 @@ impl Main {
     fn resized(&mut self, size: PhysicalSize<u32>) -> Result<(), Box<dyn Error>> {
         let Some(shown) = &mut self.shown else { return Ok(()) };
         // On Windows a minimized window has no size.
-        shown.visible = size.width > 0 && size.height > 0;
-        if !shown.visible {
+        shown.minimized = size.width == 0 || size.height == 0;
+        self.rest_at = shown.minimized.then(|| Instant::now() + UNSEEN);
+        if shown.minimized {
             return Ok(());
         }
         shown.renderer.resize()?;
@@ -516,14 +548,14 @@ impl Main {
                 self.changed = true;
             }
             WindowEvent::Occluded(hidden) => {
-                if let Some(shown) = &mut self.shown {
-                    shown.visible = !hidden;
-                    shown.animating |= !hidden;
-                }
+                self.cover(hidden);
             }
             WindowEvent::Focused(active) => {
                 self.held = ModifiersState::empty();
                 self.pointer.on_title_bar = None;
+                if active && cfg!(windows) {
+                    self.cover(false);
+                }
                 if let Some(shown) = &mut self.shown {
                     shown.tree.set_active(active);
                 }
@@ -597,7 +629,7 @@ impl ApplicationHandler<Event> for Main {
         let cover = matches!(event, Event::Cover(_));
         self.app.event(event, |image| shown.renderer.upload(image));
         self.changed |= !cover;
-        if cover && shown.visible {
+        if cover && shown.visible() {
             shown.renderer.window().request_redraw();
         }
         self.settle(event_loop);
@@ -636,9 +668,27 @@ impl ApplicationHandler<Event> for Main {
             process::give_back_memory();
             note_memory("after giving back");
         }
+        if self.rest_at.is_some_and(|at| now >= at) {
+            self.rest_at = None;
+            if let Some(shown) = self.shown.as_mut().filter(|shown| !shown.visible()) {
+                shown.tree.rest();
+                shown.renderer.rest();
+                process::give_back_memory();
+            }
+        }
+        #[cfg(windows)]
+        if let Some(shown) = self.shown.as_mut().filter(|shown| !shown.minimized && shown.look_at.is_some_and(|at| now >= at)) {
+            let covered = desktop::covered(handle(shown.renderer.window()));
+            shown.look_at = Some(now + LOOK[covered as usize]);
+            self.cover(covered);
+        }
+        let look_at = self.shown.as_ref().filter(|shown| !shown.minimized).and_then(|shown| shown.look_at);
         let mut report_at = MEMORY_REPORTS.get(self.reports).map(|after| self.started + Duration::from_secs(*after));
         if report_at.is_some_and(|at| now >= at) {
-            log::line(&format!("{} | {}", memory::report(), self.app.status()));
+            let worked = process::worked().unwrap_or_default();
+            let (since, before) = std::mem::replace(&mut self.worked, (now, worked));
+            let busy = worked.saturating_sub(before).as_secs_f64() / (now - since).as_secs_f64().max(0.001);
+            log::line(&format!("cpu={:.1}% of one core | {} | {}", busy * 100.0, memory::report(), self.app.status()));
             self.reports += 1;
             report_at = None;
         }
@@ -651,13 +701,13 @@ impl ApplicationHandler<Event> for Main {
             }
             tell_at = *due;
         }
-        let next_frame = self.shown.as_ref().filter(|shown| shown.animating && shown.visible).map(|shown| shown.last_frame + shown.pace);
+        let next_frame = self.shown.as_ref().filter(|shown| shown.animating && shown.visible()).map(|shown| shown.last_frame + shown.pace);
         if let (Some(at), Some(shown)) = (next_frame, &self.shown)
             && now >= at
         {
             shown.renderer.window().request_redraw();
         }
-        let next = [self.app.wakes_at(), tell_at, self.save_at, self.log_at, report_at, self.give_back_at, next_frame.filter(|at| now < *at)].into_iter().flatten().min();
+        let next = [self.app.wakes_at(), tell_at, self.save_at, self.log_at, report_at, self.give_back_at, self.rest_at, look_at, next_frame.filter(|at| now < *at)].into_iter().flatten().min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
@@ -692,6 +742,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         frames: 0,
         reports: 0,
         give_back_at: Some(Instant::now() + SETTLED),
+        rest_at: None,
+        worked: (Instant::now(), Duration::ZERO),
     };
     event_loop.run_app(&mut main)?;
     Ok(())

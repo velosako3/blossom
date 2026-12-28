@@ -15,10 +15,11 @@ mod swipe;
 #[cfg(test)]
 mod tests;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use skia_safe::{Image, Point, Rect};
+use skia_safe::{Image, Point, Rect, Surface};
 
 use crate::color::Rgba;
 use crate::glass::{Glass, Quality};
@@ -163,6 +164,8 @@ pub struct Tree<M> {
     icons: Icons,
     labels: HashMap<layout::LabelKey, Rc<Label>>,
     glasses: Vec<Glass>,
+    /// The background of this frame, which every glass panel shows a piece of.
+    background: RefCell<Option<Surface>>,
     pointer: Option<Point>,
     hovered: Vec<Id>,
     /// Held by the pointer or by a key.
@@ -213,6 +216,7 @@ impl<M: Clone> Tree<M> {
             icons: Icons::default(),
             labels: HashMap::new(),
             glasses: Vec::new(),
+            background: RefCell::default(),
             pointer: None,
             hovered: Vec::new(),
             pressed: None,
