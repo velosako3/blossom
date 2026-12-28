@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "blossom-local"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The music files in the folders you choose"
+
+[dependencies]
+# Already in the program through rustls.
+aws-lc-rs = { version = "1.20", default-features = false }
+blossom-sources = { path = "../sources" }
+lofty = "0.26.0"
+notify = "9.0.1"
+url = "2.5"
