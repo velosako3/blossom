@@ -379,7 +379,7 @@ pub fn notices(offline: bool, out_of_space: bool, colors: &Colors) -> Option<Vie
 
 /// `PlaybackErrorBanner`: over everything, 48 dp from the top.
 pub fn error_banner(title: &str, colors: &Colors) -> View<Message> {
-    let pill = row(vec![centered(fill(np::NP_FAILED, &[&title]), BODY_MEDIUM, colors.on_surface)]).max_width(480.0).padding(20.0, 12.0).glass(RADIUS_FULL, false);
+    let pill = row(vec![centered(fill(np::NP_FAILED, &[&title]), BODY_MEDIUM, colors.on_surface).announced()]).max_width(480.0).padding(20.0, 12.0).glass(RADIUS_FULL, false);
     let fade = Spec::Spring { damping: 1.0, stiffness: 400.0 };
     let pill = pill.appear(How::Fade, fade, fade).key(1);
     column(vec![pill]).cross(Align::Center).overlay(Overlay { left: Some(0.0), right: Some(0.0), top: Some(48.0), bottom: None })

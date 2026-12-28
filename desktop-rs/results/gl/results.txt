@@ -1,5 +1,5 @@
-m0_full_dark_scroll0.png           pass mean 0.0000 max 0.61 past-limit 0.0000 % worst block 0.01 at 1672,584
-m0_full_dark_scroll130.png         pass mean 0.0000 max 0.62 past-limit 0.0000 % worst block 0.01 at 1720,704
+m0_full_dark_scroll0.png           pass mean 0.0000 max 0.61 past-limit 0.0000 % worst block 0.01 at 192,96
+m0_full_dark_scroll130.png         pass mean 0.0000 max 0.62 past-limit 0.0000 % worst block 0.01 at 192,96
 m0_full_dark_scroll1777.png        pass mean 0.0000 max 0.62 past-limit 0.0000 % worst block 0.01 at 1544,296
 m0_full_light_scroll130.png        pass mean 0.0000 max 0.78 past-limit 0.0000 % worst block 0.01 at 1896,320
 m0_off_dark_scroll130.png          pass mean 0.0034 max 1.15 past-limit 0.0000 % worst block 0.23 at 328,976

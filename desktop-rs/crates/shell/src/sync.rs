@@ -211,7 +211,7 @@ pub fn pair(state: &Pair, version: u64, colors: &Colors) -> View<Message> {
     };
     if let Some(status) = status {
         let failed = matches!(state.status, Status::Failed(_));
-        parts.push(Box::new(move |colors| lines(status.as_str(), TITLE_MEDIUM, if failed { colors.error } else { colors.on_surface }, 1_000)));
+        parts.push(Box::new(move |colors| lines(status.as_str(), TITLE_MEDIUM, if failed { colors.error } else { colors.on_surface }, 1_000).announced()));
     }
     if let Some(code) = state.code.clone() {
         parts.push(Box::new(|colors| row(vec![quiet(s::PAIR_SHOW_HINT, BODY_MEDIUM, colors)]).main(Align::Center)));

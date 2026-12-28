@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use blossom_library::LyricsCache;
 use blossom_library::op::now_ms;
@@ -16,11 +16,13 @@ use blossom_shell::shell::page_size;
 use blossom_sources::TrackId;
 use blossom_ui::view::{View, widget};
 
-use super::{App, Event};
+use super::{App, Event, ask};
 use crate::log;
 
 /// From this width of the page on, the full player has the lyrics beside the cover.
 const WIDE: f32 = 840.0;
+/// The song that plays has its own lyrics looked up first.
+const AFTER_THE_CURRENT: Duration = Duration::from_secs(3);
 
 type Shared = Rc<RefCell<LyricsPanel>>;
 
@@ -34,6 +36,20 @@ pub(super) struct Sung {
     pub(super) full_screen: bool,
     /// Whether a narrow full player shows the lyrics in place of the cover.
     pub(super) instead_of_cover: bool,
+    /// The song after this one, and when to look for its lyrics unless that has been done.
+    next: Option<TrackId>,
+    pub(super) next_at: Option<Instant>,
+}
+
+impl Sung {
+    /// True once for each song that has been `next` for long enough.
+    fn is_time_for(&mut self, next: Option<&TrackId>, now: Instant) -> bool {
+        if self.next.as_ref() != next {
+            self.next = next.cloned();
+            self.next_at = next.map(|_| now + AFTER_THE_CURRENT);
+        }
+        self.next_at.take_if(|at| now >= *at).is_some()
+    }
 }
 
 /// `lyrics_cache` in the library's database, for the thread that looks something up.
@@ -121,6 +137,17 @@ impl App {
         );
     }
 
+    /// The next song's lyrics are looked up while this one plays, so that a skip shows them at once.
+    pub(super) fn look_ahead(&mut self, now: Instant) {
+        let next = self.state.index.and_then(|index| self.state.queue.get(index + 1));
+        if !self.sung.is_time_for(next.map(|track| &track.id), now) {
+            return;
+        }
+        let (Some(track), Some(services)) = (next.cloned(), &self.services) else { return };
+        let kept = Kept(self.library_path.clone());
+        ask(&services.online, move |online| resolve(&track, || online.lyrics_of_file(&track), &kept, |query| online.lyrics(query), now_ms()), |_| {});
+    }
+
     /// Lyrics are looked up anew from the next song on.
     pub(super) fn forget_lyrics(&mut self) {
         if let Some(library) = &self.library_path {
@@ -144,5 +171,26 @@ impl App {
 
     pub(super) fn main_lyrics(&self) -> Option<View<Message>> {
         self.sung.main.clone().map(|panel| widget(panel).fill())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_next_song_is_looked_up_once_it_has_stayed_the_next() {
+        let (mut sung, start) = (Sung::default(), Instant::now());
+        let after = |seconds: u64| start + Duration::from_secs(seconds);
+        let (one, two) = (TrackId::parse("ytm:one").unwrap(), TrackId::parse("ytm:two").unwrap());
+        assert!(!sung.is_time_for(None, start));
+        assert!(!sung.is_time_for(Some(&one), start));
+        assert!(!sung.is_time_for(Some(&two), after(2)), "skipped");
+        assert!(!sung.is_time_for(Some(&two), after(4)));
+        assert_eq!(sung.next_at, Some(after(5)));
+        assert!(sung.is_time_for(Some(&two), after(5)));
+        assert!(!sung.is_time_for(Some(&two), after(60)), "only once");
+        assert!(!sung.is_time_for(None, after(61)));
+        assert_eq!(sung.next_at, None, "nothing to wake up for");
     }
 }

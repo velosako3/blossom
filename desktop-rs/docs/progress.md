@@ -17,51 +17,61 @@ The first build froze on exit on that computer. The freeze matches one reproduce
 past the OpenGL context, and Skia waits in `while (glGetError() != 0)` for a driver that reports the missing context as an
 error. `Gl` now releases everything first.
 
-**The app itself exists since then: `crates/blossom`, installed as "blossom preview".** The user asked for something to
-click and play before anything else, so parts of M1 to M5 come first. It has the window (own title bar, moving, resizing,
-double click, saved place), Home, Search, album, playlist and artist pages, the queue with dragging, the player bar, the
-keyboard shortcuts and the colours of the cover. YouTube Music plays as a guest. Since 0.4.0 also:
+**The app itself is `crates/blossom`, installed as "blossom preview" beside the Kotlin app.** Version 0.5.0 has every
+screen and feature of the Kotlin desktop app that could be found in its source, except what "Not in it" below names:
 
-- The library in the Kotlin app's SQLite format (`crates/library`): playlists, likes, plays, synced settings, all as
-  operations in a log, like there. The first start copies the installed Kotlin app's database and appearance settings
-  into the preview's own folder, under a new device ID. The Kotlin app's files are only read.
-- Library page (playlists with search, sort, grid, folders, pins, menus; Liked Songs), playlist page (typing a name and
-  description, dragging, multi-select, removing), the sheets and dialogs, playlists in the sidebar, the heart.
-- The full player. Its menu is where songs are added to playlists, as in the Kotlin app.
-- Lyrics after 0.4.0: thirteen sources with their formats and timing (`crates/lyrics`), the panel that sings along word
-  by word (`shell/src/lyrics`) beside the page, beside or instead of the cover, and over the whole window; saved in the
-  library. 45 scenes are compared with Compose, all pass. Of the sources only YouTube Music could be asked from the
-  container; the CI job `play` prints what each one answers. Differences: a new song's lyrics open at the top.
-- Sound after 0.4.0: songs follow each other without a gap (if both have the same sample rate), crossfade, the ten-band
-  equalizer with its page, and the sleep timer. The equalizer is a port of VLC's (`blossom-audio/src/equalizer.rs`), which
-  the Kotlin app uses, so it also makes everything about 12 dB quieter when it is on. Differences, on purpose: a
-  crossfade keeps the loudness even at every sample instead of setting volumes every 50 ms, and after the sleep timer
-  the volume is what it was before instead of 100 %. Heard through PulseAudio in the container; not on a real sound card.
-- Media keys and the system's player controls (`crates/media`): MPRIS on Linux, tried with `gdbus` against the running
-  app; the System Media Transport Controls on Windows, where a test asks Windows what it shows and presses pause.
-- Settings: theme (also following the system), glass, reduced motion, the system's title bar, autoplay, about. Only what
-  does something is shown; the other rows come with what they set. The hint under "Glass effects" says Auto steps down
-  when the device can't keep up; that needs the frame budget monitor, which is missing, so Auto is FULL.
-- Stats: week, month and year, without Wrapped. Names of months and days are English; the Kotlin app takes the system's.
-- What was listened to is recorded for them, also after a crash (`library/src/plays.rs`).
+- **Library** (`crates/library`): the Kotlin app's SQLite format, everything as operations in a log. The first start copies
+  the installed Kotlin app's database and appearance settings into the preview's own folder under a new device ID. The
+  Kotlin app's files are only read.
+- **Playback** (`blossom-audio`, `player`): gapless, crossfade, the ten-band equalizer, sleep timer, queue, autoplay.
+- **Lyrics** (`crates/lyrics`, `shell/src/lyrics`): thirteen sources, word by word, beside the page, in the full player and
+  over the whole window. The next song's are looked up while this one plays.
+- **Media keys** (`crates/media`): MPRIS and the System Media Transport Controls.
+- **Local files and saved songs** (encrypted in the Kotlin app's format), the storage page, the page without a connection.
+- **Other sources and import**: SoundCloud, Untitled, Unreleased, playlists from Spotify and YouTube, sign-in with a cookie.
+- **Discord, Last.fm, ListenBrainz, the update check** (`crates/integrations`).
+- **Sync** over Google Drive, Dropbox, WebDAV or a folder, and pairing over the local network (`crates/sync`). A Gradle test
+  (`DesktopRsInteropTest`) lets the Kotlin code and this one pair and sync with each other.
+- **Wrapped, the welcome, licences, stats, all settings.**
+- **Motion**: see `animations.md`. The frame budget monitor steps automatic glass down when frames take too long.
+- **Screen readers** through accesskit: every control, list, slider and text field, and messages say themselves. Read here
+  over AT-SPI; Narrator on Windows has not been tried.
+- **Packages**: MSI and portable zip for Windows, AppImage and .deb for Linux, all made by the `desktop-rs` workflow. The
+  .deb needs glibc 2.39 (Ubuntu 24.04 or newer).
 
-**The real app is just over the limit of 80 MB: the user read 84 MB and 1.5 % of the processor in Task Manager for 0.4.0**
-(0.3.1 had 110 idle and 120 playing). See "Memory of the real app".
+Nothing is drawn while the window is minimised or wholly covered, and after ten seconds of that Skia's caches are emptied.
 
-Not in it yet: Wrapped, the rest of Settings, Local files, Saved, Import, Unreleased (their pages say they are on their way),
-sign-in, offline songs, sync, Discord, scrobbling, updates. Also missing in what is there: the fade between pages and of
-the error message, the sliding panel, swiping playlist rows away, long titles that scroll in the full player, narrow
-windows (MediumShell), the frame budget monitor, and screen readers. When
-YouTube refuses the VISIONOS client, there is no second way (NewPipe's) yet.
+**The real app was just over the limit of 80 MB when it was last measured on real hardware: the user read 84 MB and 1.5 % of
+the processor in Task Manager for 0.4.0** (0.3.1 had 110 idle and 120 playing). 0.5.0 has not been measured there. See
+"Memory of the real app".
 
-One deliberate difference: sheets and dialogs lie over everything. In the Kotlin app those of the library are part of
-the page and can end up partly under the player bar.
+Not in it, or not tried:
 
-It keeps its data in `blossom-preview` instead of `blossom` until it can take over completely. Errors go to `blossom.log`
-there. `BLOSSOM_DATA_DIR` sets another folder (nothing is copied into it unless `BLOSSOM_IMPORT_DIR` names a Kotlin
-app's folder), `BLOSSOM_LOG=1` prints a line of state every second.
+- NewPipe's way to a stream when YouTube refuses the VISIONOS client.
+- Songs in HLS with MPEG-TS parts, chained Ogg, and WebM's `DiscardPadding`.
+- Google Drive, Dropbox, Last.fm and Discord need the app's own keys, which the workflow takes from the repository's
+  secrets. Without them these rows are hidden or off, as in the Kotlin app.
+- The update check is off in preview builds, because the releases on GitHub still hold the Kotlin app.
+- It keeps its data in `blossom-preview` instead of `blossom` until it can take over completely.
+- Narrow windows (MediumShell): the smallest window is wider than that.
 
-Next step: local files and offline songs. The user's `memory=` log lines are still wanted.
+Different from the Kotlin app on purpose:
+
+- Sheets and dialogs lie over everything; the library's could end up partly under the player bar.
+- A new song's lyrics open at the top. A crossfade keeps the loudness even at every sample instead of setting volumes every
+  50 ms. After the sleep timer the volume is what it was before instead of 100 %.
+- The local library shows one entry per song ID. HLS songs can be saved offline. Discord hears of changes once in 5 s.
+- "Import Spotify Liked Songs" works. A press on Wrapped of more than half a second only pauses.
+- Names of months and days are English; the Kotlin app takes the system's.
+- `animations.md` has those of the motion.
+
+The equalizer makes everything about 12 dB quieter when it is on, because VLC's does, which the Kotlin app uses.
+
+Errors go to `blossom.log` in the data folder. `BLOSSOM_DATA_DIR` sets another folder (nothing is copied into it unless
+`BLOSSOM_IMPORT_DIR` names a Kotlin app's folder), `BLOSSOM_LOG=1` prints a line of state every second, and `BLOSSOM_SCRIPT`
+names a file of steps the app goes through by itself (`crates/blossom/src/script.rs`).
+
+Next step: the user's report of `measure.cmd` for 0.5.0, which says whether the five states pass.
 
 ## Memory of the real app
 
@@ -79,6 +89,13 @@ Next step: local files and offline songs. The user's `memory=` log lines are sti
   software OpenGL). One HTTP client instead of two. **Not measured on a graphics card.**
 - The log says how much memory there was at each step of the start ("with OpenGL", "after the first frame" and so on).
 - `blossom.log` gets a `memory=` line after 20 s, 1, 5, 15 and 30 minutes that says what kind of memory it is.
+- In 0.5.0 the background is drawn once per frame and copied to the glass panels: 1,954 OpenGL calls became 1,622, 173 changes
+  of program 151 and the main thread's 8.37 ms 8.07 (software OpenGL), for 8 MB more of graphics memory at 1080p.
+- In 0.5.0 on Windows the app waits for the desktop's own clock instead of the driver's, if all screens have the same rate.
+  The idea is that some drivers spin while they wait, which would show as processor time. **Not measured.**
+- `scripts/measure-app.sh` and `measure-app.ps1` run the real app through all five states. Here, with software OpenGL, which
+  doesn't count: 186, 207, 200 and 221 MB PSS for (a) to (d), nearly all Mesa's; first frame 205 to 238 ms warm.
+- That script found a crash: a playlist's cover without room for its icon ended the app. Fixed, with a test.
 - Ideas if that isn't enough, unmeasured: Direct3D instead of OpenGL, storing Skia's compiled programs (33 are compiled at
   every start), fewer threads. Trimming the working set would lower the figure without needing less, so it isn't done.
 
@@ -99,6 +116,7 @@ scrolling grid of 200 covers (1,000 with `--covers 1000`), and a streamed Opus t
 - `library`: the database. `testdata/kotlin.db` was written by the Kotlin code (`DesktopRsFixtureTest`), and a test checks
   that both project the same operations to the same rows.
 - `sources`: YouTube Music. `player`: the queue and what happens when a stream breaks. `blossom-audio`: one voice.
+- `lyrics`, `integrations`, `sync`, `store` (saved songs, keys, preferences): as their names say.
 - `media`: media keys and the system's player controls. `window`: the renderer and process code. `blossom`: `main.rs` is the window, `app.rs` what the app knows and does.
 
 ## Commands
@@ -108,6 +126,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 scripts/compare.sh                    # Rust against the committed Compose references, writes results/
 scripts/measure.sh --long --4k        # Linux: RAM, start-up, frame times
+scripts/measure-app.sh                 # Linux: the real app in states (a) to (d); --long adds (e)
+scripts/package-linux.sh out           # .deb, and AppImage if APPIMAGETOOL names appimagetool
 scripts/try-app.sh target/fast/blossom  # searches, clicks a song, listens to what reaches the sound card
 SERVER=target/debug/m0-server TRACK=crates/m0/data/loop.webm scripts/try-app.sh target/debug/blossom  # without YouTube
 scripts/render-reference.sh           # re-renders reference/compose (Gradle, about 3 minutes)
@@ -123,8 +143,9 @@ a compiler; the Windows one needs the Visual C++ runtime, which hasn't been trie
 A scene passes when at most 0.1 % of its pixels differ by more than 2.3 (CIEDE2000), the mean difference is at most 0.3,
 and no 8x8 block averages above 2.3. The threshold was set before the first comparison and has not been changed.
 
-- 155 scenes on the CPU, all passing: M0's, the controls in motion, the lyrics, Material's slider and the equalizer page.
-  The other new screens have no references yet; they were only looked at.
+- 245 scenes on the CPU, all passing: M0's, controls, ripples and long titles in motion, the lyrics, pages changing, the panel
+  sliding, and the pages listed in `results/cpu/results.md`. Home, search, albums, artists, playlists, the full player and
+  the sheets have no references; they were only looked at.
 - Of M0's scenes on the CPU renderer on both sides, 30 of 30 pass, 22 are identical in every pixel (all 18 background frames, and the
   glass panels at FULL and REDUCED). `results/cpu/results.md`.
 - Real OpenGL windows on both sides: 6 of 6 pass, worst mean 0.005. `results/gl/results.txt`. Both ran on Mesa's software
@@ -195,6 +216,5 @@ and a first frame of about 2.9 s. That shows the script works and nothing more. 
 
 ## Left
 
-- M0: the remaining measurements on real computers, listed at the top. State (c), the full player
-  with word-by-word lyrics, can only be measured once it exists (M5).
-- M1, M2, M3 and M5: in progress. M4 beyond YouTube Music, M6, most of M7: everything. `docs/animations.md` belongs to M1.
+- The five states on real computers, 4K, start-up time, and Linux with a graphics card.
+- What "Not in it, or not tried" names, and taking over the Kotlin app's data folder.

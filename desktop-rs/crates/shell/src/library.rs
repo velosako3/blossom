@@ -415,7 +415,7 @@ fn header(page: &OwnPlaylist, here: &Here, colors: &Colors) -> View<Message> {
 
 /// `DragHandle` with the 8 dp around it.
 pub(crate) fn drag_handle(rows: Range<usize>, colors: &Colors, on_move: impl Fn(usize, usize) -> Message + 'static, on_drop: Message) -> View<Message> {
-    row(vec![icon(icons::DRAG_HANDLE, 24.0, colors.on_surface_variant)]).padding(8.0, 8.0).handle(rows, on_move, on_drop)
+    row(vec![icon(icons::DRAG_HANDLE, 24.0, colors.on_surface_variant)]).padding(8.0, 8.0).role(Role::Image, l::PL_REORDER).handle(rows, on_move, on_drop)
 }
 
 fn entry_row(page: &OwnPlaylist, here: &Here, i: usize, colors: &Colors) -> View<Message> {
@@ -436,7 +436,7 @@ fn entry_row(page: &OwnPlaylist, here: &Here, i: usize, colors: &Colors) -> View
         trailing.push(mark(icons::CHECK_CIRCLE, 20.0, colors.accent));
     }
     if entry.status == EntryStatus::Uncertain {
-        trailing.push(mark(icons::HELP_OUTLINE, 18.0, colors.on_surface_variant));
+        trailing.push(mark(icons::HELP_OUTLINE, 18.0, colors.on_surface_variant).role(Role::Image, l::PL_UNCERTAIN));
     }
     if track.is_some_and(|track| here.saved.has(&track.id)) {
         trailing.push(saved_icon(colors));

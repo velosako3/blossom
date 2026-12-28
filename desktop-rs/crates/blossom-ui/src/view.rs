@@ -264,6 +264,8 @@ pub struct More<M> {
     /// Pushed out to the side.
     pub on_swipe: Option<M>,
     pub handle: Option<Handle<M>>,
+    /// A text that a screen reader says by itself when it appears or changes.
+    pub announced: bool,
 }
 
 /// Dragging this carries the row of the list it is in to another place.
@@ -534,7 +536,11 @@ impl<M> View<M> {
         self
     }
     fn more(&mut self) -> &mut More<M> {
-        self.more.get_or_insert_with(|| Box::new(More { on_hold: None, on_delete: None, on_swipe: None, handle: None }))
+        self.more.get_or_insert_with(|| Box::new(More { on_hold: None, on_delete: None, on_swipe: None, handle: None, announced: false }))
+    }
+    pub fn announced(mut self) -> Self {
+        self.more().announced = true;
+        self
     }
     pub fn on_hold(mut self, message: M) -> Self {
         self.more().on_hold = Some(message);

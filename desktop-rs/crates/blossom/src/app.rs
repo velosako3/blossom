@@ -848,6 +848,7 @@ impl App {
     /// Does what is due. True if that changes the view.
     pub fn tick(&mut self, now: Instant) -> bool {
         self.keep_checkpoint(now);
+        self.look_ahead(now);
         let search = self.search_at.is_some_and(|at| now >= at);
         if search {
             self.run_search(false);
@@ -858,7 +859,7 @@ impl App {
     /// When [`App::tick`] has something to do.
     pub fn wakes_at(&self) -> Option<Instant> {
         let card = self.next_card_at().map(|at| self.started + Duration::from_nanos(at.max(0) as u64));
-        [card, self.search_at, self.error_until, self.device.notice_until, self.checkpoint_at(), self.sync_at()].into_iter().flatten().min()
+        [card, self.sung.next_at, self.search_at, self.error_until, self.device.notice_until, self.checkpoint_at(), self.sync_at()].into_iter().flatten().min()
     }
 
     // Showing

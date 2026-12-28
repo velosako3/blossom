@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use accesskit::{Action, ActionData, ActionRequest, Node, NodeId, Rect as Area, Role as Kin, TextPosition, TextSelection, Toggled, TreeId, TreeInfo, TreeUpdate};
+use accesskit::{Action, ActionData, ActionRequest, Live, Node, NodeId, Rect as Area, Role as Kin, TextPosition, TextSelection, Toggled, TreeId, TreeInfo, TreeUpdate};
 use skia_safe::Rect;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -162,6 +162,9 @@ impl<M: Clone> Tree<M> {
                 }
                 let mut node = Node::new(Kin::Label);
                 node.set_value(&**text);
+                if view.more.as_ref().is_some_and(|more| more.announced) {
+                    node.set_live(Live::Polite);
+                }
                 return Some(node);
             }
             (_, Role::Switch) => Kin::Switch,
@@ -568,5 +571,27 @@ mod tests {
         let sheet = column(vec![press(3)]).modal().role(Role::None, "Sheet");
         let tree = &mut tree((300.0, 200.0), column(vec![press(1), sheet]));
         assert_eq!(read(&Reader::new(tree.tell_all("blossom"), true)), ["Window blossom *", "Dialog Sheet", "Button Row 3"]);
+    }
+
+    #[test]
+    fn a_message_is_said_by_itself() {
+        let label = |words: &str| text(words, crate::text::BODY_LARGE, DARK.on_surface);
+        let mut tree = tree((300.0, 200.0), column(vec![label("Couldn't play it").announced(), label("Home")]));
+        let live = |tree: &mut Tree<Sent>, words: &str| {
+            let id = id_of(tree, words);
+            tree.tell_all("blossom").nodes.into_iter().find(|(other, _)| *other == id).unwrap().1.live()
+        };
+        assert_eq!((live(&mut tree, "Couldn't play it"), live(&mut tree, "Home")), (Some(Live::Polite), None));
+    }
+
+    #[test]
+    fn a_script_presses_by_name() {
+        let title = text("Song 1", crate::text::BODY_LARGE, DARK.on_surface);
+        let card = column(vec![title, text("Artist", crate::text::BODY_LARGE, DARK.on_surface)]).on_click(Sent::Press(1));
+        let mut tree = tree((300.0, 200.0), column(vec![press(10), press(8).enabled(false), card]));
+        assert!(tree.press("Song 1"), "the title is enough");
+        assert!(!tree.press("Row 1"), "but not half of a word");
+        assert!(!tree.press("Row 8"), "it is disabled");
+        assert_eq!(tree.take_messages(), [Sent::Press(1)]);
     }
 }
