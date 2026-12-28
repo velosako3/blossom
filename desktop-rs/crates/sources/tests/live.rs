@@ -7,7 +7,7 @@ use blossom_sources::ytm::Ytm;
 use blossom_sources::{AudioQuality, SearchFilter};
 
 fn ytm() -> Ytm {
-    Ytm::new(blossom_sources::http_client().unwrap())
+    Ytm::new(blossom_sources::http_client().unwrap(), Box::new(|| None))
 }
 
 #[test]

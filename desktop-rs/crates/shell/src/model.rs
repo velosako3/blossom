@@ -11,6 +11,7 @@ use blossom_library::{Playlist, Summary};
 use blossom_offline as offline;
 use blossom_player::EqSettings;
 use blossom_sources as sources;
+use blossom_sources::trackers::TrackerSong;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
@@ -33,10 +34,25 @@ pub enum Destination {
     /// One of blossom's own.
     Own(Rc<str>),
     LocalFiles,
+    /// The artists with unreleased catalogues, and one of them.
+    Unreleased,
+    UnreleasedArtist(Rc<str>),
     Import,
     Equalizer,
     Storage,
+    Licenses,
+    SignIn(Account),
+    Sync,
     NowPlaying,
+}
+
+/// What someone can sign in to. Everything public works without.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Account {
+    YoutubeMusic,
+    Spotify,
+    LastFm,
+    ListenBrainz,
 }
 
 /// `Navigator`: a stack of screens on top of a page of the sidebar.
@@ -226,6 +242,62 @@ pub enum Sheet {
     SleepTimer,
     /// Asks whether to delete all saved music.
     RemoveSaved,
+    /// Asks which playlist an import goes into.
+    ImportInto,
+    Replace(Replacement),
+    /// The menu of a song on a tracker.
+    Song(Rc<TrackerSong>),
+    /// Waits for the approval on Last.fm's page.
+    LastFm,
+    /// Asks for the token of ListenBrainz; what is typed so far.
+    Token(Rc<str>),
+}
+
+/// A song that is to take the place of a playlist's entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replacement {
+    pub playlist: Rc<str>,
+    pub entry: Rc<str>,
+    /// Of what is to be replaced.
+    pub title: Rc<str>,
+    /// Look for uploads and not for songs of YouTube Music.
+    pub uploads: bool,
+    /// None while they are looked for.
+    pub found: Option<Arc<[sources::Track]>>,
+}
+
+/// What is to happen with a link on the import page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Into a new playlist with the name that was typed.
+    New,
+    Into(Rc<str>),
+    /// Into the playlist that came from there before, or into another new one.
+    Update,
+    Copy,
+    /// Start over. What runs goes on.
+    Reset,
+}
+
+/// How the songs of a tracker are in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sorted {
+    Tracker,
+    Name,
+    Longest,
+}
+
+/// Something chosen or typed on the pages of unreleased songs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unreleased {
+    /// Words to look for, among the artists or an artist's songs.
+    Artists(String),
+    Songs(String),
+    ByAlbum(bool),
+    Sort(Sorted),
+    HideEdits(bool),
+    /// Shows the songs of an album, or no longer.
+    Toggle(Rc<str>),
 }
 
 /// What a name is asked for.
@@ -281,7 +353,7 @@ pub enum GlassPreference {
 }
 
 /// What the page of the settings shows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub theme: ThemeMode,
     pub glass: GlassPreference,
@@ -289,10 +361,43 @@ pub struct Settings {
     /// From the next start on.
     pub system_title_bar: bool,
     pub autoplay: bool,
+    /// Snippets and partial songs too.
+    pub all_unreleased: bool,
+    /// Save imported untitled songs on this device.
+    pub save_untitled: bool,
     /// Seconds.
     pub crossfade: u32,
     pub equalizer: EqSettings,
     pub offline: offline::Settings,
+    pub accounts: Accounts,
+    /// Of the app itself.
+    pub version: &'static str,
+    /// Tell Discord what plays.
+    pub discord: bool,
+    /// Ask GitHub for newer versions.
+    pub update_check: bool,
+}
+
+/// Which accounts are signed in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Accounts {
+    pub youtube_music: bool,
+    pub spotify: bool,
+    /// False in a build without a key for it.
+    pub last_fm_works: bool,
+    /// The name of the user.
+    pub last_fm: Option<Arc<str>>,
+    pub listenbrainz: bool,
+}
+
+/// The page to sign in on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignIn {
+    pub account: Account,
+    /// What was pasted.
+    pub cookie: Rc<str>,
+    /// It isn't one.
+    pub refused: bool,
 }
 
 /// One of them, changed.
@@ -303,9 +408,13 @@ pub enum Setting {
     ReduceMotion(bool),
     SystemTitleBar(bool),
     Autoplay(bool),
+    AllUnreleased(bool),
+    SaveUntitled(bool),
     Crossfade(u32),
     Equalizer(EqSettings),
     Offline(offline::Settings),
+    Discord(bool),
+    UpdateCheck(bool),
 }
 
 /// When playing stops by itself.
@@ -430,6 +539,42 @@ pub enum Message {
     RemoveEntry(usize),
     MoveEntry { from: usize, to: usize },
     EntryMoved,
+    /// What is typed on the import page: a link, and the name of a new playlist.
+    ImportText(String),
+    ImportName(String),
+    Import(Step),
+    /// Opens the page for the songs liked on Spotify.
+    ImportLiked,
+    /// Looks for another match for what was imported, by its place.
+    FixImport(usize),
+    /// The song chosen in [`Sheet::Replace`].
+    ReplaceWith(sources::Track),
+    /// Adds what is new at the source of an imported playlist.
+    Refetch(Rc<str>),
+    Unreleased(Unreleased),
+    /// Asks the trackers again.
+    Refresh,
+    SaveAs { name: Rc<str>, tracks: Arc<[sources::Track]> },
+    PlayNext(sources::Track),
+    Enqueue(Arc<[sources::Track]>),
+    Like(sources::Track),
+    SignIn(Account),
+    SignOut(Account),
+    /// What is typed on the page to sign in, and in the dialog for ListenBrainz.
+    Cookie(String),
+    Token(String),
+    SaveCookie,
+    SaveToken,
+    /// blossom was approved on Last.fm's page.
+    LastFmApproved,
+    /// Installs the new version, or shows its page.
+    Update,
+    /// The welcome: on to its next step, closed for the page that was chosen in it, or shown again.
+    WelcomeNext,
+    Welcomed(Option<Destination>),
+    ShowWelcome,
+    /// Looks all lyrics up anew.
+    ForgetLyrics,
     /// Asks for a folder with music files.
     AddFolder,
     RemoveFolder(Rc<str>),

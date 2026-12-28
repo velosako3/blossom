@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What is asked of the network. Every request runs on a thread of its own and reports back.
 
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -9,9 +10,13 @@ use blossom_lyrics::{Finder, Lyrics, Query, Unreachable};
 use blossom_offline::Offline;
 use blossom_player::{Lookup, Media, StreamCache, Streams};
 use blossom_shell::model::SearchTab;
-use blossom_sources::ytm::{AlbumPage, ArtistPage, HomeSection, PlaylistPage, Ytm};
-use blossom_sources::{AudioQuality, Error, SearchFilter, SearchResults, SourceKind, StreamInfo, Track, TrackId};
+use blossom_sources::import::{ImportError, ImportedPlaylist};
+use blossom_sources::links::Link;
+use blossom_sources::trackers::{ArtistCatalog, Catalogs, TrackerArtist, curated};
+use blossom_sources::ytm::{AlbumPage, ArtistPage, HomeSection, PlaylistPage};
+use blossom_sources::{AudioQuality, Error, SearchFilter, SearchResults, SourceKind, Sources, StreamInfo, Track, TrackId};
 
+use crate::accounts::{self, Accounts};
 use crate::log;
 
 pub enum Page {
@@ -28,7 +33,8 @@ pub enum Address {
 }
 
 pub struct Online {
-    ytm: Ytm,
+    sources: Sources,
+    catalogs: Option<Catalogs>,
     streams: StreamCache,
     lyrics: Finder,
     /// Whether there is a network.
@@ -40,9 +46,12 @@ pub struct Online {
 }
 
 impl Online {
-    pub fn new(http: reqwest::blocking::Client) -> Self {
-        let ytm = Ytm::new(http.clone());
-        Self { lyrics: Finder::new(http, ytm.client()), ytm, streams: StreamCache::default(), connected: AtomicBool::new(true), saved: OnceLock::new(), local: OnceLock::new(), autoplay: AtomicBool::new(true) }
+    /// `trackers` is the folder for their catalogues.
+    pub fn new(http: reqwest::blocking::Client, trackers: Option<PathBuf>, accounts: Arc<Accounts>) -> Self {
+        let ytm = accounts.clone();
+        let sources = Sources::new(http.clone(), move || accounts.get(accounts::SPOTIFY), Box::new(move || ytm.get(accounts::YOUTUBE_MUSIC)));
+        let catalogs = trackers.map(|folder| Catalogs::new(http.clone(), folder));
+        Self { lyrics: Finder::new(http, sources.ytm.client()), sources, catalogs, streams: StreamCache::default(), connected: AtomicBool::new(true), saved: OnceLock::new(), local: OnceLock::new(), autoplay: AtomicBool::new(true) }
     }
 
     /// What is on this device.
@@ -66,7 +75,38 @@ impl Online {
         if let Ok(url) = std::env::var("BLOSSOM_TEST_STREAM") {
             return Ok(StreamInfo { url, headers: Vec::new(), mime_type: "audio/webm".into(), bitrate_kbps: None, expires_at: None });
         }
-        self.ytm.stream(&track.id, quality)
+        self.sources.stream(track, quality)
+    }
+
+    pub fn import(&self, link: &Link) -> Result<ImportedPlaylist, ImportError> {
+        self.sources.import(link)
+    }
+
+    /// The songs of YouTube Music for these words. None if it doesn't answer.
+    pub fn songs(&self, query: &str) -> Option<Vec<Track>> {
+        self.sources.ytm.search(query, SearchFilter::Songs).map(|found| found.songs).ok()
+    }
+
+    /// Songs for the place of one that is missing: `uploads`, or those of YouTube Music.
+    pub fn replacements(&self, query: &str, uploads: bool) -> Vec<Track> {
+        if uploads {
+            return self.sources.replacements(query);
+        }
+        self.songs(query).unwrap_or_default().into_iter().take(15).collect()
+    }
+
+    pub fn is_there(&self, id: &TrackId) -> Option<bool> {
+        self.sources.is_there(id)
+    }
+
+    pub fn unreleased_artists(&self) -> Vec<TrackerArtist> {
+        self.catalogs.as_ref().map_or_else(curated, Catalogs::artists)
+    }
+
+    pub fn unreleased_songs(&self, artist: &str, refresh: bool) -> Result<ArtistCatalog, Error> {
+        let catalogs = self.catalogs.as_ref().ok_or_else(|| Error::Failed("no folder for catalogues".into()))?;
+        let known = catalogs.artists().into_iter().chain(curated()).find(|other| other.name == artist);
+        catalogs.catalog(&known.unwrap_or_else(|| TrackerArtist { name: artist.into(), trackers: Vec::new() }), refresh)
     }
 
     /// Those kept with a music file.
@@ -76,7 +116,7 @@ impl Online {
     }
 
     pub fn home(&self) -> Result<Vec<HomeSection>, Error> {
-        self.ytm.home()
+        self.sources.ytm.home()
     }
 
     pub fn lyrics(&self, query: &Query) -> Result<Option<Lyrics>, Unreachable> {
@@ -88,9 +128,9 @@ impl Online {
 
     pub fn page(&self, address: &Address) -> Result<Page, Error> {
         match address {
-            Address::Album(id) => self.ytm.album(id).map(Page::Album),
-            Address::Artist(id) => self.ytm.artist(id).map(Page::Artist),
-            Address::Playlist(id) => self.ytm.playlist(id).map(Page::Playlist),
+            Address::Album(id) => self.sources.ytm.album(id).map(Page::Album),
+            Address::Artist(id) => self.sources.ytm.artist(id).map(Page::Artist),
+            Address::Playlist(id) => self.sources.ytm.playlist(id).map(Page::Playlist),
         }
     }
 
@@ -101,7 +141,7 @@ impl Online {
             SearchTab::Artists => SearchFilter::Artists,
             SearchTab::Playlists => SearchFilter::Playlists,
         };
-        self.ytm.search(query, filter)
+        self.sources.ytm.search(query, filter)
     }
 }
 
@@ -141,10 +181,10 @@ impl Streams for Online {
     }
 
     fn radio(&self, last: &Track) -> Vec<Track> {
-        if !self.autoplay.load(Ordering::Relaxed) || !self.is_online() {
+        if !self.autoplay.load(Ordering::Relaxed) || !self.is_online() || last.id.kind() != SourceKind::YoutubeMusic {
             return Vec::new();
         }
-        self.ytm.radio(&last.id).inspect_err(|e| log::line(&format!("no similar songs: {e:?}"))).unwrap_or_default()
+        self.sources.ytm.radio(&last.id).inspect_err(|e| log::line(&format!("no similar songs: {e:?}"))).unwrap_or_default()
     }
 
     fn is_online(&self) -> bool {

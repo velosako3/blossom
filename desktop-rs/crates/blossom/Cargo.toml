@@ -10,6 +10,7 @@ description = "blossom for Windows and Linux"
 [dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 blossom-audio = { path = "../blossom-audio" }
+blossom-integrations = { path = "../integrations" }
 blossom-library = { path = "../library" }
 blossom-local = { path = "../local" }
 blossom-lyrics = { path = "../lyrics" }

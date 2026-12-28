@@ -42,11 +42,11 @@ pub struct Sources {
 }
 
 impl Sources {
-    /// `spotify_cookie` is the `sp_dc` of the account, if one is signed in.
-    pub fn new(http: Client, spotify_cookie: impl Fn() -> Option<String> + Send + Sync + 'static) -> Self {
+    /// The cookies are those of accounts that are signed in: `sp_dc` for Spotify, all of them for YouTube Music.
+    pub fn new(http: Client, spotify_cookie: impl Fn() -> Option<String> + Send + Sync + 'static, ytm_cookie: ytm::Cookie) -> Self {
         Self {
             spotify: spotify::Spotify::new(http.clone(), spotify_cookie),
-            ytm: ytm::Ytm::new(http.clone()),
+            ytm: ytm::Ytm::new(http.clone(), ytm_cookie),
             untitled: untitled::Untitled::new(http.clone()),
             soundcloud: soundcloud::SoundCloud::new(http.clone()),
             trackers: trackers::Hosts::new(http.clone()),

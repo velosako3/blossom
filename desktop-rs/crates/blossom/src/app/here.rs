@@ -156,6 +156,7 @@ impl App {
             saved.set_online(online);
         }
         self.shelves.shown.here.online = online;
+        self.send_scrobbles(Duration::ZERO);
         self.search.offline = !online;
         self.device.notice_until = (!online).then(|| Instant::now() + NOTICE);
         self.here_changed();
@@ -224,7 +225,7 @@ impl App {
     }
 
     /// Changes what is saved, and reports what goes wrong.
-    fn with_saved(&self, work: impl FnOnce(&Offline) -> blossom_offline::Result<()>) {
+    pub(super) fn with_saved(&self, work: impl FnOnce(&Offline) -> blossom_offline::Result<()>) {
         if let Some(Err(e)) = self.device.saved.as_ref().map(work) {
             log::line(&format!("could not change what is saved: {e}"));
         }

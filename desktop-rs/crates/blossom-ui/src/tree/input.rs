@@ -493,7 +493,7 @@ impl<M: Clone> Tree<M> {
         let place = self.place(element, parent);
         let inside = is_inside(element, place, point);
         let look = &element.view.look;
-        let list = matches!(element.view.kind, Kind::Lazy(_) | Kind::Strip);
+        let list = matches!(element.view.kind, Kind::Lazy(_) | Kind::Strip { .. });
         if !inside && (list || look.radius.is_some() || look.alpha < 1.0) {
             return false;
         }
@@ -506,7 +506,7 @@ impl<M: Clone> Tree<M> {
             hit.lists.push(element.id);
         }
         if list {
-            if let Kind::Strip = element.view.kind { &mut hit.strips } else { &mut hit.lists }.push(element.id);
+            if let Kind::Strip { .. } = element.view.kind { &mut hit.strips } else { &mut hit.lists }.push(element.id);
         }
         hit.moves_window |= inside && element.view.moves_window;
         let within = self.inside(element, place);

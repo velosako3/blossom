@@ -2,9 +2,12 @@
 //! What the app knows and does, apart from the window it is in: clicks and answers go in, a view comes out.
 
 mod here;
+mod import;
 mod library;
 mod lyrics;
+mod outside;
 mod stats;
+mod unreleased;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
@@ -22,7 +25,8 @@ use blossom_shell::model::{
 };
 use blossom_shell::strings::app as strings;
 use blossom_shell::shell::{Sidebar, full_screen_lyrics, shell, side_lyrics};
-use blossom_shell::{library as pages, player, screens, settings, sheets, stats as listening};
+use blossom_shell::{import as importing, library as pages, player, screens, settings, sheets, stats as listening, unreleased as trackers};
+use blossom_sources::trackers::{ArtistCatalog, TrackerArtist};
 use blossom_sources::ytm::{ArtistPage, HomeSection};
 use blossom_sources::{Error, SearchResults, Track, TrackId, names};
 use blossom_store::{Properties, Secrets};
@@ -30,6 +34,7 @@ use blossom_ui::glass::Quality;
 use blossom_ui::theme::{Colors, DARK, LIGHT, Palette};
 use blossom_ui::view::{View, column};
 
+use crate::accounts::Accounts;
 use crate::covers::{Covers, Loaded};
 use crate::log;
 use crate::online::{self, Address, Online, ask};
@@ -62,6 +67,14 @@ pub enum Event {
     Local,
     Folder(PathBuf),
     Saved(Change),
+    /// Something of the import with this ID is done.
+    Import(String, import::Progress),
+    /// Songs that could take the place of the entry with this ID.
+    Replacements(String, Vec<Track>),
+    Links(import::Checked),
+    Unreleased(Vec<TrackerArtist>),
+    Catalog(String, Option<ArtistCatalog>),
+    Outside(outside::News),
     /// A media key or the system's player controls.
     Media(Request),
 }
@@ -75,8 +88,10 @@ pub enum Wish {
     FocusSearch,
     /// Put this on the clipboard.
     Copy(String),
+    /// Tell [`App::clipboard`] what is on it.
+    ReadClipboard,
     /// Show a page in the browser.
-    OpenUrl(&'static str),
+    OpenUrl(Rc<str>),
     /// Whether the next window gets the system's title bar.
     SystemTitleBar(bool),
 }
@@ -87,6 +102,9 @@ enum Content {
     Collection(Load<Collection>),
     Artist(Load<ReadyArtist>),
     Own(OwnPlaylist),
+    Artists(trackers::Artists),
+    Catalog(trackers::Catalog),
+    SignIn(model::SignIn),
 }
 
 struct Services {
@@ -112,6 +130,8 @@ pub struct App {
     search_at: Option<Instant>,
     shelves: library::Shelves,
     device: here::Device,
+    importing: import::Importing,
+    outside: outside::Outside,
     sheet: Option<Sheet>,
     stats: stats::Shown,
     /// Songs whose length was written down.
@@ -161,6 +181,8 @@ impl App {
             search_at: None,
             shelves: library::Shelves::default(),
             device: here::Device::default(),
+            importing: import::Importing::default(),
+            outside: outside::Outside::default(),
             sheet: None,
             stats: stats::Shown::default(),
             learnt: HashSet::new(),
@@ -188,15 +210,17 @@ impl App {
 
     /// `window` is its handle on Windows.
     pub fn start(&mut self, data: Option<PathBuf>, window: isize) -> reqwest::Result<()> {
+        self.greet();
         if let Some(folder) = &data {
             self.open_library(folder);
         }
         let http = blossom_sources::http_client()?;
-        let online = Arc::new(Online::new(http.clone()));
+        let secrets = data.as_ref().map(|folder| Arc::new(Secrets::new(folder.join("secrets.properties"))));
+        let accounts = Arc::new(Accounts::new(secrets.clone(), http.clone()));
+        let online = Arc::new(Online::new(http.clone(), data.as_ref().map(|folder| folder.join("trackers")), accounts.clone()));
         online.autoplay.store(self.autoplay(), Ordering::Relaxed);
         self.shelves.shown.here.online = true;
-        if let Some(folder) = &data {
-            let secrets = Arc::new(Secrets::new(folder.join("secrets.properties")));
+        if let (Some(folder), Some(secrets)) = (&data, secrets) {
             self.use_device(folder, secrets, http.clone(), &online);
         }
         let send = self.send.clone();
@@ -209,6 +233,8 @@ impl App {
         let media = MediaControls::new(window, move |request| send(Event::Media(request)), |e| log::line(&format!("no media controls: {e}")));
         self.services = Some(Services { online, covers, player, media });
         self.load_home();
+        self.resume_imports();
+        self.use_accounts(accounts);
         Ok(())
     }
 
@@ -273,9 +299,15 @@ impl App {
             reduce_motion: self.reduce_motion(),
             system_title_bar: self.next_title_bar,
             autoplay: self.autoplay(),
+            all_unreleased: self.shows_all_unreleased(),
+            save_untitled: self.saves_untitled(),
             crossfade: self.crossfade(),
             equalizer: self.equalizer(),
             offline: self.offline_settings(),
+            accounts: self.signed_in(),
+            version: env!("CARGO_PKG_VERSION"),
+            discord: self.on_discord(),
+            update_check: self.checks_for_updates(),
         }
     }
 
@@ -305,6 +337,8 @@ impl App {
                 }
                 (AUTOPLAY, if on { "true" } else { "false" }, true)
             }
+            Setting::AllUnreleased(on) => (unreleased::SHOW_ALL, if on { "true" } else { "false" }, false),
+            Setting::SaveUntitled(on) => (import::SAVE_UNTITLED, if on { "true" } else { "false" }, true),
             Setting::Crossfade(seconds) => {
                 self.command(Command::SetCrossfade(seconds));
                 written = seconds.to_string();
@@ -315,6 +349,12 @@ impl App {
                 written = sound.encode();
                 (EQUALIZER, written.as_str(), false)
             }
+            Setting::Discord(on) => {
+                self.preferences.set(outside::DISCORD, on);
+                self.save_preferences();
+                return self.show_on_discord();
+            }
+            Setting::UpdateCheck(on) => (outside::UPDATE_CHECK, if on { "true" } else { "false" }, false),
             Setting::Offline(settings) => return self.set_offline(settings),
             Setting::SystemTitleBar(on) => {
                 self.next_title_bar = on;
@@ -354,8 +394,14 @@ impl App {
             Destination::Album(id) => (Content::Collection(Load::Loading), Address::Album(id.to_string())),
             Destination::Playlist(id) => (Content::Collection(Load::Loading), Address::Playlist(id.to_string())),
             Destination::Artist(id) => (Content::Artist(Load::Loading), Address::Artist(id.to_string())),
-            Destination::Own(id) => return self.load_own(id),
-            Destination::Top(_) | Destination::LocalFiles | Destination::Import | Destination::Equalizer | Destination::Storage | Destination::NowPlaying => return,
+            Destination::Own(id) => {
+                self.load_own(id);
+                return self.check_links(id);
+            }
+            Destination::Unreleased => return self.load_artists(),
+            Destination::UnreleasedArtist(artist) => return self.load_catalog(artist, false),
+            Destination::Import => return self.look_at_clipboard(),
+            Destination::Top(_) | Destination::LocalFiles | Destination::Equalizer | Destination::Storage | Destination::Licenses | Destination::SignIn(_) | Destination::Sync | Destination::NowPlaying => return,
         };
         self.pages.insert(destination, content);
         self.version += 1;
@@ -428,6 +474,12 @@ impl App {
             Event::Local => self.local_changed(),
             Event::Folder(folder) => self.add_folder(&folder),
             Event::Saved(change) => self.saved_changed(change),
+            Event::Import(id, progress) => self.imported(id, progress),
+            Event::Replacements(entry, found) => self.replacements_found(&entry, found),
+            Event::Links(checked) => self.links_checked(checked),
+            Event::Unreleased(artists) => self.artists_loaded(artists),
+            Event::Outside(news) => self.news(news),
+            Event::Catalog(artist, found) => self.catalog_loaded(&artist, found),
         }
     }
 
@@ -467,6 +519,7 @@ impl App {
         self.follow(old);
         self.tell_system();
         self.listen();
+        self.tell_others();
         self.learn_length();
     }
 
@@ -648,6 +701,21 @@ impl App {
                 self.preferences.remove_recent_search(&query);
                 self.save_preferences();
             }
+            message @ (Message::ImportText(_) | Message::ImportName(_) | Message::Import(_) | Message::FixImport(_) | Message::ReplaceWith(_) | Message::Refetch(_)) => self.import_message(message),
+            message @ (Message::SignIn(_) | Message::SignOut(_) | Message::Cookie(_) | Message::Token(_) | Message::SaveCookie | Message::SaveToken | Message::LastFmApproved) => self.outside_message(message),
+            message @ (Message::ImportLiked | Message::Update | Message::WelcomeNext | Message::Welcomed(_) | Message::ShowWelcome) => self.outside_message(message),
+            Message::Unreleased(change) => self.unreleased_changed(change),
+            Message::Refresh => self.refresh_catalog(),
+            Message::SaveAs { name, tracks } => self.save_as(&name, &tracks),
+            Message::PlayNext(track) => {
+                self.sheet = None;
+                self.command(Command::AddNext(track));
+            }
+            Message::Enqueue(tracks) => {
+                self.sheet = None;
+                self.command(Command::AddToQueue(tracks.to_vec()));
+            }
+            Message::ForgetLyrics => self.forget_lyrics(),
             Message::StatsOf(kind) => self.stats_of(kind),
             Message::StatsStep(by) => self.step_stats(by),
             Message::Nothing => {}
@@ -660,7 +728,7 @@ impl App {
                     None => Command::StayAwake,
                 });
             }
-            Message::OpenUrl(url) => self.wishes.push(Wish::OpenUrl(url)),
+            Message::OpenUrl(url) => self.wishes.push(Wish::OpenUrl(url.into())),
             Message::Minimize => self.wishes.push(Wish::Minimize),
             Message::ToggleMaximize => self.wishes.push(Wish::ToggleMaximize),
             Message::Close => self.wishes.push(Wish::Close),
@@ -715,7 +783,9 @@ impl App {
 
     /// Escape closes what lies on top: a sheet, the player, the panel, then the page.
     pub fn escape(&mut self) {
-        if self.sung.full_screen {
+        if self.welcoming() {
+            self.message(Message::Welcomed(None));
+        } else if self.sung.full_screen {
             self.sung.full_screen = false;
         } else if self.sheet.is_some() {
             self.sheet = None;
@@ -807,7 +877,11 @@ impl App {
             }
             (Destination::Storage, _) => settings::storage(self.shelves.shown.here.saved.bytes, &self.offline_settings(), version, colors),
             (Destination::Equalizer, _) => settings::equalizer(&self.equalizer(), version, colors),
-            (Destination::Import, _) => screens::placeholder(strings::DEST_IMPORT, true, colors),
+            (Destination::Import, _) => importing::import(&self.import_page(), version, colors),
+            (_, Some(Content::Artists(page))) => trackers::artists(page, version, colors),
+            (_, Some(Content::Catalog(page))) => trackers::artist(page, version, colors),
+            (_, Some(Content::SignIn(page))) => settings::sign_in(page, colors),
+            (Destination::Licenses, _) => settings::licenses(version, colors),
             (_, None) => screens::placeholder(strings::DEST_PLAYLIST, true, colors),
         };
         // Each page has a place of its own, so that none starts where another was scrolled to.
@@ -833,8 +907,10 @@ impl App {
             body.extend(sheets::show(sheet, &self.shelves.shown, player, colors));
         }
         if !self.sung.full_screen {
+            body.extend(self.update_chip(colors));
             body.extend(screens::notices(self.device.notice_until.is_some(), self.shelves.shown.here.saved.is_out_of_space(), colors));
         }
+        body.extend(self.welcome(colors));
         let mut children = Vec::new();
         if !self.system_title_bar {
             children.push(screens::title_bar(self.maximized, colors));

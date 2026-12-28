@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use super::*;
-use crate::components::{button, slider};
+use crate::components::{self, button, slider};
 use crate::theme::{DARK, DEFAULT_PALETTE};
 use crate::view::{Lazy, column, row};
 
@@ -391,8 +391,33 @@ fn wrapping_field(value: &str) -> View<Sent> {
         focus: true,
         center: true,
         wrap: true,
+        secret: false,
     };
     View::new(Kind::Input(input)).fill_width()
+}
+
+#[test]
+fn a_password_shows_as_dots_and_is_not_copied() {
+    let field = |secret| {
+        let mut input = components::input("e\u{301}\u{1f3b5}x".into(), "".into(), &DARK, |text| Sent::Click(text.len()), None);
+        (input.secret, input.focus) = (secret, true);
+        View::new(Kind::Input(input)).fill_width()
+    };
+    let mut open = tree((200.0, 50.0), field(false));
+    open.edit(Edit::SelectAll, false);
+    assert!(open.selected_text().is_some());
+    let mut hidden = tree((200.0, 50.0), field(true));
+    hidden.edit(Edit::SelectAll, false);
+    assert_eq!(hidden.selected_text(), None);
+    // Its places are those of the text: a press on the second dot of the note is one before the note.
+    hidden.edit(Edit::End, false);
+    let end = hidden.cursor_area().unwrap().left;
+    hidden.edit(Edit::Left, false);
+    let dot = end - hidden.cursor_area().unwrap().left;
+    hidden.edit(Edit::Left, false);
+    assert!((end - hidden.cursor_area().unwrap().left - 3.0 * dot).abs() < 1.5);
+    hidden.type_text("ab");
+    assert_eq!(hidden.take_messages(), [Sent::Click("e\u{301}ab\u{1f3b5}x".len())]);
 }
 
 #[test]

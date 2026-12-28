@@ -222,6 +222,8 @@ pub struct Input<M> {
     /// In the middle, and on as many lines as it needs, instead of on one that scrolls.
     pub center: bool,
     pub wrap: bool,
+    /// A password: dots in place of what is typed, and nothing to copy.
+    pub secret: bool,
 }
 
 /// What only some controls do.
@@ -272,11 +274,13 @@ pub enum Kind<M> {
     /// `center` is for texts of several lines; a single one is as wide as its letters and is placed by its parent.
     Text { text: Rc<str>, kind: Type, color: Rgba, max_lines: usize, center: bool },
     Input(Input<M>),
-    /// A row that scrolls sideways, with a scrollbar below when it is longer than the view. The children are equally
-    /// wide.
-    Strip,
+    /// A row that scrolls sideways. With `bar` it has a scrollbar below when it is longer than the view, for which the
+    /// children have to be equally wide.
+    Strip { bar: bool },
     /// `CircularProgressIndicator`, turning.
     Spinner { color: Rgba },
+    /// `LinearProgressIndicator` for something that takes an unknown time.
+    Loading { color: Rgba, track: Rgba },
     Icon { icon: Icon, size: f32, tint: Rgba },
     Artwork { url: Option<Rc<str>>, icon_size: f32 },
     Slider(Slider<M>),
@@ -508,7 +512,12 @@ pub fn centered<M>(content: impl Into<Rc<str>>, kind: Type, color: Rgba) -> View
 }
 
 pub fn strip<M>(children: Vec<View<M>>) -> View<M> {
-    View { children, ..View::new(Kind::Strip) }.fill_width()
+    View { children, ..View::new(Kind::Strip { bar: true }) }.fill_width()
+}
+
+/// `Modifier.horizontalScroll`.
+pub fn sideways<M>(children: Vec<View<M>>) -> View<M> {
+    View { children, ..View::new(Kind::Strip { bar: false }) }.fill_width()
 }
 
 pub fn spinner<M>(color: Rgba) -> View<M> {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod accounts;
 mod app;
 mod covers;
 mod files;
@@ -293,8 +294,12 @@ impl Main {
                     Wish::ToggleMaximize => window.set_maximized(!window.is_maximized()),
                     Wish::Close => return self.close(event_loop),
                     Wish::Copy(text) => keys::Clipboard::copy(&mut self.clipboard, &text),
+                    Wish::ReadClipboard => {
+                        let text = keys::Clipboard::paste(&mut self.clipboard);
+                        self.app.clipboard(text);
+                    }
                     Wish::OpenUrl(url) => {
-                        if let Err(e) = process::open_url(url) {
+                        if let Err(e) = process::open_url(&url) {
                             log::line(&format!("could not open {url}: {e}"));
                         }
                     }

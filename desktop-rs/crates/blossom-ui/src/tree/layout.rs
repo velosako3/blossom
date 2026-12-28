@@ -106,7 +106,7 @@ impl<M: Clone> Tree<M> {
         let element = Element { id, rect, view, label, glass, children };
         match &element.view.kind {
             Kind::Lazy(_) => self.open_list(&element),
-            Kind::Strip => self.open_strip(&element),
+            Kind::Strip { .. } => self.open_strip(&element),
             Kind::Input(input) => self.open_input(element.id, input, element.rect.width()),
             _ => {}
         }

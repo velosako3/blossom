@@ -9,6 +9,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +48,9 @@ import androidx.compose.ui.test.MouseInjectionScope
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
 import coil3.EventListener
@@ -96,6 +100,41 @@ import io.github.velosako3.blossom.feature.settings.StorageScreen
 import io.github.velosako3.blossom.composeApp.resources.Res
 import io.github.velosako3.blossom.composeApp.resources.saved_empty
 import org.jetbrains.compose.resources.stringResource
+import io.github.velosako3.blossom.core.model.EntryStatus
+import io.github.velosako3.blossom.core.model.PlaylistEntry
+import io.github.velosako3.blossom.core.model.PlaylistId
+import io.github.velosako3.blossom.feature.importer.DetectedLink
+import io.github.velosako3.blossom.feature.importer.ImportFailure
+import io.github.velosako3.blossom.feature.importer.ImportJobId
+import io.github.velosako3.blossom.feature.importer.ImportJobState
+import io.github.velosako3.blossom.feature.importer.ImportProgress
+import io.github.velosako3.blossom.feature.importer.ImportService
+import io.github.velosako3.blossom.feature.importer.LinkKind
+import io.github.velosako3.blossom.feature.importer.ui.ImportActions
+import io.github.velosako3.blossom.feature.importer.ui.ImportContent
+import io.github.velosako3.blossom.feature.importer.ui.ImportUi
+import io.github.velosako3.blossom.feature.settings.SettingsActions
+import io.github.velosako3.blossom.feature.settings.SettingsScreen
+import io.github.velosako3.blossom.feature.settings.SettingsUi
+import io.github.velosako3.blossom.feature.unreleased.CatalogState
+import io.github.velosako3.blossom.feature.unreleased.UnreleasedArtistScreen
+import io.github.velosako3.blossom.feature.unreleased.UnreleasedScreen
+import io.github.velosako3.blossom.feature.unreleased.UnreleasedViewModel
+import io.github.velosako3.blossom.source.trackers.ArtistCatalog
+import io.github.velosako3.blossom.source.trackers.TrackerCatalog
+import io.github.velosako3.blossom.source.trackers.TrackerEra
+import io.github.velosako3.blossom.source.trackers.TrackerSong
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.ProxyBuilder
+import io.ktor.client.engine.http
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.serialization.json.Json
+import okio.Path.Companion.toOkioPath
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import java.nio.file.Files
 import java.awt.Rectangle
 import java.awt.Robot
 import java.io.File
@@ -103,6 +142,8 @@ import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
+import io.github.velosako3.blossom.core.platform.InMemorySecureStore
+import io.github.velosako3.blossom.core.designsystem.theme.ThemeMode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import io.github.velosako3.blossom.core.player.eq.EqPreset
@@ -338,6 +379,86 @@ class DesktopRsReferenceTest {
         page("storage_none", 760, 760) { StorageScreen(0, OfflineSettings(wifiOnly = false), {}, {}, topBar = { ScreenTopBar("", deeper) }) }
         page("notices", 760, 300) { Column(Modifier.fillMaxSize().padding(bottom = 112.dp), Arrangement.spacedBy(8.dp, Alignment.Bottom), Alignment.CenterHorizontally) { OfflineBanner(); StoragePausedBanner() } }
     }
+
+    /** The import page in its states, the catalogues of the trackers, and all of the settings. */
+    @Test fun morePages() {
+        if (out == null) return
+        fun page(name: String, width: Int, height: Int, act: DesktopComposeUiTest.() -> Unit = {}, content: @Composable () -> Unit) = runDesktopComposeUiTest(width, height) {
+            setContent {
+                BlossomTheme(darkTheme = true, palette = ArtworkPalette.Default, glassQuality = GlassQuality.FULL, reduceMotion = true) {
+                    BusyShapes(Modifier.glassBackdropSource())
+                    // The room the player bar takes up in the window.
+                    CompositionLocalProvider(io.github.velosako3.blossom.core.designsystem.glass.LocalBarsPadding provides 100.dp) { Box(Modifier.fillMaxSize()) { content() } }
+                }
+            }
+            waitForIdle()
+            act()
+            save("page_$name")
+        }
+        val deeper = Navigator().apply { navigate(Destination.Equalizer) }
+        val at = kotlin.time.Instant.fromEpochSeconds(1_800_000_000)
+        val link = DetectedLink(ImportService.SPOTIFY, LinkKind.PLAYLIST, "https://open.spotify.com/playlist/x")
+        fun entry(i: Int, title: String, artist: String, status: EntryStatus) = PlaylistEntry(
+            "e$i", if (status == EntryStatus.UNAVAILABLE) null else Track(TrackId.of(SourceKind.YOUTUBE_MUSIC, "v$i"), title, listOf(ArtistRef(null, artist)), null, 200_000, null),
+            status, title, artist, "V$i", at, null,
+        )
+        val entries = listOf(entry(1, "Blinding Lights", "The Weeknd", EntryStatus.MATCHED), entry(2, "Heat Waves", "Glass Animals", EntryStatus.UNCERTAIN), entry(3, "Unreleased Demo", "Some Artist", EntryStatus.UNAVAILABLE))
+        val lists = listOf(io.github.velosako3.blossom.core.database.LibraryPlaylistSummary(PlaylistId("p"), "Mix", 3, emptyList(), null))
+        fun import(name: String, height: Int, state: ImportUi, text: String = "", clipboard: DetectedLink? = null, entries: List<PlaylistEntry> = emptyList()) = page("import_$name", 760, height) {
+            ImportContent(state, text, clipboard, entries, lists, {}, { _, _ -> }, {}, {}, {}, {}, ImportActions({}, {}, {}, {}, { _, _, _ -> }), topBar = { ScreenTopBar("", deeper) })
+        }
+        fun progress(state: ImportJobState, total: Int, done: Int) = ImportProgress(state, total, done, done - 9, 6, 3, PlaylistId("p"))
+        import("idle", 320, ImportUi.Idle, clipboard = link)
+        import("not_a_link", 320, ImportUi.NotALink, "something else")
+        import("detected", 400, ImportUi.Detected(link), link.canonicalUrl)
+        import("duplicate", 400, ImportUi.DuplicateFound(link, PlaylistId("p"), "Mix"), link.canonicalUrl)
+        import("running", 460, ImportUi.InProgress(link, ImportJobId("j"), progress(ImportJobState.MATCHING, 300, 142), at), entries = entries)
+        import("done", 460, ImportUi.Done(link, PlaylistId("p"), progress(ImportJobState.DONE, 300, 300), at), entries = entries)
+        import("song", 360, ImportUi.Done(link, PlaylistId("p"), ImportProgress(ImportJobState.DONE, 1, 1, 1, 0, 0, PlaylistId("p")), at), entries = entries.take(1))
+        import("failed", 400, ImportUi.Failed(link, ImportFailure.NEEDS_LOGIN), link.canonicalUrl)
+
+        fun song(title: String, era: String, kind: String, ms: Long, playable: Boolean = true, edit: Boolean = false) =
+            TrackerSong(title, "Kanye West", era, kind = kind, durationMs = ms, quality = "CD Quality", links = if (playable) listOf("https://pillows.su/f/" + title.hashCode().toUInt().toString(16).padStart(32, '0')) else emptyList(), edit = edit, source = "ArtistGrid")
+        val catalog = ArtistCatalog(
+            "Kanye West",
+            listOf(
+                TrackerEra("Yandhi [V1]", null, null, listOf(song("Bye Bye Baby", "Yandhi [V1]", "OG File", 201_000), song("Alien [V2]", "Yandhi [V1]", "OG File", 0))),
+                TrackerEra("DONDA [V1]", null, null, listOf(song("Nitrous [V2]", "DONDA [V1]", "OG File", 201_000), song("Wolves [V3] [Yedit]", "DONDA [V1]", "Full", 244_000, edit = true), song("Rumored Song", "DONDA [V1]", "Rumored", 0, playable = false))),
+            ),
+            fetchedAtMs = System.currentTimeMillis(),
+        )
+        val folder = Files.createTempDirectory("unreleased").toFile()
+        File(folder, "catalog-kanye-west.json").writeText(Json.encodeToString(ArtistCatalog.serializer(), catalog))
+        // Nothing listens there, so that only the seeded catalogue is found.
+        val http = HttpClient { engine { proxy = ProxyBuilder.http("http://127.0.0.1:9/") } }
+        fun trackers(showAll: Boolean) = UnreleasedViewModel(TrackerCatalog(http, folder.toOkioPath()), MutableStateFlow(showAll), CoroutineScope(SupervisorJob() + Dispatchers.Default)).also { vm ->
+            vm.loadArtists()
+            while (vm.catalog("Kanye West").value !is CatalogState.Ready || vm.artists.value == null) Thread.sleep(20)
+        }
+        page("unreleased", 760, 700) { UnreleasedScreen(trackersOnce(::trackers, false), {}, topBar = { ScreenTopBar("", deeper) }) }
+        val artist: @Composable (Boolean) -> Unit = { all -> UnreleasedArtistScreen(trackersOnce(::trackers, all), "Kanye West", { _, _, _ -> }, {}, { _, _ -> }, {}, {}, topBar = { ScreenTopBar("", deeper) }) }
+        page("unreleased_albums", 900, 700) { artist(false) }
+        page("unreleased_open", 900, 900, { onNodeWithText("DONDA [V1]").performSemanticsAction(SemanticsActions.OnClick); waitForIdle() }) { artist(true) }
+        page("unreleased_songs", 900, 900, { onNodeWithText("All songs").performClick(); waitForIdle(); onRoot().performMouseInput { moveTo(Offset(1f, 1f)); exit() }; waitForIdle() }) { artist(true) }
+
+        val noActions = java.lang.reflect.Proxy.newProxyInstance(SettingsActions::class.java.classLoader, arrayOf(SettingsActions::class.java)) { _, _, _ -> null } as SettingsActions
+        val settings = SettingsUi(crossfadeSeconds = 4, systemTitleBar = false, unreleasedShowAll = true, spotifySignedIn = false, lastFmUser = "someone", lastFmAvailable = true, listenBrainzOn = false, discord = true, updateCheck = true, version = "0", hasSync = true)
+        page("settings", 860, 2900) { SettingsScreen(settings, noActions, topBar = { ScreenTopBar("", Navigator()) }) }
+
+        val welcome: @Composable () -> Unit = {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f))) { io.github.velosako3.blossom.feature.settings.onboarding.OnboardingFlow(ThemeMode.DARK, {}, {}) }
+        }
+        fun DesktopComposeUiTest.next(vararg buttons: String) = buttons.forEach { onNodeWithText(it).performSemanticsAction(SemanticsActions.OnClick); waitForIdle() }
+        page("welcome", 760, 460) { welcome() }
+        page("welcome_theme", 760, 460, { next("Get started") }) { welcome() }
+        page("welcome_extras", 760, 460, { next("Get started", "Next") }) { welcome() }
+        val signIn: @Composable (Account) -> Unit = { AccountSignInScreen(it, InMemorySecureStore(), {}, topBar = { ScreenTopBar("", deeper) }) }
+        page("sign_in_spotify", 760, 460) { signIn(Account.SPOTIFY) }
+        page("sign_in_refused", 760, 460, { onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.SetText) { it(androidx.compose.ui.text.AnnotatedString("nothing")) }; waitForIdle(); next("Sign in"); onRoot().performMouseInput { moveTo(Offset(1f, 1f)); exit() }; waitForIdle() }) { signIn(Account.YOUTUBE_MUSIC) }
+    }
+
+    @Composable
+    private fun trackersOnce(make: (Boolean) -> UnreleasedViewModel, all: Boolean) = remember { make(all) }
 
     /** A song of `desktop-rs/reference/lyrics`: a line's time and side with its words, `B` before the line that answers it. */
     private fun song(name: String): List<LyricLine> {

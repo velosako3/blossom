@@ -57,6 +57,9 @@ impl Link {
         if text.is_empty() {
             return None;
         }
+        if text == spotify::LIKED_SONGS {
+            return Link::new(Service::Spotify, Kind::Playlist, text.into());
+        }
         if text.starts_with("spotify:") {
             return spotify_link(text);
         }
@@ -215,6 +218,12 @@ mod tests {
         ] {
             assert_eq!(Link::detect(text), Some(Link { service, kind, url: url.into() }), "{text}");
         }
+    }
+
+    #[test]
+    fn the_liked_songs_of_the_account() {
+        let link = Link::detect("spotify:collection:tracks").unwrap();
+        assert_eq!((link.service, link.kind, link.url.as_str()), (Service::Spotify, Kind::Playlist, "spotify:collection:tracks"));
     }
 
     #[test]

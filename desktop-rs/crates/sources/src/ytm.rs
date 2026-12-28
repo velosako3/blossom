@@ -9,7 +9,7 @@ mod streams;
 
 use std::sync::Arc;
 
-pub use client::Client;
+pub use client::{Client, Cookie, is_account};
 pub use streams::Streams;
 
 use crate::model::{AlbumSummary, ArtistRef, ArtistSummary, AudioQuality, Error, PlaylistSummary, SearchFilter, SearchResults, StreamInfo, Track, TrackId};
@@ -81,8 +81,8 @@ pub struct Ytm {
 }
 
 impl Ytm {
-    pub fn new(http: reqwest::blocking::Client) -> Self {
-        let client = Arc::new(Client::new(http.clone()));
+    pub fn new(http: reqwest::blocking::Client, cookie: Cookie) -> Self {
+        let client = Arc::new(Client::new(http.clone(), cookie));
         Self { streams: Arc::new(Streams::new(http, client.clone())), client }
     }
 

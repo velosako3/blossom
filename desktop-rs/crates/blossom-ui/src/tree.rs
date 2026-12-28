@@ -400,7 +400,7 @@ impl<M: Clone> Tree<M> {
         let place = self.place(element, parent);
         let bounds = Rect::from_xywh(place.x, place.y, element.rect.width() * place.scale, element.rect.height() * place.scale);
         let mut view = view;
-        if let Kind::Lazy(_) | Kind::Strip | Kind::Artwork { .. } = element.view.kind
+        if let Kind::Lazy(_) | Kind::Strip { .. } | Kind::Artwork { .. } = element.view.kind
             && !view.intersect(bounds)
         {
             return;
@@ -518,7 +518,7 @@ impl<M: Clone> Tree<M> {
             parts[0].animate_to(at, SWITCH_SPRING);
             parts[1].animate_to(size, SWITCH_SPRING);
         }
-        if let Kind::Spinner { .. } = element.view.kind {
+        if let Kind::Spinner { .. } | Kind::Loading { .. } = element.view.kind {
             self.states.entry(id).or_default().since.get_or_insert(self.now);
             self.dirty = true;
         }

@@ -41,6 +41,7 @@ pub(super) struct Typed {
     /// The other end of the selection.
     anchor: usize,
     composing: String,
+    secret: bool,
     undo: Vec<(String, usize)>,
     redo: Vec<(String, usize)>,
     label: Option<Rc<Label>>,
@@ -62,6 +63,10 @@ impl Typed {
     fn shown(&self) -> (String, usize) {
         let mut text = self.text.clone();
         text.insert_str(self.cursor, &self.composing);
+        if self.secret {
+            // As many as there are UTF-16 units, so that every place stays where it is.
+            text = "•".repeat(text.encode_utf16().count());
+        }
         (text, self.utf16(self.cursor) + self.composing.encode_utf16().count())
     }
 
@@ -163,6 +168,7 @@ impl<M: Clone> Tree<M> {
             *typed = Typed { text: input.value.to_string(), cursor: end, anchor: end, ..Default::default() };
         }
         typed.width = width;
+        typed.secret = input.secret;
         self.set_label(id, input);
     }
 
@@ -263,7 +269,7 @@ impl<M: Clone> Tree<M> {
 
     pub fn selected_text(&self) -> Option<&str> {
         let typed = self.states.get(&self.focused?)?.typed.as_ref()?;
-        Some(&typed.text[typed.selection()]).filter(|text| !text.is_empty())
+        Some(&typed.text[typed.selection()]).filter(|text| !text.is_empty() && !typed.secret)
     }
 
     /// Where the cursor is in the window, for the input method's list of candidates.

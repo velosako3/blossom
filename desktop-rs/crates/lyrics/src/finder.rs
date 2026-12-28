@@ -484,7 +484,7 @@ mod tests {
     #[ignore = "asks the lyrics sites"]
     fn live() {
         let http = blossom_sources::http_client().unwrap();
-        let finder = Finder::new(http.clone(), Arc::new(ytm::Client::new(http)));
+        let finder = Finder::new(http.clone(), Arc::new(ytm::Client::new(http, Box::new(|| None))));
         let query = Query { title: "Bohemian Rhapsody".into(), artists: vec!["Queen".into()], album: None, duration_ms: 355_000, video: Some("fJ9rUzIMcZQ".into()) };
         let lookup = finder.lookup();
         let mut song = Song { title: query.title.clone(), artist: "Queen".into(), album: None, duration_ms: 355_000, video: "fJ9rUzIMcZQ".into(), isrc: None };

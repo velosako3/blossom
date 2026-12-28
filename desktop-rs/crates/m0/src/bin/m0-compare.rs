@@ -18,9 +18,16 @@ use blossom_offline::{self as offline, Saved, State};
 use blossom_player::{EqSettings, Preset};
 use blossom_shell::lyrics::{Lyrics, LyricsPanel};
 use blossom_shell::lyrics::clock::Reading;
-use blossom_shell::model::{Here, Message};
+use blossom_shell::model::{Account, Accounts, GlassPreference, Here, Load, Message, Settings, SignIn, ThemeMode};
 use blossom_shell::strings::app as strings;
-use blossom_shell::{library, screens, settings};
+use blossom_library::Entry;
+use blossom_library::import::{Failure, Job, Stage, Target};
+use blossom_library::op::EntryStatus;
+use blossom_shell::import::{self as importing, Import, State as Importing};
+use blossom_shell::unreleased::{self, Artists, Catalog, Options, Shown};
+use blossom_shell::{library, screens, settings, welcome};
+use blossom_sources::links::{Kind as LinkKind, Link, Service};
+use blossom_sources::trackers::{self, ArtistCatalog, Era, TrackerSong};
 use blossom_sources::{AlbumRef, ArtistRef, SourceKind, Track, TrackId};
 use blossom_ui::background::{Background, STILL_PHASE, phase_at};
 use blossom_ui::color::Rgba;
@@ -219,16 +226,23 @@ fn check_sliders(report: &mut Report) {
 }
 
 /// The Kotlin test's `pages`.
+fn check_page(report: &mut Report, name: &str, (w, h): (i32, i32), view: View<Message>) {
+    let theme = Theme { colors: DARK, palette: DEFAULT_PALETTE, quality: Quality::Full, reduce_motion: true, scale: 1.0 };
+    let size = (w as f32, h as f32);
+    let mut tree = Tree::new(theme, size);
+    tree.show(view);
+    tree.frame(0);
+    if name.starts_with("welcome") {
+        // The steps fade in.
+        tree.frame(1);
+        tree.frame(1_000_000_000);
+    }
+    let image = render((w, h), |c| tree.draw(c, &|c| busy_shapes(c, size), &|_, _| None));
+    report.check(&format!("page_{name}"), &image);
+}
+
 fn check_pages(report: &mut Report) {
-    let mut check = |name: &str, (w, h): (i32, i32), view: View<Message>| {
-        let theme = Theme { colors: DARK, palette: DEFAULT_PALETTE, quality: Quality::Full, reduce_motion: true, scale: 1.0 };
-        let size = (w as f32, h as f32);
-        let mut tree = Tree::new(theme, size);
-        tree.show(view);
-        tree.frame(0);
-        let image = render((w, h), |c| tree.draw(c, &|c| busy_shapes(c, size), &|_, _| None));
-        report.check(&format!("page_{name}"), &image);
-    };
+    let mut check = |name: &str, size: (i32, i32), view: View<Message>| check_page(report, name, size, view);
     let rock = EqSettings { enabled: true, preamp: -3.5, ..EqSettings::default() }.choose(Preset::Rock);
     check("equalizer", (700, 1000), settings::equalizer(&rock, 0, &DARK));
     let songs: std::sync::Arc<[Track]> = (0..4)
@@ -253,6 +267,115 @@ fn check_pages(report: &mut Report) {
     check("storage", (760, 760), settings::storage(340_000_000, &limited, 0, &DARK));
     check("storage_none", (760, 760), settings::storage(0, &offline::Settings::default(), 0, &DARK));
     check("notices", (760, 300), column(vec![screens::notices(true, true, &DARK).expect("both")]).fill());
+}
+
+/// `morePages` of the Kotlin test.
+fn check_more_pages(report: &mut Report) {
+    let mut check = |name: &str, (w, h): (i32, i32), view: View<Message>| check_page(report, name, (w, h), view);
+    let link = Link { service: Service::Spotify, kind: LinkKind::Playlist, url: "https://open.spotify.com/playlist/x".into() };
+    let entry = |i: i32, title: &str, artist: &str, status: EntryStatus| Entry {
+        id: format!("e{i}"),
+        track: (status != EntryStatus::Unavailable).then(|| Track {
+            id: TrackId::new(SourceKind::YoutubeMusic, &format!("v{i}")),
+            title: title.into(),
+            artists: vec![ArtistRef::named(artist)],
+            album: None,
+            duration_ms: 200_000,
+            artwork_url: None,
+            explicit: false,
+        }),
+        status,
+        source_title: title.into(),
+        source_artist: artist.into(),
+        confidence: None,
+        added_at: 0,
+    };
+    let entries = [("Blinding Lights", "The Weeknd", EntryStatus::Matched), ("Heat Waves", "Glass Animals", EntryStatus::Uncertain), ("Unreleased Demo", "Some Artist", EntryStatus::Unavailable)];
+    let entries: Vec<Entry> = entries.into_iter().zip(1..).map(|((title, artist, status), i)| entry(i, title, artist, status)).collect();
+    let job = |stage, total, done, attention| Job {
+        id: "j".into(),
+        url: link.url.clone(),
+        service: link.service,
+        target: Target::New { name: None },
+        playlist: Some("p".into()),
+        stage,
+        created_at: 0,
+        total: Some(total),
+        done,
+        attention,
+    };
+    let mut page = |name: &str, height, state, typed: &str, entries: &[Entry]| {
+        let clipboard = (name == "idle").then(|| link.clone());
+        let page = Import { state, text: typed.into(), name: "".into(), clipboard, has_playlists: true, entries: entries.into() };
+        check(&format!("import_{name}"), (760, height), importing::import(&page, 0, &DARK));
+    };
+    page("idle", 320, Importing::Idle, "", &[]);
+    page("not_a_link", 320, Importing::NotALink, "something else", &[]);
+    page("detected", 400, Importing::Detected(link.clone()), &link.url, &[]);
+    page("duplicate", 400, Importing::Duplicate { link: link.clone(), id: "p".into(), name: "Mix".into() }, &link.url, &[]);
+    page("running", 460, Importing::Running { link: link.clone(), job: Some(job(Stage::Matching, 300, 142, 9)) }, "", &entries);
+    page("done", 460, Importing::Done { link: link.clone(), job: job(Stage::Done, 300, 300, 9) }, "", &entries);
+    page("song", 360, Importing::Done { link: link.clone(), job: job(Stage::Done, 1, 1, 0) }, "", &entries[..1]);
+    page("failed", 400, Importing::Failed(Some(Failure::NeedsLogin)), &link.url, &[]);
+
+    check("unreleased", (760, 700), unreleased::artists(&Artists { all: Some(trackers::curated().into()), query: "".into() }, 0, &DARK));
+    let song = |title: &str, era: &str, kind: &str, duration_ms, links: &[&str], edit| TrackerSong {
+        title: title.into(),
+        artist: "Kanye West".into(),
+        era: era.into(),
+        kind: kind.into(),
+        duration_ms,
+        quality: Some("CD Quality".into()),
+        links: links.iter().map(|link| (*link).into()).collect(),
+        edit,
+        ..TrackerSong::default()
+    };
+    let (yandhi, donda, link) = ("Yandhi [V1]", "DONDA [V1]", &["https://pillows.su/f/0123456789abcdef0123456789abcdef"][..]);
+    let era = |name: &str, songs| Era { name: name.into(), songs, ..Era::default() };
+    let songs = [
+        vec![song("Bye Bye Baby", yandhi, "OG File", 201_000, link, false), song("Alien [V2]", yandhi, "OG File", 0, link, false)],
+        vec![
+            song("Nitrous [V2]", donda, "OG File", 201_000, link, false),
+            song("Wolves [V3] [Yedit]", donda, "Full", 244_000, link, true),
+            song("Rumored Song", donda, "Rumored", 0, &[], false),
+        ],
+    ];
+    let [first, second] = songs;
+    let catalog = Rc::new(ArtistCatalog { artist: "Kanye West".into(), eras: vec![era(yandhi, first), era(donda, second)], fetched_at_ms: 0 });
+    let mut artist = |name: &str, height, options: Options| {
+        let shown = Rc::new(Shown::new(&catalog, &options));
+        let page = Catalog { artist: "Kanye West".into(), songs: Load::Ready(catalog.clone()), options, shown };
+        check(name, (900, height), unreleased::artist(&page, 0, &DARK));
+    };
+    artist("unreleased_albums", 700, Options::default());
+    artist("unreleased_open", 900, Options { show_all: true, open: [donda.into()].into(), ..Options::default() });
+    artist("unreleased_songs", 900, Options { show_all: true, by_album: false, ..Options::default() });
+
+    let accounts = Accounts { last_fm_works: true, last_fm: Some("someone".into()), ..Accounts::default() };
+    let state = Settings {
+        theme: ThemeMode::Dark,
+        glass: GlassPreference::Auto,
+        reduce_motion: false,
+        system_title_bar: false,
+        autoplay: true,
+        all_unreleased: true,
+        save_untitled: true,
+        crossfade: 4,
+        equalizer: EqSettings::default(),
+        offline: offline::Settings::default(),
+        accounts,
+        version: "0",
+        discord: true,
+        update_check: true,
+    };
+    check("settings", (860, 2900), settings::settings(&state, 0, &DARK));
+
+    for (step, name) in [(0, "welcome"), (1, "welcome_theme"), (2, "welcome_extras")] {
+        check(name, (760, 460), column(vec![welcome::welcome(step, ThemeMode::Dark, &DARK)]).fill());
+    }
+    let sign_in = |account, cookie: &str, refused| settings::sign_in(&SignIn { account, cookie: cookie.into(), refused }, &DARK);
+    check("sign_in_spotify", (760, 460), sign_in(Account::Spotify, "", false));
+    check("sign_in_refused", (760, 460), sign_in(Account::YoutubeMusic, "nothing", true));
 }
 
 /// A song of `reference/lyrics`, read as the Kotlin test does.
@@ -423,6 +546,7 @@ fn main() -> ExitCode {
         println!("text: contrast {} gamma {}", surface_props().text_contrast(), surface_props().text_gamma());
         check_controls(&mut report);
         check_pages(&mut report);
+    check_more_pages(&mut report);
         check_m0_scenes(&mut report, covers_dir);
         check_lyrics(&mut report, &reference.join("../lyrics"));
     }

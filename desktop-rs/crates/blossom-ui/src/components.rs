@@ -133,6 +133,11 @@ pub fn progress<M>(share: f32, colors: &Colors) -> View<M> {
     row(children).fill_width().height(4.0)
 }
 
+/// The same for something that takes an unknown time.
+pub fn loading<M>(colors: &Colors) -> View<M> {
+    View::new(Kind::Loading { color: colors.accent, track: secondary_container(colors) }).fill_width().height(4.0)
+}
+
 /// `MediaCard`: a square cover with up to three lines of text below, `width` dp wide.
 pub fn media_card<M>(title: Rc<str>, subtitle: Option<Rc<str>>, cover: Option<Rc<str>>, circle: bool, width: f32, colors: &Colors, on_click: M) -> View<M> {
     let mut children = vec![
@@ -198,6 +203,7 @@ pub fn input<M>(value: Rc<str>, placeholder: Rc<str>, colors: &Colors, on_change
         focus: false,
         center: false,
         wrap: false,
+        secret: false,
     }
 }
 

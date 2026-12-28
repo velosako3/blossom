@@ -11,7 +11,7 @@ use blossom_library::plays::{Now, Tracker, recover};
 use blossom_library::shelf::Organization;
 use blossom_library::{Library, NewEntry, Result, new_id};
 use blossom_player::Command;
-use blossom_shell::library::playable;
+use blossom_shell::library::{is_gone, playable};
 use blossom_shell::model::{Arrange, Destination, Message, Naming, OwnPlaylist, Segment, Sheet};
 use blossom_shell::sheets::first_name;
 use blossom_shell::strings::library as strings;
@@ -113,7 +113,7 @@ impl App {
     }
 
     /// Changes the library and shows what came of it.
-    fn change<T>(&mut self, work: impl FnOnce(&mut Library) -> Result<T>) -> Option<T> {
+    pub(super) fn change<T>(&mut self, work: impl FnOnce(&mut Library) -> Result<T>) -> Option<T> {
         let result = self.with_library(work);
         self.library_changed();
         self.save_what_was_added();
@@ -205,7 +205,7 @@ impl App {
         self.with_library(|library| library.change_setting(key, serde_json::json!(value).to_string()));
     }
 
-    fn add_to(&mut self, playlist: &str, tracks: &[Track]) {
+    pub(super) fn add_to(&mut self, playlist: &str, tracks: &[Track]) {
         let entries: Vec<NewEntry> = tracks.iter().cloned().map(Into::into).collect();
         self.change(|library| library.add_entries(playlist, entries, None));
     }
@@ -336,6 +336,7 @@ impl App {
                 self.sheet = None;
                 self.remove_saved();
             }
+            Message::Like(track) => _ = self.change(|library| library.like(track)),
             Message::ToggleLike => {
                 if let Some(track) = self.state.current().cloned() {
                     self.change(|library| library.toggle_like(&track));
@@ -383,6 +384,10 @@ impl App {
             Message::SelectEntry(i) => select(page, i),
             Message::Entry(i) if !page.selected.is_empty() => select(page, i),
             Message::Entry(i) => {
+                if let Some(entry) = page.list.entries.get(i).filter(|entry| is_gone(entry, &here)).cloned() {
+                    let id = page.list.id.clone();
+                    return self.look_for_replacement(&id, &entry, true);
+                }
                 let songs = playable(&page.list.entries, &here);
                 let clicked = page.list.entries.get(i).and_then(|entry| playable(std::slice::from_ref(entry), &here).pop());
                 if let Some(index) = clicked.and_then(|track| songs.iter().position(|song| *song == track)) {
@@ -418,6 +423,7 @@ impl App {
 
     fn record(&mut self, play: PlayEvent) {
         let kept = play.clone();
+        self.listened(&play);
         if self.shelves.db.is_none() {
             return;
         }

@@ -15,9 +15,10 @@ use blossom_ui::theme::Colors;
 use blossom_ui::view::{Input, Kind, Lazy, View, column, icon, row, text};
 
 use crate::library::songs;
-use crate::model::{Arrange, Destination, Library, Message, Naming, Sheet, Sleep};
+use crate::model::{Arrange, Destination, Library, Message, Naming, Sheet, Sleep, Step};
 use crate::screens::{at, fill, queue};
-use crate::strings::{app, library as l, nowplaying as np, settings as s};
+use crate::{import, unreleased};
+use crate::strings::{app, importer as i, library as l, nowplaying as np, settings as s};
 
 /// What the player has, for its two sheets.
 pub struct Player<'a> {
@@ -120,10 +121,35 @@ pub fn show(which: &Sheet, state: &Library, player: Player, colors: &Colors) -> 
         Sheet::Own(id) => {
             let saved = state.here.saved.playlists.contains(&**id);
             let save = if saved { app::MENU_REMOVE_DOWNLOAD } else { app::MENU_SAVE_OFFLINE };
-            vec![
-                item(save, None, None, false, 0.0, colors, Message::SavePlaylist(id.clone(), !saved)),
+            let refresh = state.playlist(id).filter(|list| list.origin.is_some()).map(|_| item(app::MENU_REFRESH_FROM_SOURCE, None, None, false, 0.0, colors, Message::Refetch(id.clone())));
+            let mut items = vec![item(save, None, None, false, 0.0, colors, Message::SavePlaylist(id.clone(), !saved))];
+            items.extend(refresh);
+            items.extend([
                 item(l::PL_DELETE, None, None, false, 0.0, colors, Message::Show(Sheet::Delete(id.clone()))),
-            ]
+            ]);
+            items
+        }
+        Sheet::ImportInto => {
+            let all: Rc<[Summary]> = state.playlists.clone().unwrap_or_default();
+            let title = at(16.0, 8.0, 16.0, 8.0, text(i::IMPORT_PICK_PLAYLIST, TITLE_LARGE, colors.on_surface)).fill_width();
+            let row = {
+                let (all, colors) = (all.clone(), *colors);
+                move |i: usize| list_item(all[i].name.as_str().into(), None, None, Vec::new(), &colors, Message::Import(Step::Into(all[i].id.as_str().into())))
+            };
+            vec![title, few(all.len(), 56.0, 0.0, row)]
+        }
+        Sheet::Replace(replacement) => import::replacement(replacement, colors),
+        Sheet::Song(song) => unreleased::song_menu(song, colors, |words, message| item(words, None, None, false, 0.0, colors, message)),
+        Sheet::LastFm => {
+            let buttons = vec![button(s::SETTINGS_CANCEL, None, false, true, colors, Message::Dismiss), button(s::SETTINGS_DONE, None, true, true, colors, Message::LastFmApproved)];
+            return dialog(s::SETTINGS_LASTFM.into(), Some(s::SETTINGS_LASTFM_APPROVE.into()), None, buttons, colors, Message::Dismiss);
+        }
+        Sheet::Token(token) => {
+            let plain = input(token.clone(), s::SETTINGS_LISTENBRAINZ_TOKEN.into(), colors, Message::Token, Some(Message::SaveToken));
+            let typed = field(Input { secret: true, focus: true, ..plain }, None, None, colors);
+            let save = button(s::SETTINGS_SAVE, None, true, !token.trim().is_empty(), colors, Message::SaveToken);
+            let buttons = vec![button(s::SETTINGS_CANCEL, None, false, true, colors, Message::Dismiss), save];
+            return dialog(s::SETTINGS_LISTENBRAINZ.into(), None, Some(row(vec![typed.weight(1.0)]).fill_width()), buttons, colors, Message::Dismiss);
         }
         Sheet::RemoveSaved => {
             let buttons = vec![button(s::STORAGE_CANCEL, None, false, true, colors, Message::Dismiss), button(s::STORAGE_REMOVE_CONFIRM, None, true, true, colors, Message::RemoveSaved)];
@@ -171,11 +197,15 @@ pub fn show(which: &Sheet, state: &Library, player: Player, colors: &Colors) -> 
 /// The playlists a song can go into: as high as they are, up to a point.
 fn choices(all: Rc<[Summary]>, colors: &Colors) -> View<Message> {
     let (count, colors) = (all.len(), *colors);
-    let height = (count as f32 * 66.0 - 2.0).clamp(0.0, 400.0);
-    let item = move |i: usize| {
+    few(count, 64.0, 2.0, move |i| {
         let list = &all[i];
         media_row(list.name.as_str().into(), Some(songs(list.count)), None, None, Vec::new(), &colors, Message::AddTo(list.id.as_str().into()))
-    };
-    let lazy = Lazy { version: 0, gap: 2.0, end: 0.0, bar: Some(0.0), count: Rc::new(move |_| count), row: Rc::new(move |_, i| item(i)) };
+    })
+}
+
+/// A list as high as its rows are, up to a point.
+fn few(count: usize, each: f32, gap: f32, item: impl Fn(usize) -> View<Message> + 'static) -> View<Message> {
+    let height = (count as f32 * (each + gap) - gap).clamp(0.0, 400.0);
+    let lazy = Lazy { version: 0, gap, end: 0.0, bar: Some(0.0), count: Rc::new(move |_| count), row: Rc::new(move |_, i| item(i)) };
     row(vec![View::new(Kind::Lazy(lazy)).weight(1.0).fill_height()]).fill_width().height(height).shrink().padding(8.0, 0.0)
 }

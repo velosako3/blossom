@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! `SettingsScreen`. Only settings that do something here are shown; the others come with what they set.
+//! `SettingsScreen` and the pages it leads to: storage, equalizer, signing in, licences.
 
 use std::rc::Rc;
 
@@ -7,34 +7,46 @@ use blossom_offline as offline;
 use blossom_player::{BANDS, EqSettings, LIMIT, Preset};
 use blossom_sources::AudioQuality;
 use blossom_ui::color::Rgba;
-use blossom_ui::components::{button, chip, material_slider, progress, switch};
+use blossom_ui::components::{button, chip, field, input, material_slider, progress, switch};
 use blossom_ui::icons;
-use blossom_ui::text::{BODY_MEDIUM, HEADLINE_LARGE, LABEL_LARGE, TITLE_MEDIUM};
+use blossom_ui::text::{BODY_MEDIUM, BODY_SMALL, HEADLINE_LARGE, LABEL_LARGE, TITLE_MEDIUM};
 use blossom_ui::theme::{Colors, RADIUS_LARGE};
-use blossom_ui::view::{Align, Fill, Role, View, column, icon, lines, row, text};
+use blossom_ui::view::{Align, Fill, Input, Role, View, column, icon, lines, row, text};
 
-use crate::model::{Destination, GlassPreference, Message, Setting, Settings, Sheet, ThemeMode};
+use crate::model::{Account, Accounts, Destination, GlassPreference, Message, Setting, Settings, Sheet, SignIn, ThemeMode};
 use crate::screens::{fill, list, top_bar};
-use crate::strings::settings as s;
+use crate::strings::{app, settings as s};
 
 const SOURCE_URL: &str = "https://github.com/velosako3/blossom";
 const GAP: f32 = 20.0;
 
 pub fn settings(state: &Settings, version: u64, colors: &Colors) -> View<Message> {
-    let (state, colors) = (*state, *colors);
-    list(version, GAP, 5, move |i| {
+    let (state, colors) = (state.clone(), *colors);
+    let rows = list(version, GAP, 10, move |i| {
         let part = match i {
             0 => text(s::SETTINGS_TITLE, HEADLINE_LARGE, colors.on_surface),
             1 => section(s::SETTINGS_APPEARANCE, appearance(&state, &colors), &colors),
             2 => section(s::SETTINGS_PLAYBACK, playback(&state, &colors), &colors),
             3 => {
-                let links = vec![link_row(s::SETTINGS_STORAGE, Message::Open(Destination::Storage), &colors), link_row(s::SETTINGS_LOCAL_FILES, Message::Open(Destination::LocalFiles), &colors)];
-                section(s::SETTINGS_LIBRARY_SECTION, links, &colors)
+                let all = switch_row(s::SETTINGS_UNRELEASED_ALL, s::SETTINGS_UNRELEASED_ALL_HINT, state.all_unreleased, Setting::AllUnreleased, &colors);
+                section(s::SETTINGS_UNRELEASED, vec![all], &colors)
             }
-            _ => section(s::SETTINGS_ABOUT, about(&colors), &colors),
+            4 => {
+                let about = row(vec![words(s::SETTINGS_LYRICS_HINT, &colors).weight(1.0)]).fill_width().edges(20.0, 16.0, 20.0, 4.0);
+                section(s::SETTINGS_LYRICS, vec![about, link(s::SETTINGS_CLEAR_LYRICS, false, Message::ForgetLyrics, &colors)], &colors)
+            }
+            5 => {
+                let links = [(s::SETTINGS_STORAGE, Destination::Storage), (s::SETTINGS_LOCAL_FILES, Destination::LocalFiles), (s::SETTINGS_SYNC, Destination::Sync)];
+                section(s::SETTINGS_LIBRARY_SECTION, links.map(|(name, to)| link_row(name, Message::Open(to), &colors)).into(), &colors)
+            }
+            6 => section(s::SETTINGS_IMPORT, importing(&state, &colors), &colors),
+            7 => section(s::SETTINGS_ACCOUNTS, accounts(&state.accounts, &colors), &colors),
+            8 => section(s::SETTINGS_INTEGRATIONS, integrations(&state, &colors), &colors),
+            _ => section(s::SETTINGS_ABOUT, about(&state, &colors), &colors),
         };
         row(vec![part.weight(1.0).max_width(720.0)]).fill_width().edges(16.0, if i == 0 { 16.0 } else { 0.0 }, 16.0, 0.0)
-    })
+    });
+    column(vec![top_bar("", false, &colors), rows.weight(1.0)]).fill()
 }
 
 fn appearance(state: &Settings, colors: &Colors) -> Vec<View<Message>> {
@@ -186,11 +198,87 @@ fn decibels(db: f32) -> String {
     format!("{sign}{}", db.abs())
 }
 
-fn about(colors: &Colors) -> Vec<View<Message>> {
-    let version = text(fill(s::SETTINGS_VERSION, &[&env!("CARGO_PKG_VERSION")]), TITLE_MEDIUM, colors.on_surface);
+fn importing(state: &Settings, colors: &Colors) -> Vec<View<Message>> {
+    let mut rows = vec![link_row(s::SETTINGS_IMPORT_PLAYLISTS, Message::Open(Destination::Import), colors)];
+    rows.extend(state.accounts.spotify.then(|| link_row(s::SETTINGS_IMPORT_SPOTIFY_LIKED, Message::ImportLiked, colors)));
+    rows.push(switch_row(s::SETTINGS_UNTITLED_AUTOSAVE, s::SETTINGS_UNTITLED_AUTOSAVE_HINT, state.save_untitled, Setting::SaveUntitled, colors));
+    rows
+}
+
+fn accounts(state: &Accounts, colors: &Colors) -> Vec<View<Message>> {
+    let ytm = account_row(s::SETTINGS_YTM, Some(s::SETTINGS_YTM_HINT), state.youtube_music, None, Account::YoutubeMusic, colors);
+    vec![ytm, account_row(s::SETTINGS_SPOTIFY, Some(s::SETTINGS_SPOTIFY_HINT), state.spotify, None, Account::Spotify, colors)]
+}
+
+fn integrations(state: &Settings, colors: &Colors) -> Vec<View<Message>> {
+    let accounts = &state.accounts;
+    let mut rows = Vec::new();
+    if accounts.last_fm_works {
+        let detail = accounts.last_fm.as_ref().map(|user| fill(s::SETTINGS_LASTFM_USER, &[user]));
+        rows.push(account_row(s::SETTINGS_LASTFM, None, accounts.last_fm.is_some(), detail, Account::LastFm, colors));
+    }
+    let detail = accounts.listenbrainz.then(|| s::SETTINGS_LISTENBRAINZ_ON.into());
+    rows.push(account_row(s::SETTINGS_LISTENBRAINZ, None, accounts.listenbrainz, detail, Account::ListenBrainz, colors));
+    rows.push(switch_row(s::SETTINGS_DISCORD, s::SETTINGS_DISCORD_HINT, state.discord, Setting::Discord, colors));
+    rows
+}
+
+/// `AccountRow`: an account, whether it is signed in, and a button to change that.
+fn account_row(name: &'static str, hint: Option<&'static str>, on: bool, detail: Option<String>, account: Account, colors: &Colors) -> View<Message> {
+    let detail = detail.unwrap_or_else(|| if on { s::SETTINGS_SIGNED_IN } else { s::SETTINGS_SIGNED_OUT }.into());
+    let mut labels = vec![title(name, colors), lines(detail, BODY_MEDIUM, colors.on_surface_variant, 1_000)];
+    labels.extend(hint.map(|hint| lines(hint, BODY_SMALL, colors.on_surface_variant, 1_000)));
+    let change = if on {
+        button(s::SETTINGS_SIGN_OUT, None, false, true, colors, Message::SignOut(account))
+    } else {
+        button(s::SETTINGS_SIGN_IN, None, true, true, colors, Message::SignIn(account))
+    };
+    row(vec![column(labels).weight(1.0).edges(0.0, 0.0, 12.0, 0.0), change]).fill_width().padding(20.0, 12.0).cross(Align::Center)
+}
+
+/// `AccountSignInScreen`: a computer has no web page inside the app to sign in on, so it takes a browser's cookie.
+pub fn sign_in(page: &SignIn, colors: &Colors) -> View<Message> {
+    let [name, hint, label, refused] = if page.account == Account::Spotify {
+        [app::SIGNIN_SPOTIFY_TITLE, app::SIGNIN_SPOTIFY_COOKIE_HINT, app::SIGNIN_SPOTIFY_COOKIE_LABEL, app::SIGNIN_SPOTIFY_COOKIE_BAD]
+    } else {
+        [app::SIGNIN_YTM_TITLE, app::SIGNIN_COOKIE_HINT, app::SIGNIN_COOKIE_LABEL, app::SIGNIN_COOKIE_BAD]
+    };
+    let typed = Input { secret: true, ..input(page.cookie.clone(), label.into(), colors, Message::Cookie, Some(Message::SaveCookie)) };
+    let mut children = vec![lines(name, HEADLINE_LARGE, colors.on_surface, 4), words(hint, colors), field(typed, None, None, colors)];
+    children.extend(page.refused.then(|| lines(refused, BODY_MEDIUM, colors.error, 1_000)));
+    children.push(row(vec![button(app::SIGNIN_SAVE, None, true, !page.cookie.trim().is_empty(), colors, Message::SaveCookie)]));
+    let inside = column(children).weight(1.0).max_width(672.0).padding(16.0, 16.0).gap(16.0);
+    column(vec![top_bar("", true, colors), row(vec![inside]).fill_width()]).fill()
+}
+
+/// Name, version, licence and address of what blossom is made with; `scripts/licenses.sh` writes it.
+const LICENSES: &str = include_str!("../data/licenses.txt");
+
+/// `LicensesScreen`.
+pub fn licenses(version: u64, colors: &Colors) -> View<Message> {
+    let (all, page_colors) = (LICENSES.lines().collect::<Vec<_>>(), *colors);
+    let rows = list(version, 0.0, 1 + all.len(), move |i| {
+        let colors = &page_colors;
+        let Some(i) = i.checked_sub(1) else { return row(vec![text(app::LICENSES_TITLE, HEADLINE_LARGE, colors.on_surface)]).edges(16.0, 16.0, 16.0, 12.0) };
+        let mut parts = all[i].split('\t');
+        let [name, version, license, address] = std::array::from_fn(|_| parts.next().unwrap_or_default());
+        let mut children = vec![lines(format!("{name} {version}").trim_end(), TITLE_MEDIUM, colors.on_surface, 2)];
+        children.extend((!license.is_empty()).then(|| lines(license, BODY_MEDIUM, colors.on_surface_variant, 4)));
+        let entry = column(children).weight(1.0).padding(0.0, 10.0);
+        let entry = if address.is_empty() { entry } else { entry.background(touched(colors)).on_click(Message::OpenUrl(address)).role(Role::Button, Rc::from(name)) };
+        row(vec![entry]).fill_width().padding(16.0, 0.0)
+    });
+    column(vec![top_bar("", true, colors), rows.weight(1.0)]).fill()
+}
+
+fn about(state: &Settings, colors: &Colors) -> Vec<View<Message>> {
+    let version = text(fill(s::SETTINGS_VERSION, &[&state.version]), TITLE_MEDIUM, colors.on_surface);
     vec![
         column(vec![version, words(s::SETTINGS_LICENSE, colors), words(s::SETTINGS_CREDITS, colors)]).padding(20.0, 20.0).gap(4.0),
         link_row(s::SETTINGS_SOURCE, Message::OpenUrl(SOURCE_URL), colors),
+        link_row(s::SETTINGS_LICENSES, Message::Open(Destination::Licenses), colors),
+        switch_row(s::SETTINGS_UPDATE_CHECK, s::SETTINGS_UPDATE_CHECK_HINT, state.update_check, Setting::UpdateCheck, colors),
+        link_row(s::SETTINGS_ONBOARDING, Message::ShowWelcome, colors),
     ]
 }
 
@@ -208,7 +296,7 @@ fn section(name: &'static str, rows: Vec<View<Message>>, colors: &Colors) -> Vie
 }
 
 /// The colours a row takes under the pointer: Material's state layers, without the ripple that grows from the click.
-fn touched(colors: &Colors) -> Fill {
+pub(crate) fn touched(colors: &Colors) -> Fill {
     let layer = |alpha| colors.on_surface.with_alpha(alpha);
     Fill { rest: Rgba::TRANSPARENT, hover: layer(0.08), focus: layer(0.1), press: layer(0.1), animated: false }
 }
@@ -221,7 +309,12 @@ fn switch_row(name: &'static str, hint: &'static str, on: bool, setting: fn(bool
 }
 
 fn link_row(name: &'static str, message: Message, colors: &Colors) -> View<Message> {
-    let children = vec![title(name, colors).weight(1.0), icon(icons::KEYBOARD_ARROW_RIGHT, 24.0, colors.on_surface_variant)];
+    link(name, true, message, colors)
+}
+
+fn link(name: &'static str, arrow: bool, message: Message, colors: &Colors) -> View<Message> {
+    let mut children = vec![title(name, colors).weight(1.0)];
+    children.extend(arrow.then(|| icon(icons::KEYBOARD_ARROW_RIGHT, 24.0, colors.on_surface_variant)));
     row(children).fill_width().padding(20.0, 14.0).cross(Align::Center).background(touched(colors)).on_click(message).role(Role::Button, Rc::from(name))
 }
 

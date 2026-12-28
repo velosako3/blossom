@@ -16,5 +16,6 @@ The Rust desktop app is AGPL-3.0-or-later, like the rest of blossom. It contains
 | SQLite (public domain), through rusqlite | linked | MIT (rusqlite) |
 | Time zone database (public domain), through jiff | linked on Windows | Unlicense or MIT (jiff) |
 | Symphonia, © Philip Deljanov | linked | MPL-2.0 |
+| The equalizer's bands, presets and filters from [VLC](https://www.videolan.org/vlc) | `crates/player/src/` | LGPL-2.1-or-later |
 
-`cargo tree --workspace --prefix none --format "{p} {l}"` lists every crate with its licence.
+The app shows this list under Settings → Open-source licenses, together with every crate it is linked with: `crates/shell/data/licenses.txt`, which `scripts/licenses.sh` writes.

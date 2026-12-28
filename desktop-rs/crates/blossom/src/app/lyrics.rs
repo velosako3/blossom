@@ -121,6 +121,13 @@ impl App {
         );
     }
 
+    /// Lyrics are looked up anew from the next song on.
+    pub(super) fn forget_lyrics(&mut self) {
+        if let Some(library) = &self.library_path {
+            with_cache(library, |cache| cache.clear());
+        }
+    }
+
     pub(super) fn lyrics_found(&mut self, id: &TrackId, found: Option<Lyrics>) {
         if self.sung.of.as_ref() != Some(id) {
             return;

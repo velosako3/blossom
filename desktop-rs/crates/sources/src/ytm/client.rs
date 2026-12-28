@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Ported from BitChord (https://github.com/kushagrasinghx/BitChord) v1.9.1,
 // shared/src/jvmSharedMain/kotlin/com/music/bitchord/data/innertube/Innertube.kt (GPL-3.0).
-// Modified for blossom, 2026: only search, browse and next (radio) are kept; as a guest; in Rust.
+// Modified for blossom, 2026: only search, browse and next (radio) are kept; the optional account is a cookie; in Rust.
 //! YouTube Music's internal web API (WEB_REMIX), as its own web player calls it.
 
 use std::sync::{LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aws_lc_rs::digest;
 use base64::Engine;
 use regex_lite::Regex;
 use reqwest::blocking::Client as Http;
@@ -33,13 +34,17 @@ pub struct Client {
     language: String,
     region: String,
     visitor: Mutex<Option<String>>,
+    cookie: Cookie,
 }
 
+/// The cookies of the account, if one is signed in.
+pub type Cookie = Box<dyn Fn() -> Option<String> + Send + Sync>;
+
 impl Client {
-    pub fn new(http: Http) -> Self {
+    pub fn new(http: Http, cookie: Cookie) -> Self {
         let locale = sys_locale::get_locale().unwrap_or_default();
         let (language, region) = language_and_region(&locale);
-        Self { http, language, region, visitor: Mutex::new(None) }
+        Self { http, language, region, visitor: Mutex::new(None), cookie }
     }
 
     pub fn language(&self) -> &str {
@@ -116,6 +121,8 @@ impl Client {
             full[key] = value.clone();
         }
         let full = full.to_string();
+        // The other clients would refuse it.
+        let cookie = if asker.name == WEB_REMIX.name { (self.cookie)() } else { None };
         let send = || {
             let mut request = self
                 .http
@@ -133,6 +140,13 @@ impl Client {
             if let Some(visitor) = &visitor {
                 request = request.header("X-Goog-Visitor-Id", visitor);
             }
+            if let Some(cookie) = &cookie {
+                request = request.header("Cookie", cookie).header("X-Goog-AuthUser", "0");
+                if let Some(secret) = account_secret(cookie) {
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+                    request = request.header("Authorization", signature(secret, now));
+                }
+            }
             request.body(full.clone()).send()?.error_for_status()?.bytes()
         };
         let answer = with_retry(send)?;
@@ -142,6 +156,26 @@ impl Client {
         }
         Ok(answer)
     }
+}
+
+/// The value in the cookies that signs what an account asks for.
+fn account_secret(cookies: &str) -> Option<&str> {
+    let value = |wanted: &str| {
+        let mut pairs = cookies.split(';').filter_map(|pair| pair.split_once('=')).map(|(name, value)| (name.trim(), value.trim()));
+        pairs.find(|(name, value)| *name == wanted && !value.is_empty()).map(|(_, value)| value)
+    };
+    ["SAPISID", "__Secure-3PAPISID", "__Secure-1PAPISID"].into_iter().find_map(value)
+}
+
+/// Whether someone is signed in with these cookies.
+pub fn is_account(cookies: &str) -> bool {
+    cookies.split(';').any(|pair| matches!(pair.split('=').next().unwrap_or_default().trim(), "SAPISID" | "__Secure-3PAPISID"))
+}
+
+fn signature(secret: &str, seconds: u64) -> String {
+    let digest = digest::digest(&digest::SHA1_FOR_LEGACY_USE_ONLY, format!("{seconds} {secret} {MUSIC_ORIGIN}").as_bytes());
+    let digest: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("SAPISIDHASH {seconds}_{digest}")
 }
 
 /// Connections that break are tried again; HTTP errors and timeouts are answers and are not.
@@ -192,6 +226,16 @@ mod tests {
         assert_eq!(of("de"), ("de".into(), "US".into()));
         assert_eq!(of("C"), ("en".into(), "US".into()));
         assert_eq!(of(""), ("en".into(), "US".into()));
+    }
+
+    #[test]
+    fn an_account_signs_with_its_cookie() {
+        assert_eq!(account_secret("a=b; __Secure-3PAPISID=three; SAPISID= one ;"), Some("one"));
+        assert_eq!(account_secret("a=b; __Secure-3PAPISID=three"), Some("three"));
+        assert_eq!(account_secret("SAPISID=; a=b"), None);
+        assert!(is_account("x=1; SAPISID=y") && !is_account("x=SAPISID"));
+        // From `printf '1800000000 one https://music.youtube.com' | sha1sum`.
+        assert_eq!(signature("one", 1_800_000_000), "SAPISIDHASH 1800000000_7983129d871e90668b63b8372852e2fd06e5f21c");
     }
 
     #[test]

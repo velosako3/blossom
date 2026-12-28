@@ -39,7 +39,7 @@ impl<M: Clone> Tree<M> {
                 let length = (list.size.1 - lazy.bar? * self.theme.scale).max(shortest);
                 Shown { position, shown, length, sideways: false }
             }
-            Kind::Strip => {
+            Kind::Strip { bar: true } => {
                 let strip = self.strip(element.id).filter(|strip| strip.count > 0 && strip.most() > 0.0)?;
                 let pages = (strip.count as f32 - strip.view / strip.item).max(0.0);
                 let step = strip.item + strip.gap;

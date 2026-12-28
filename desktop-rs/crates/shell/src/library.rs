@@ -125,6 +125,8 @@ enum Cell {
     /// By its place in the library.
     Playlist(usize),
     Folder { id: Rc<str>, name: Rc<str>, inside: Vec<usize> },
+    /// The way to the catalogues of the trackers.
+    Unreleased,
     Label(&'static str),
     Hint(&'static str),
     Empty,
@@ -139,6 +141,9 @@ fn cells(state: &Library, all: &[Summary]) -> Vec<Cell> {
     }
     let shelf = arrange(all, organization, &state.query);
     let mut cells = Vec::new();
+    if l::LIB_UNRELEASED.to_lowercase().contains(&state.query.trim().to_lowercase()) {
+        cells.push(Cell::Unreleased);
+    }
     if all.is_empty() {
         cells.push(Cell::Empty);
     }
@@ -170,7 +175,7 @@ const GAP: f32 = 12.0;
 /// The cells of each row: as many as fit, or one that takes it all.
 fn rows(cells: &[Cell], columns: usize) -> Vec<Range<usize>> {
     let mut rows: Vec<Range<usize>> = Vec::new();
-    let small = |i: usize| matches!(cells[i], Cell::Playlist(_) | Cell::Folder { .. });
+    let small = |i: usize| matches!(cells[i], Cell::Playlist(_) | Cell::Folder { .. } | Cell::Unreleased);
     for i in 0..cells.len() {
         match rows.last_mut() {
             Some(row) if small(i) && small(row.start) && row.len() < columns => row.end = i + 1,
@@ -260,17 +265,21 @@ impl Shelf {
                 Cell::Label(label) => row(vec![text(*label, LABEL_LARGE, words)]).padding(12.0, 8.0),
                 Cell::Hint(hint) => row(vec![lines(*hint, BODY_MEDIUM, words, 4)]).padding(12.0, 24.0),
                 Cell::Empty => self.empty(),
+                Cell::Unreleased => {
+                    let art = |size| self.symbol(icons::FOLDER_SPECIAL, size);
+                    self.tile(l::LIB_UNRELEASED.into(), l::LIB_UNRELEASED_HINT.into(), art, across, false, Message::Open(Destination::Unreleased), None)
+                }
                 Cell::Playlist(i) => {
                     let list = &self.all[*i];
                     let id: Rc<str> = list.id.as_str().into();
                     let art = |size| mosaic(&covers(list), size);
                     let (open, more) = (Message::Open(Destination::Own(id.clone())), Sheet::Playlist(id));
-                    self.tile(list.name.as_str().into(), songs(list.count), art, across, self.organization.is_pinned(&list.id), open, more)
+                    self.tile(list.name.as_str().into(), songs(list.count), art, across, self.organization.is_pinned(&list.id), open, Some(more))
                 }
                 Cell::Folder { id, name, inside } => {
                     let art = |size| self.folder_art(inside, size);
                     let count = fill(if inside.len() == 1 { l::LIB_FOLDER_COUNT_ONE } else { l::LIB_FOLDER_COUNT_OTHER }, &[&inside.len()]);
-                    self.tile(name.clone(), count.into(), art, across, false, Message::OpenFolder(Some(id.clone())), Sheet::Folder(id.clone()))
+                    self.tile(name.clone(), count.into(), art, across, false, Message::OpenFolder(Some(id.clone())), Some(Sheet::Folder(id.clone())))
                 }
             })
             .map(|cell| cell.weight(1.0))
@@ -297,17 +306,21 @@ impl Shelf {
         if covers.len() == 4 {
             return mosaic(&covers, size);
         }
+        self.symbol(icons::FOLDER, size)
+    }
+
+    fn symbol(&self, glyph: Icon, size: f32) -> View<Message> {
         let wash = Fill::solid(self.colors.accent.with_alpha(0.18));
-        let glyph = icon(icons::FOLDER, size / 2.2, self.colors.accent);
+        let glyph = icon(glyph, size / 2.2, self.colors.accent);
         row(vec![glyph]).size(size, size).main(Align::Center).cross(Align::Center).clip(if size > 100.0 { 20.0 } else { 8.0 }).background(wash)
     }
 
     /// `Tile`: a row in the list, a card in the grid.
     #[allow(clippy::too_many_arguments)]
-    fn tile(&self, title: Rc<str>, subtitle: Rc<str>, art: impl Fn(f32) -> View<Message>, width: f32, pinned: bool, open: Message, more: Sheet) -> View<Message> {
+    fn tile(&self, title: Rc<str>, subtitle: Rc<str>, art: impl Fn(f32) -> View<Message>, width: f32, pinned: bool, open: Message, more: Option<Sheet>) -> View<Message> {
         let colors = &self.colors;
         let mut trailing: Vec<View<Message>> = pinned.then(|| icon(icons::PUSH_PIN, 16.0, colors.accent)).into_iter().collect();
-        trailing.push(IconButton::new(icons::MORE_VERT, l::LIB_MORE, colors.on_surface, Message::Show(more)).size(36.0, 18.0).bare().view());
+        trailing.extend(more.map(|more| IconButton::new(icons::MORE_VERT, l::LIB_MORE, colors.on_surface, Message::Show(more)).size(36.0, 18.0).bare().view()));
         if !self.grid {
             return list_item(title, Some(subtitle), Some(art(48.0)), trailing, colors, open);
         }
@@ -328,7 +341,7 @@ fn total_length(ms: i64) -> String {
 }
 
 /// Whether the song can't be played at all any more. A saved one still can.
-fn is_gone(entry: &Entry, here: &Here) -> bool {
+pub fn is_gone(entry: &Entry, here: &Here) -> bool {
     entry.track.as_ref().is_none_or(|track| entry.status == EntryStatus::Unavailable && !here.saved.has(&track.id))
 }
 

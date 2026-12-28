@@ -114,6 +114,11 @@ impl LyricsCache {
         Ok(())
     }
 
+    pub fn clear(&self) -> Result<()> {
+        self.db.execute("DELETE FROM lyrics_cache", [])?;
+        Ok(())
+    }
+
     /// Drops what other generations saved: it is never read again.
     pub fn prune(&self) -> Result<()> {
         self.db.execute("DELETE FROM lyrics_cache WHERE track_id NOT LIKE ?", [format!("{}:%", self.generation)])?;

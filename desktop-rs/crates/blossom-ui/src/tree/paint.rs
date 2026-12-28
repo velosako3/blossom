@@ -156,13 +156,17 @@ impl<M: Clone> Tree<M> {
                 let since = self.states.get(&element.id).and_then(|s| s.since).unwrap_or(self.now);
                 draw_spinner(canvas, bounds, ((self.now - since) / NANOS_PER_MS) as f32, *color, self.theme.scale);
             }
+            Kind::Loading { color, track } => {
+                let since = self.states.get(&element.id).and_then(|s| s.since).unwrap_or(self.now);
+                draw_loading(canvas, bounds, ((self.now - since) / NANOS_PER_MS) as f32, *color, *track);
+            }
             Kind::Widget(widget) => {
                 canvas.save();
                 canvas.clip_rect(bounds, None, true);
                 widget.borrow().draw(canvas);
                 canvas.restore();
             }
-            Kind::Strip => {
+            Kind::Strip { .. } => {
                 canvas.save();
                 let side = self.theme.px(SIDE_ROOM);
                 canvas.clip_rect(bounds.with_outset((0.0, side)), None, true);
@@ -217,6 +221,43 @@ fn spinner_at(ms: f32) -> (f32, f32) {
     (steady + 90.0 * quarters, progress * 360.0)
 }
 
+/// Where the heads and tails of the two lines are, from 0 to 1.
+fn loading_at(ms: f32) -> [f32; 4] {
+    let ms = ms % 1_750.0;
+    [(0.0, 1_000.0), (250.0, 1_000.0), (650.0, 850.0), (900.0, 850.0)].map(|(delay, length)| Easing::Cubic(0.3, 0.0, 0.8, 0.15).at(((ms - delay) / length).clamp(0.0, 1.0)))
+}
+
+/// Two lines that run to the right, each a gap away from the track.
+fn draw_loading(canvas: &Canvas, bounds: Rect, ms: f32, color: Rgba, track: Rgba) {
+    let [first_head, first_tail, second_head, second_tail] = loading_at(ms);
+    let stroke = bounds.height();
+    let gap = stroke * 2.0 / bounds.width();
+    let line = |from: f32, to: f32, color: Rgba| {
+        if from == to {
+            return;
+        }
+        let mut paint = Paint::default();
+        paint.set_anti_alias(true).set_color(color.skia()).set_stroke_width(stroke).set_stroke_cap(paint::Cap::Round);
+        let at = |share: f32| (bounds.left + (share * bounds.width()).clamp(stroke / 2.0, bounds.width() - stroke / 2.0), bounds.center_y());
+        canvas.draw_line(at(from), at(to), &paint);
+    };
+    if first_head < 1.0 - gap {
+        line(if first_head > 0.0 { first_head + gap } else { 0.0 }, 1.0, track);
+    }
+    if first_head > first_tail {
+        line(first_head, first_tail, color);
+    }
+    if first_tail > gap {
+        line(if second_head > 0.0 { second_head + gap } else { 0.0 }, if first_tail < 1.0 { first_tail - gap } else { 1.0 }, track);
+    }
+    if second_head > second_tail {
+        line(second_head, second_tail, color);
+    }
+    if second_tail > gap {
+        line(0.0, if second_tail < 1.0 { second_tail - gap } else { 1.0 }, track);
+    }
+}
+
 fn draw_spinner(canvas: &Canvas, bounds: Rect, ms: f32, color: Rgba, scale: f32) {
     let (turned, sweep) = spinner_at(ms);
     let stroke = 4.0 * scale;
@@ -231,7 +272,7 @@ fn draw_spinner(canvas: &Canvas, bounds: Rect, ms: f32, color: Rgba, scale: f32)
 
 #[cfg(test)]
 mod tests {
-    use super::spinner_at;
+    use super::{loading_at, spinner_at};
 
     #[test]
     fn the_spinner_turns_as_materials_keyframes_say() {
@@ -239,5 +280,15 @@ mod tests {
             let (a, b) = spinner_at(ms);
             assert!((a - turned).abs() < 0.01 && (b - sweep).abs() < 0.01, "{ms}: {a} {b}");
         }
+    }
+
+    #[test]
+    fn the_lines_run_through_once_in_each_cycle() {
+        assert_eq!(loading_at(0.0), [0.0; 4]);
+        assert_eq!(loading_at(250.0)[1], 0.0);
+        let [first_head, first_tail, second_head, second_tail] = loading_at(1_000.0);
+        assert!(first_head == 1.0 && first_tail > 0.4 && second_head > second_tail && second_tail > 0.0, "{first_tail} {second_head} {second_tail}");
+        assert_eq!(loading_at(1_749.9)[..3], [1.0; 3]);
+        assert_eq!(loading_at(1_750.0), loading_at(0.0));
     }
 }
