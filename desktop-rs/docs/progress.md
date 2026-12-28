@@ -85,6 +85,11 @@ Next step: the user's figure for 0.5.2, with `blossom.log` or the report of `mea
   do. The library is Avalonia's build from NuGet, fetched by `scripts/angle.ps1` with a pinned checksum, 5.4 MB. The aim is a
   smaller share for the driver. **That it is smaller on NVIDIA is an expectation, not a measurement.** If Direct3D fails to
   start, the driver's OpenGL draws, then the processor. Compiled shaders are kept in `shaders` in the data folder.
+- GitHub's Windows computer has no graphics card, so textures count as the app's memory there, and none of this is a pass. The
+  home page at 1280x800 took 78 and 83 MB with Direct3D and 127 with Mesa's OpenGL. At 1920x1080: 88 MB idle, 131 after
+  1,000 covers. The M0 window looks the same with both (mean difference 0.017, limit 0.3, both drawn on that computer).
+  **The very first start took 887 ms until the first frame, over the limit of 500**, because Windows compiles the shaders;
+  starts after that took 261 and 278 ms with the kept ones.
 - Direct3D loses its device when the driver is updated. The app then makes a new one and uploads its pictures again.
 - Skia's own cache on the processor side may hold 1 MB instead of 256 when a graphics card draws.
 - Found and fixed after 0.3.1: Skia's texture cache was full in every frame, so every frame made its textures anew,
