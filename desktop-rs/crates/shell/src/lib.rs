@@ -11,6 +11,7 @@ pub mod settings;
 pub mod sheets;
 pub mod shell;
 pub mod stats;
+pub mod sync;
 pub mod unreleased;
 pub mod welcome;
 /// The app's texts by the names they have in `strings.xml`.

@@ -14,7 +14,7 @@ use blossom_ui::theme::{Colors, RADIUS_LARGE};
 use blossom_ui::view::{Align, Fill, Input, Role, View, column, icon, lines, row, text};
 
 use crate::model::{Account, Accounts, Destination, GlassPreference, Message, Setting, Settings, Sheet, SignIn, ThemeMode};
-use crate::screens::{fill, list, top_bar};
+use crate::screens::{fill, list, scrolling, top_bar};
 use crate::strings::{app, settings as s};
 
 const SOURCE_URL: &str = "https://github.com/velosako3/blossom";
@@ -22,7 +22,7 @@ const GAP: f32 = 20.0;
 
 pub fn settings(state: &Settings, version: u64, colors: &Colors) -> View<Message> {
     let (state, colors) = (state.clone(), *colors);
-    let rows = list(version, GAP, 10, move |i| {
+    let rows = scrolling(version, GAP, 16.0, 10, move |i| {
         let part = match i {
             0 => text(s::SETTINGS_TITLE, HEADLINE_LARGE, colors.on_surface),
             1 => section(s::SETTINGS_APPEARANCE, appearance(&state, &colors), &colors),
@@ -44,7 +44,7 @@ pub fn settings(state: &Settings, version: u64, colors: &Colors) -> View<Message
             8 => section(s::SETTINGS_INTEGRATIONS, integrations(&state, &colors), &colors),
             _ => section(s::SETTINGS_ABOUT, about(&state, &colors), &colors),
         };
-        row(vec![part.weight(1.0).max_width(720.0)]).fill_width().edges(16.0, if i == 0 { 16.0 } else { 0.0 }, 16.0, 0.0)
+        part.weight(1.0).max_width(720.0)
     });
     column(vec![top_bar("", false, &colors), rows.weight(1.0)]).fill()
 }
@@ -94,7 +94,7 @@ fn bytes(count: i64) -> String {
 /// `StorageScreen`: the space saved music takes, its limit and quality.
 pub fn storage(used: i64, state: &offline::Settings, version: u64, colors: &Colors) -> View<Message> {
     let (state, page_colors) = (*state, *colors);
-    let rows = list(version, 16.0, 6, move |i| {
+    let rows = scrolling(version, 16.0, 16.0, 6, move |i| {
         let colors = &page_colors;
         let set = |settings| Message::Set(Setting::Offline(settings));
         let part = match i {
@@ -127,7 +127,7 @@ pub fn storage(used: i64, state: &offline::Settings, version: u64, colors: &Colo
             }
             _ => row(vec![button(s::STORAGE_REMOVE_ALL, Some(icons::DELETE_OUTLINE), false, used > 0, colors, Message::Show(Sheet::RemoveSaved))]),
         };
-        row(vec![part.weight(1.0)]).fill_width().edges(16.0, if i == 0 { 16.0 } else { 0.0 }, 16.0, 0.0)
+        part.weight(1.0)
     });
     column(vec![top_bar("", true, colors), rows.weight(1.0)]).fill()
 }
@@ -140,7 +140,7 @@ fn labelled(name: &'static str, choices: View<Message>, colors: &Colors) -> View
 /// `EqualizerScreen`: on and off, the presets, a preamp and ten bands.
 pub fn equalizer(sound: &EqSettings, version: u64, colors: &Colors) -> View<Message> {
     let (sound, page_colors) = (*sound, *colors);
-    let rows = list(version, 16.0, 5, move |i| {
+    let rows = scrolling(version, 16.0, 16.0, 5, move |i| {
         let colors = &page_colors;
         let set = |sound| Message::Set(Setting::Equalizer(sound));
         let part = match i {
@@ -165,7 +165,7 @@ pub fn equalizer(sound: &EqSettings, version: u64, colors: &Colors) -> View<Mess
                 column(rows).fill_width().padding(20.0, 12.0).glass(RADIUS_LARGE, false)
             }
         };
-        row(vec![part.weight(1.0)]).fill_width().edges(16.0, if i == 0 { 16.0 } else { 0.0 }, 16.0, 0.0)
+        part.weight(1.0)
     });
     column(vec![top_bar("", true, colors), rows.weight(1.0)]).fill()
 }

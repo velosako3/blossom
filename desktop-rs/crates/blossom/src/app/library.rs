@@ -22,8 +22,8 @@ use super::{App, Content, Wish};
 use crate::files;
 use crate::log;
 
-const ORGANIZATION: &str = "library.organize";
-const DEVICE: &str = "device.id";
+pub(super) const ORGANIZATION: &str = "library.organize";
+pub(super) const DEVICE: &str = "device.id";
 /// The play that is under way, for when the app ends without warning.
 const CHECKPOINT: &str = "stats.playCheckpoint";
 const CHECKPOINT_EVERY: Duration = Duration::from_secs(15);
@@ -109,7 +109,12 @@ impl App {
 
     /// Reads or changes the library, and reports what goes wrong.
     pub(super) fn with_library<T>(&mut self, work: impl FnOnce(&mut Library) -> Result<T>) -> Option<T> {
-        work(self.shelves.db.as_mut()?).inspect_err(|e| log::line(&format!("library: {e}"))).ok()
+        let library = self.shelves.db.as_mut()?;
+        let result = work(library).inspect_err(|e| log::line(&format!("library: {e}"))).ok();
+        if library.take_written() {
+            self.sync_soon();
+        }
+        result
     }
 
     /// Changes the library and shows what came of it.
@@ -120,7 +125,7 @@ impl App {
         result
     }
 
-    fn library_changed(&mut self) {
+    pub(super) fn library_changed(&mut self) {
         if let Some(playlists) = self.with_library(|library| library.playlists()) {
             self.shelves.shown.playlists = Some(playlists.into());
         }
@@ -202,6 +207,7 @@ impl App {
 
     /// Writes down the change of a setting that follows you to other devices.
     pub(super) fn publish(&mut self, key: &str, value: &str) {
+        self.wrote_setting(key, value);
         self.with_library(|library| library.change_setting(key, serde_json::json!(value).to_string()));
     }
 
@@ -322,7 +328,7 @@ impl App {
                     self.add_to(&id, &tracks);
                 }
             }
-            Message::AddFolder => self.ask_for_folder(),
+            Message::AddFolder => self.ask_for_folder(super::Event::Folder),
             Message::RemoveFolder(folder) => self.remove_folder(&folder),
             Message::SaveSong(save) => {
                 self.sheet = None;

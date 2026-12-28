@@ -12,7 +12,7 @@ use blossom_ui::theme::{Colors, RADIUS_FULL, RADIUS_LARGE};
 use blossom_ui::view::{Align, Kind, View, artwork, column, icon, row, text};
 
 use crate::model::{Message, Stats};
-use crate::screens::{cover, fill, list};
+use crate::screens::{cover, fill, scrolling};
 use crate::strings::stats as s;
 
 const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -54,8 +54,8 @@ pub fn stats(state: &Stats, version: u64, colors: &Colors) -> View<Message> {
             parts.extend(shown.into_iter().filter(|(_, shown)| *shown).map(|(part, _)| part));
         }
     }
-    let (state, colors, last) = (state.clone(), *colors, parts.len() - 1);
-    list(version, GAP, parts.len(), move |i| {
+    let (state, colors) = (state.clone(), *colors);
+    scrolling(version, GAP, 12.0, parts.len(), move |i| {
         let part = match (parts[i], &state.stats) {
             (Part::Title, _) => text(s::STATS_TITLE, HEADLINE_LARGE, colors.on_surface),
             (Part::Kinds, _) => kinds(state.kind, &colors),
@@ -63,7 +63,7 @@ pub fn stats(state: &Stats, version: u64, colors: &Colors) -> View<Message> {
             (part, Some(stats)) => loaded(part, stats, &colors),
             (_, None) => empty(state.kind, &colors),
         };
-        row(vec![part.weight(1.0).max_width(900.0)]).fill_width().edges(16.0, if i == 0 { 12.0 } else { 0.0 }, 16.0, if i == last { 12.0 } else { 0.0 })
+        part.weight(1.0).max_width(900.0)
     })
 }
 

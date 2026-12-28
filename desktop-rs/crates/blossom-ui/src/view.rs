@@ -156,6 +156,7 @@ pub enum Role {
     Slider,
     Switch,
     Text,
+    Image,
 }
 
 /// A list that lays out only the rows in view.
@@ -286,6 +287,8 @@ pub enum Kind<M> {
     Slider(Slider<M>),
     /// `Charts.kt`: a bar for each value, the largest in a colour of its own.
     Bars { values: Rc<[i64]>, most: Rgba, rest: Rgba },
+    /// A grid of squares, `size` in each direction, of which these are black. For QR codes.
+    Squares { size: usize, dark: Rc<[bool]> },
     /// Material's switch, which the control around it toggles.
     Switch { on: bool },
     Lazy(Lazy<M>),

@@ -13,6 +13,8 @@ use blossom_player::EqSettings;
 use blossom_sources as sources;
 use blossom_sources::trackers::TrackerSong;
 
+use crate::sync;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
     #[default]
@@ -43,6 +45,7 @@ pub enum Destination {
     Licenses,
     SignIn(Account),
     Sync,
+    Pair,
     NowPlaying,
 }
 
@@ -251,6 +254,10 @@ pub enum Sheet {
     LastFm,
     /// Asks for the token of ListenBrainz; what is typed so far.
     Token(Rc<str>),
+    /// Asks for the address of a server to sync through.
+    Server(sync::Server),
+    /// Asks whether to no longer trust this device, by ID and name.
+    ForgetDevice(Rc<str>, Rc<str>),
 }
 
 /// A song that is to take the place of a playlist's entry.
@@ -573,6 +580,7 @@ pub enum Message {
     WelcomeNext,
     Welcomed(Option<Destination>),
     ShowWelcome,
+    Sync(sync::Change),
     /// Looks all lyrics up anew.
     ForgetLyrics,
     /// Asks for a folder with music files.

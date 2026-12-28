@@ -25,10 +25,13 @@ use blossom_library::import::{Failure, Job, Stage, Target};
 use blossom_library::op::EntryStatus;
 use blossom_shell::import::{self as importing, Import, State as Importing};
 use blossom_shell::unreleased::{self, Artists, Catalog, Options, Shown};
+use blossom_shell::sync::{self, Code, Pair, Status, Syncing};
 use blossom_shell::{library, screens, settings, welcome};
 use blossom_sources::links::{Kind as LinkKind, Link, Service};
 use blossom_sources::trackers::{self, ArtistCatalog, Era, TrackerSong};
 use blossom_sources::{AlbumRef, ArtistRef, SourceKind, Track, TrackId};
+use blossom_sync::pairing::Payload;
+use blossom_sync::{BackendConfig, BackendKind, Row};
 use blossom_ui::background::{Background, STILL_PHASE, phase_at};
 use blossom_ui::color::Rgba;
 use blossom_ui::components::{IconButton, button, chip, material_slider, media_card, media_row, sidebar_item, slider};
@@ -36,7 +39,7 @@ use blossom_ui::glass::{Glass, Quality, tint_alpha};
 use blossom_ui::text::surface_props;
 use blossom_ui::icons;
 use blossom_ui::theme::{DARK, DEFAULT_PALETTE, LIGHT, RADIUS_FULL, RADIUS_LARGE};
-use blossom_ui::tree::{Theme, Tree};
+use blossom_ui::tree::{Theme, Tree, Wheel};
 use blossom_ui::view::{Kind, Overlay, View, column, row};
 use skia_safe::{Canvas, Data, EncodedImageFormat, Image, ImageInfo, Paint, PaintStyle, Point, Rect, surfaces};
 
@@ -237,6 +240,15 @@ fn check_page(report: &mut Report, name: &str, (w, h): (i32, i32), view: View<Me
         tree.frame(1);
         tree.frame(1_000_000_000);
     }
+    if name.ends_with("scrolled") {
+        tree.pointer_moved(300.0, 400.0);
+        // As far as Compose's test wheel goes.
+        tree.wheel(Wheel::Pixels(-62.0));
+        (1..120i64).for_each(|frame| _ = tree.frame(frame * FRAME_NANOS));
+        tree.pointer_left();
+        // Whatever faded in under the pointer fades out again.
+        (120..240i64).for_each(|frame| _ = tree.frame(frame * FRAME_NANOS));
+    }
     let image = render((w, h), |c| tree.draw(c, &|c| busy_shapes(c, size), &|_, _| None));
     report.check(&format!("page_{name}"), &image);
 }
@@ -376,6 +388,28 @@ fn check_more_pages(report: &mut Report) {
     let sign_in = |account, cookie: &str, refused| settings::sign_in(&SignIn { account, cookie: cookie.into(), refused }, &DARK);
     check("sign_in_spotify", (760, 460), sign_in(Account::Spotify, "", false));
     check("sign_in_refused", (760, 460), sign_in(Account::YoutubeMusic, "nothing", true));
+
+    let (now, hour) = (1_800_000_000_000, 3_600_000);
+    let device = |id: &str, name: &str, last_seen, paired| Row { id: id.into(), name: name.into(), last_seen, paired, this: id == "A" };
+    let devices = [device("A", "Velo's PC", None, false), device("B", "Pixel 9", Some(now - 3 * hour), true), device("C", "Laptop", Some(now - 50 * hour), false)];
+    let synced = Syncing {
+        kinds: [BackendKind::Folder, BackendKind::WebDav, BackendKind::GoogleDrive, BackendKind::Dropbox].into(),
+        backend: Some(BackendConfig { kind: BackendKind::WebDav, location: "https://dav.example.com/blossom".into(), username: "velo".into() }),
+        name: "Velo's PC".into(),
+        typed: "Velo's PC".into(),
+        last_sync: Some(now - 120_000),
+        busy: false,
+        error: Some("server unreachable".into()),
+        devices: devices.clone().into(),
+    };
+    check("sync", (760, 900), sync::sync(&synced, now, 0, &DARK));
+    check("sync_scrolled", (760, 500), sync::sync(&synced, now, 0, &DARK));
+    check("sync_none", (760, 700), sync::sync(&Syncing { backend: None, devices: [devices[0].clone()].into(), ..synced.clone() }, now, 0, &DARK));
+    check("sync_name", (760, 900), sync::sync(&Syncing { typed: "Desk".into(), error: None, last_sync: None, ..synced }, now, 0, &DARK));
+    let link = Payload::new("A", "Velo's PC", vec!["192.168.1.20".into()], 53683, &[0; 32]).link();
+    let waiting = Pair { code: Code::new(&link), words: Some("bada fehi jolo mipu sava zezo rito gane".into()), ..Pair::default() };
+    check("pair", (760, 800), sync::pair(&waiting, 0, &DARK));
+    check("pair_failed", (760, 800), sync::pair(&Pair { status: Status::Failed("the other device couldn't be reached".into()), ..waiting }, 0, &DARK));
 }
 
 /// A song of `reference/lyrics`, read as the Kotlin test does.

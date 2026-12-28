@@ -12,7 +12,8 @@ pub mod shelf;
 pub mod stats;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use blossom_sources::{PlaylistOrigin, Track, TrackId};
@@ -78,7 +79,39 @@ impl From<Track> for NewEntry {
 pub struct Library {
     db: Connection,
     device: String,
-    clock: HybridClock,
+    clock: Arc<HybridClock>,
+    /// Something was written here that other devices don't have.
+    written: bool,
+}
+
+/// Opens the library a second time, for a thread of its own. Both give out times of the same clock.
+#[derive(Clone)]
+pub struct Opener {
+    path: PathBuf,
+    device: String,
+    clock: Arc<HybridClock>,
+}
+
+impl Opener {
+    pub fn open(&self) -> Result<Library> {
+        let db = Connection::open(&self.path)?;
+        set_up(&db)?;
+        Ok(Library { db, device: self.device.clone(), clock: self.clock.clone(), written: false })
+    }
+}
+
+/// `SyncedSettings`: those that follow you between devices. Never secrets, and never what belongs to one device.
+pub const SYNCED_SETTINGS: [&str; 6] = ["ui.theme", "ui.reduceMotion", "player.crossfade", "player.autoplay", "untitledAutoSaveOffline", "library.organize"];
+
+/// How many operations of others are taken in at once. Between two batches there is a chance for this device to write.
+const BATCH: usize = 250;
+
+/// A device that paired with this one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeerDevice {
+    pub id: String,
+    pub name: String,
+    pub last_seen: Option<i64>,
 }
 
 /// The table `lyrics_cache`, over a connection of its own: lyrics are looked up away from the library's thread.
@@ -140,17 +173,26 @@ pub fn copy(from: &Path, to: &Path) -> Result<()> {
     Ok(std::fs::rename(unfinished, to)?)
 }
 
+fn set_up(db: &Connection) -> Result<()> {
+    db.pragma_update(None, "synchronous", "NORMAL")?;
+    db.busy_timeout(Duration::from_secs(10))?;
+    // In KB. SQLite would keep up to 2 MB, and there is little to gain from it.
+    Ok(db.pragma_update(None, "cache_size", -512)?)
+}
+
 impl Library {
     pub fn open(path: &Path, device: &str) -> Result<Self> {
-        Self::with(Connection::open(path)?, device, now_ms)
+        Self::open_with(path, device, now_ms)
+    }
+
+    /// With another clock, for tests.
+    pub fn open_with(path: &Path, device: &str, wall: impl Fn() -> i64 + Send + Sync + 'static) -> Result<Self> {
+        Self::with(Connection::open(path)?, device, wall)
     }
 
     pub fn with(mut db: Connection, device: &str, wall: impl Fn() -> i64 + Send + Sync + 'static) -> Result<Self> {
         db.pragma_update(None, "journal_mode", "WAL")?;
-        db.pragma_update(None, "synchronous", "NORMAL")?;
-        db.busy_timeout(Duration::from_secs(10))?;
-        // In KB. SQLite would keep up to 2 MB, and there is little to gain from it.
-        db.pragma_update(None, "cache_size", -512)?;
+        set_up(&db)?;
         // Everything is made or migrated together with the version, or not at all.
         let change = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = change.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -173,7 +215,18 @@ impl Library {
         if let Some(latest) = latest {
             clock.receive(&latest);
         }
-        Ok(Self { db, device: device.into(), clock })
+        Ok(Self { db, device: device.into(), clock: clock.into(), written: false })
+    }
+
+    /// None for a library in memory: there is no way to open that twice.
+    pub fn opener(&self) -> Option<Opener> {
+        let path = self.db.path().filter(|path| !path.is_empty())?;
+        Some(Opener { path: path.into(), device: self.device.clone(), clock: self.clock.clone() })
+    }
+
+    /// Whether anything was changed on this device since the last time this was asked.
+    pub fn take_written(&mut self) -> bool {
+        std::mem::take(&mut self.written)
     }
 
     // Changing
@@ -183,6 +236,7 @@ impl Library {
         let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (operations, result) = build(&change)?;
         let next = last_seq(&change, &self.device)? + 1;
+        self.written |= !operations.is_empty();
         for (seq, op) in (next..).zip(operations) {
             let envelope = Envelope { op_id: new_id(), hlc: self.clock.now(), device_id: self.device.clone(), seq, op };
             log(&change, &envelope)?;
@@ -406,32 +460,66 @@ impl Library {
         Ok(query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Takes in operations of other devices and returns those that were new. Of each device only the unbroken run after
+    /// Takes in operations of other devices and returns how many were new. Of each device only the unbroken run after
     /// what is here already is kept: the next sync asks for what follows the last one, so a gap would stay for good.
-    pub fn receive(&mut self, operations: Vec<Envelope>) -> Result<Vec<Envelope>> {
+    /// Settings that don't follow you are kept in the log, but change nothing here.
+    pub fn receive(&mut self, operations: Vec<Envelope>) -> Result<usize> {
         let mut by_device: HashMap<String, Vec<Envelope>> = HashMap::new();
         for operation in operations.into_iter().filter(|op| op.device_id != self.device) {
             by_device.entry(operation.device_id.clone()).or_default().push(operation);
         }
-        let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut taken = Vec::new();
+        let mut taken = 0;
         for (device, mut operations) in by_device {
             operations.sort_by_key(|op| op.seq);
             operations.dedup_by_key(|op| op.seq);
-            let first = last_seq(&change, &device)? + 1;
-            for (next, operation) in (first..).zip(operations.into_iter().filter(|op| op.seq >= first)) {
-                if operation.seq != next {
-                    break;
+            for batch in operations.chunks(BATCH) {
+                taken += self.receive_run(&device, batch)?;
+            }
+        }
+        Ok(taken)
+    }
+
+    fn receive_run(&mut self, device: &str, operations: &[Envelope]) -> Result<usize> {
+        let change = self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let first = last_seq(&change, device)? + 1;
+        let mut taken = 0;
+        for (next, operation) in (first..).zip(operations.iter().filter(|op| op.seq >= first)) {
+            if operation.seq != next {
+                break;
+            }
+            if log(&change, operation)? {
+                self.clock.receive(&operation.hlc);
+                if !matches!(&operation.op, Operation::SettingChanged { key, .. } if !SYNCED_SETTINGS.contains(&key.as_str())) {
+                    project::apply(&change, operation)?;
                 }
-                if log(&change, &operation)? {
-                    self.clock.receive(&operation.hlc);
-                    project::apply(&change, &operation)?;
-                    taken.push(operation);
-                }
+                taken += 1;
             }
         }
         change.commit()?;
         Ok(taken)
+    }
+
+    // Paired devices
+
+    /// `fingerprint` is that of the key both devices share.
+    pub fn trust(&mut self, id: &str, name: &str, fingerprint: &str, now: i64) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO sync_peer(device_id, name, cert_sha256, last_seen) VALUES (?, ?, ?, ?)", params![id, name, fingerprint, now])?;
+        Ok(())
+    }
+
+    pub fn forget(&mut self, id: &str) -> Result<()> {
+        self.db.execute("DELETE FROM sync_peer WHERE device_id = ?", [id])?;
+        Ok(())
+    }
+
+    pub fn saw(&mut self, id: &str, now: i64) -> Result<()> {
+        self.db.execute("UPDATE sync_peer SET last_seen = ? WHERE device_id = ?", params![now, id])?;
+        Ok(())
+    }
+
+    pub fn paired(&self) -> Result<Vec<PeerDevice>> {
+        let mut query = self.db.prepare("SELECT device_id, name, last_seen FROM sync_peer ORDER BY name")?;
+        Ok(query.query_map([], |row| Ok(PeerDevice { id: row.get(0)?, name: row.get(1)?, last_seen: row.get(2)? }))?.collect::<rusqlite::Result<_>>()?)
     }
 }
 

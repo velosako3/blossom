@@ -102,10 +102,13 @@ fn only_an_unbroken_run_of_operations_is_taken() {
     let mut a = device("A", 0).library;
     let op = |seq, device: &str| envelope(&format!("{device}-{seq}"), 10 + seq, device, seq, Operation::PlaylistDeleted { playlist_id: "p".into() });
     let taken = |found: Vec<Envelope>| found.into_iter().map(|op| op.seq).collect::<Vec<_>>();
-    assert_eq!(taken(a.receive(vec![op(4, "B"), op(1, "B"), op(2, "B"), op(2, "B")]).unwrap()), [1, 2]);
-    assert_eq!(taken(a.receive(vec![op(3, "B"), op(4, "B"), op(1, "B")]).unwrap()), [3, 4]);
-    assert!(a.receive(vec![op(1, "A")]).unwrap().is_empty(), "nobody else writes this device's history");
+    assert_eq!(a.receive(vec![op(4, "B"), op(1, "B"), op(2, "B"), op(2, "B")]).unwrap(), 2);
+    assert_eq!(taken(a.operations_since("B", 0).unwrap()), [1, 2]);
+    assert_eq!(a.receive(vec![op(3, "B"), op(4, "B"), op(1, "B")]).unwrap(), 2);
+    assert_eq!(a.receive(vec![op(1, "A")]).unwrap(), 0, "nobody else writes this device's history");
     assert_eq!(a.known_devices().unwrap(), [("B".into(), 4)].into());
+    // More than are taken in at once, with a gap in the second lot.
+    assert_eq!(a.receive((1..700).filter(|seq| *seq != 400).map(|seq| op(seq, "C")).collect()).unwrap(), 399);
     for i in 0..5 {
         a.rename_playlist("p", &format!("n{i}")).unwrap();
     }
@@ -140,7 +143,7 @@ fn three_devices_come_to_the_same_whatever_the_order() {
     }
     let seed = devices[0].library.operations().unwrap();
     for device in &mut devices[1..] {
-        assert_eq!(device.library.receive(seed.clone()).unwrap().len(), seed.len());
+        assert_eq!(device.library.receive(seed.clone()).unwrap(), seed.len());
     }
     let mut dice = Dice(42);
     let mut n = 100;
@@ -234,7 +237,7 @@ fn the_kotlin_apps_database_reads_the_same_and_its_operations_write_the_same() {
 
     // The same operations give the same rows here as they did there, in every table made from them.
     let mut rust = Library::with(db, "rust-device", || 0).unwrap();
-    assert_eq!(rust.receive(operations.clone()).unwrap().len(), operations.len());
+    assert_eq!(rust.receive(operations.clone()).unwrap(), operations.len());
     for table in ["op_log", "playlist", "playlist_entry", "liked_track", "play_event", "setting"] {
         let rows = |library: &Library| -> Vec<String> {
             let mut query = library.db.prepare(&format!("SELECT * FROM {table} ORDER BY 1, 2")).unwrap();
@@ -273,5 +276,31 @@ fn saved_lyrics_last_until_the_version_changes() {
     new.prune().unwrap();
     assert_eq!((old.get(&one).unwrap(), new.get(&two).unwrap()), (None, Some((Some("[]".into()), 7))));
     drop((old, new));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_second_connection_goes_on_where_the_first_is() {
+    let folder = std::env::temp_dir().join(format!("blossom-opener-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut first = Library::with(Connection::open(folder.join("a.db")).unwrap(), "A", || 1_000).unwrap();
+    assert!(!first.take_written());
+    first.like(track(1)).unwrap();
+    assert!(first.take_written() && !first.take_written());
+    let mut second = first.opener().unwrap().open().unwrap();
+    let from_the_future = envelope("x", 9_000, "B", 1, Operation::SettingChanged { key: "ui.theme".into(), json_value: "\"DARK\"".into() });
+    let ones_own = envelope("y", 9_001, "B", 2, Operation::SettingChanged { key: "ui.glass".into(), json_value: "\"OFF\"".into() });
+    second.receive(vec![from_the_future, ones_own]).unwrap();
+    assert_eq!(first.setting("ui.theme").unwrap().as_deref(), Some("\"DARK\""));
+    assert_eq!(first.setting("ui.glass").unwrap(), None, "belongs to one device");
+    assert!(!first.take_written() && !second.take_written());
+    first.unlike(&track(1).id).unwrap();
+    let last = second.operations_since("A", 1).unwrap().remove(0);
+    assert!(last.seq == 2 && last.hlc.wall_ms == 9_001, "later than all that came in on the other connection");
+    second.trust("B", "Laptop", "00", 5).unwrap();
+    second.saw("B", 7).unwrap();
+    assert_eq!(first.paired().unwrap(), [crate::PeerDevice { id: "B".into(), name: "Laptop".into(), last_seen: Some(7) }]);
+    first.forget("B").unwrap();
+    assert!(second.paired().unwrap().is_empty() && device("M", 0).library.opener().is_none());
     std::fs::remove_dir_all(folder).unwrap();
 }

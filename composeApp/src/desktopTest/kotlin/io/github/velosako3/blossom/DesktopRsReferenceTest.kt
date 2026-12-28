@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 package io.github.velosako3.blossom
 
+import io.github.velosako3.blossom.feature.sync.lan.PairingPayload
+import io.github.velosako3.blossom.feature.sync.ui.DeviceRow
+import io.github.velosako3.blossom.feature.sync.ui.PairDeviceScreen
+import io.github.velosako3.blossom.feature.sync.ui.PairStatus
+import io.github.velosako3.blossom.feature.sync.ui.PairUi
+import io.github.velosako3.blossom.feature.sync.ui.SyncSettingsScreen
+import io.github.velosako3.blossom.feature.sync.ui.SyncUi
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import io.github.velosako3.blossom.feature.sync.ui.BackendConfig
+import io.github.velosako3.blossom.feature.sync.ui.BackendKind
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FloatSpringSpec
@@ -353,16 +364,6 @@ class DesktopRsReferenceTest {
     /** Pages, over the test backdrop. */
     @Test fun pages() {
         if (out == null) return
-        fun page(name: String, width: Int, height: Int, content: @Composable () -> Unit) = runDesktopComposeUiTest(width, height) {
-            setContent {
-                BlossomTheme(darkTheme = true, palette = ArtworkPalette.Default, glassQuality = GlassQuality.FULL, reduceMotion = true) {
-                    BusyShapes(Modifier.glassBackdropSource())
-                    Box(Modifier.fillMaxSize()) { content() }
-                }
-            }
-            waitForIdle()
-            save("page_$name")
-        }
         val rock = EqSettings(enabled = true, preampDb = -3.5f).choose(EqPreset.ROCK)
         val deeper = Navigator().apply { navigate(Destination.Equalizer) }
         page("equalizer", 700, 1000) { EqualizerScreen(rock, {}, topBar = { ScreenTopBar("", deeper) }) }
@@ -381,20 +382,48 @@ class DesktopRsReferenceTest {
     }
 
     /** The import page in its states, the catalogues of the trackers, and all of the settings. */
+    private fun page(name: String, width: Int, height: Int, act: DesktopComposeUiTest.() -> Unit = {}, content: @Composable () -> Unit) = runDesktopComposeUiTest(width, height) {
+        setContent {
+            BlossomTheme(darkTheme = true, palette = ArtworkPalette.Default, glassQuality = GlassQuality.FULL, reduceMotion = true) {
+                BusyShapes(Modifier.glassBackdropSource())
+                // The room the player bar takes up in the window.
+                CompositionLocalProvider(io.github.velosako3.blossom.core.designsystem.glass.LocalBarsPadding provides 100.dp) { Box(Modifier.fillMaxSize()) { content() } }
+            }
+        }
+        waitForIdle()
+        act()
+        save("page_$name")
+    }
+
+    @Test fun syncPages() {
+        if (out == null) return
+        val deeper = Navigator().apply { navigate(Destination.Equalizer) }
+        val now = kotlin.time.Instant.fromEpochSeconds(1_800_000_000)
+        val synced = SyncUi(
+            backend = BackendConfig(BackendKind.WEBDAV, "https://dav.example.com/blossom", "velo"), deviceName = "Velo's PC", lastSync = now - 2.minutes, error = "server unreachable",
+            devices = listOf(
+                DeviceRow("A", "Velo's PC", null, paired = false, isThis = true),
+                DeviceRow("B", "Pixel 9", now - 3.hours, paired = true, isThis = false),
+                DeviceRow("C", "Laptop", now - 50.hours, paired = false, isThis = false),
+            ),
+        )
+        val sync: @Composable (SyncUi) -> Unit = {
+            SyncSettingsScreen(it, BackendKind.entries, { _, _ -> }, {}, {}, {}, {}, {}, now = now, topBar = { ScreenTopBar("", deeper) })
+        }
+        page("sync", 760, 900) { sync(synced) }
+        page("sync_none", 760, 700) { sync(synced.copy(backend = null, devices = synced.devices.take(1))) }
+        page("sync_name", 760, 900, { onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.SetText) { it(androidx.compose.ui.text.AnnotatedString("Desk")) } }) { sync(synced.copy(error = null, lastSync = null)) }
+        val payload = PairingPayload(deviceId = "A", deviceName = "Velo's PC", hosts = listOf("192.168.1.20"), port = 53683, secret = "A".repeat(43))
+        val words = listOf("bada", "fehi", "jolo", "mipu", "sava", "zezo", "rito", "gane")
+        val pair: @Composable (PairStatus) -> Unit = { PairDeviceScreen(PairUi(payload, words, it), canScan = false, {}, {}, topBar = { ScreenTopBar("", deeper) }) }
+        val wheel: DesktopComposeUiTest.() -> Unit = { onRoot().performMouseInput { moveTo(Offset(300f, 400f)); scroll(3f); moveTo(Offset(1f, 1f)); exit() }; waitForIdle() }
+        page("sync_scrolled", 760, 500, wheel) { sync(synced) }
+        page("pair", 760, 800) { pair(PairStatus.Waiting) }
+        page("pair_failed", 760, 800) { pair(PairStatus.Failed("the other device couldn't be reached")) }
+    }
+
     @Test fun morePages() {
         if (out == null) return
-        fun page(name: String, width: Int, height: Int, act: DesktopComposeUiTest.() -> Unit = {}, content: @Composable () -> Unit) = runDesktopComposeUiTest(width, height) {
-            setContent {
-                BlossomTheme(darkTheme = true, palette = ArtworkPalette.Default, glassQuality = GlassQuality.FULL, reduceMotion = true) {
-                    BusyShapes(Modifier.glassBackdropSource())
-                    // The room the player bar takes up in the window.
-                    CompositionLocalProvider(io.github.velosako3.blossom.core.designsystem.glass.LocalBarsPadding provides 100.dp) { Box(Modifier.fillMaxSize()) { content() } }
-                }
-            }
-            waitForIdle()
-            act()
-            save("page_$name")
-        }
         val deeper = Navigator().apply { navigate(Destination.Equalizer) }
         val at = kotlin.time.Instant.fromEpochSeconds(1_800_000_000)
         val link = DetectedLink(ImportService.SPOTIFY, LinkKind.PLAYLIST, "https://open.spotify.com/playlist/x")

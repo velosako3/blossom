@@ -9,6 +9,8 @@ use skia_safe::{Canvas, Font, FontHinting, FontMgr, FontStyle, Rect, SurfaceProp
 use crate::color::Rgba;
 
 const INTER: &str = "Inter";
+/// What Compose takes for `FontFamily.Monospace`: the first of them the system has.
+const MONO: &[&str] = if cfg!(windows) { &["Consolas"] } else { &["Noto Sans Mono", "DejaVu Sans Mono", "Consolas"] };
 
 /// One style of the type scale: size and line height in sp, tracking in em.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,10 +21,12 @@ pub struct Type {
     pub tracking: f32,
     /// Whether the first and last line are as high as the others, with the letters in their middle.
     pub whole: bool,
+    /// In a font of the system whose letters are all equally wide.
+    pub mono: bool,
 }
 
 const fn style(weight: i32, size: f32, line: f32, tracking: f32) -> Type {
-    Type { weight, size, line, tracking, whole: false }
+    Type { weight, size, line, tracking, whole: false, mono: false }
 }
 
 pub const DISPLAY_LARGE: Type = style(700, 48.0, 54.0, -0.02);
@@ -118,7 +122,7 @@ impl Fonts {
         style
             .set_color(color.skia())
             .set_font_style(font_style(kind))
-            .set_font_families(&[INTER])
+            .set_font_families(if kind.mono { MONO } else { &[INTER] })
             .set_font_size(size)
             .set_letter_spacing(kind.tracking * size)
             .set_height(kind.line / kind.size)

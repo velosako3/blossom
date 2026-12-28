@@ -20,6 +20,7 @@ blossom-player = { path = "../player" }
 blossom-shell = { path = "../shell" }
 blossom-sources = { path = "../sources" }
 blossom-store = { path = "../store" }
+blossom-sync = { path = "../sync" }
 blossom-ui = { path = "../blossom-ui" }
 blossom-window = { path = "../window" }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }

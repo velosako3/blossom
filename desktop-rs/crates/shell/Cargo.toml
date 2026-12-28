@@ -13,5 +13,7 @@ blossom-lyrics = { path = "../lyrics" }
 blossom-offline = { path = "../offline" }
 blossom-player = { path = "../player" }
 blossom-sources = { path = "../sources" }
+blossom-sync = { path = "../sync" }
 blossom-ui = { path = "../blossom-ui" }
+qrcodegen = "1.8"
 skia-safe.workspace = true

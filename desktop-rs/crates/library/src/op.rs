@@ -133,7 +133,7 @@ pub struct Envelope {
 }
 
 /// `kotlin.time.Instant` as text, such as `2026-11-21T10:00:00.120Z`, for a time in milliseconds.
-mod instant {
+pub mod instant {
     use serde::{Deserialize, Deserializer, Serializer, de};
 
     pub fn serialize<S: Serializer>(ms: &i64, to: S) -> Result<S::Ok, S::Error> {

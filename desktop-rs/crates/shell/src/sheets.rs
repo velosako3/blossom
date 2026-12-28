@@ -17,7 +17,7 @@ use blossom_ui::view::{Input, Kind, Lazy, View, column, icon, row, text};
 use crate::library::songs;
 use crate::model::{Arrange, Destination, Library, Message, Naming, Sheet, Sleep, Step};
 use crate::screens::{at, fill, queue};
-use crate::{import, unreleased};
+use crate::{import, sync, unreleased};
 use crate::strings::{app, importer as i, library as l, nowplaying as np, settings as s};
 
 /// What the player has, for its two sheets.
@@ -151,6 +151,8 @@ pub fn show(which: &Sheet, state: &Library, player: Player, colors: &Colors) -> 
             let buttons = vec![button(s::SETTINGS_CANCEL, None, false, true, colors, Message::Dismiss), save];
             return dialog(s::SETTINGS_LISTENBRAINZ.into(), None, Some(row(vec![typed.weight(1.0)]).fill_width()), buttons, colors, Message::Dismiss);
         }
+        Sheet::Server(typed) => return sync::server(typed, colors),
+        Sheet::ForgetDevice(id, name) => return sync::forget(id, name, colors),
         Sheet::RemoveSaved => {
             let buttons = vec![button(s::STORAGE_CANCEL, None, false, true, colors, Message::Dismiss), button(s::STORAGE_REMOVE_CONFIRM, None, true, true, colors, Message::RemoveSaved)];
             return dialog(s::STORAGE_REMOVE_TITLE.into(), Some(s::STORAGE_REMOVE_BODY.into()), None, buttons, colors, Message::Dismiss);

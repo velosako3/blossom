@@ -197,3 +197,13 @@ pub fn draw_bars(canvas: &Canvas, rect: Rect, values: &[i64], most: Rgba, rest: 
         canvas.draw_rrect(RRect::new_rect_xy(bar, width / 3.0, width / 3.0), &paint);
     }
 }
+
+/// `QrCode`: each black square is half a pixel larger, so that no line shows between two of them.
+pub fn draw_squares(canvas: &Canvas, rect: Rect, size: usize, dark: &[bool]) {
+    let cell = rect.width() / size as f32;
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true).set_color(Rgba::BLACK.skia());
+    for (i, _) in dark.iter().enumerate().filter(|(_, dark)| **dark) {
+        canvas.draw_rect(Rect::from_xywh(rect.left + (i % size) as f32 * cell, rect.top + (i / size) as f32 * cell, cell + 0.5, cell + 0.5), &paint);
+    }
+}

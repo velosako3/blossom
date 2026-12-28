@@ -84,11 +84,11 @@ impl App {
     }
 
     /// Asks for a folder in a dialog of the system's.
-    pub(super) fn ask_for_folder(&self) {
+    pub(super) fn ask_for_folder(&self, event: fn(PathBuf) -> Event) {
         let send = self.send.clone();
         let ask = move || {
             if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                send(Event::Folder(folder));
+                send(event(folder));
             }
         };
         let _ = std::thread::Builder::new().name("dialog".into()).spawn(ask);

@@ -38,6 +38,14 @@ pub(crate) fn list(version: u64, gap: f32, count: usize, row: impl Fn(usize) -> 
     View::new(Kind::Lazy(lazy)).fill()
 }
 
+/// `verticalScrollWithBar`: a page of a few parts that scrolls as one piece, so that its scrollbar knows how long it is.
+/// `edge` is the room above and below the parts.
+pub(crate) fn scrolling(version: u64, gap: f32, edge: f32, count: usize, part: impl Fn(usize) -> View<Message> + 'static) -> View<Message> {
+    let all = move |_| column((0..count).map(|i| row(vec![part(i)]).fill_width()).collect()).fill_width().gap(gap).edges(16.0, edge, 16.0, edge + BAR_SPACE);
+    let lazy = Lazy { version, gap: 0.0, end: 0.0, bar: Some(BAR_SPACE), count: Rc::new(|_| 1), row: Rc::new(move |_, i| all(i)) };
+    View::new(Kind::Lazy(lazy)).fill()
+}
+
 fn loading(colors: &Colors) -> View<Message> {
     column(vec![spinner(colors.accent)]).fill().main(Align::Center).cross(Align::Center)
 }

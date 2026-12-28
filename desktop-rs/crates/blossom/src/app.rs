@@ -7,6 +7,7 @@ mod library;
 mod lyrics;
 mod outside;
 mod stats;
+mod sync;
 mod unreleased;
 
 use std::collections::{HashMap, HashSet};
@@ -25,7 +26,7 @@ use blossom_shell::model::{
 };
 use blossom_shell::strings::app as strings;
 use blossom_shell::shell::{Sidebar, full_screen_lyrics, shell, side_lyrics};
-use blossom_shell::{import as importing, library as pages, player, screens, settings, sheets, stats as listening, unreleased as trackers};
+use blossom_shell::{import as importing, library as pages, player, screens, settings, sheets, stats as listening, sync as devices, unreleased as trackers};
 use blossom_sources::trackers::{ArtistCatalog, TrackerArtist};
 use blossom_sources::ytm::{ArtistPage, HomeSection};
 use blossom_sources::{Error, SearchResults, Track, TrackId, names};
@@ -75,6 +76,7 @@ pub enum Event {
     Unreleased(Vec<TrackerArtist>),
     Catalog(String, Option<ArtistCatalog>),
     Outside(outside::News),
+    Sync(sync::News),
     /// A media key or the system's player controls.
     Media(Request),
 }
@@ -132,6 +134,7 @@ pub struct App {
     device: here::Device,
     importing: import::Importing,
     outside: outside::Outside,
+    sync: sync::Sync,
     sheet: Option<Sheet>,
     stats: stats::Shown,
     /// Songs whose length was written down.
@@ -183,6 +186,7 @@ impl App {
             device: here::Device::default(),
             importing: import::Importing::default(),
             outside: outside::Outside::default(),
+            sync: sync::Sync::default(),
             sheet: None,
             stats: stats::Shown::default(),
             learnt: HashSet::new(),
@@ -221,7 +225,8 @@ impl App {
         online.autoplay.store(self.autoplay(), Ordering::Relaxed);
         self.shelves.shown.here.online = true;
         if let (Some(folder), Some(secrets)) = (&data, secrets) {
-            self.use_device(folder, secrets, http.clone(), &online);
+            self.use_device(folder, secrets.clone(), http.clone(), &online);
+            self.use_sync(secrets, http.clone());
         }
         let send = self.send.clone();
         let covers = Covers::new(http.clone(), data.map(|folder| folder.join("covers")), move |loaded| send(Event::Cover(loaded)));
@@ -401,7 +406,7 @@ impl App {
             Destination::Unreleased => return self.load_artists(),
             Destination::UnreleasedArtist(artist) => return self.load_catalog(artist, false),
             Destination::Import => return self.look_at_clipboard(),
-            Destination::Top(_) | Destination::LocalFiles | Destination::Equalizer | Destination::Storage | Destination::Licenses | Destination::SignIn(_) | Destination::Sync | Destination::NowPlaying => return,
+            Destination::Top(_) | Destination::LocalFiles | Destination::Equalizer | Destination::Storage | Destination::Licenses | Destination::SignIn(_) | Destination::Sync | Destination::Pair | Destination::NowPlaying => return,
         };
         self.pages.insert(destination, content);
         self.version += 1;
@@ -479,6 +484,7 @@ impl App {
             Event::Links(checked) => self.links_checked(checked),
             Event::Unreleased(artists) => self.artists_loaded(artists),
             Event::Outside(news) => self.news(news),
+            Event::Sync(news) => self.sync_news(news),
             Event::Catalog(artist, found) => self.catalog_loaded(&artist, found),
         }
     }
@@ -612,6 +618,7 @@ impl App {
         self.sung.instead_of_cover &= *navigator.current() == Destination::NowPlaying;
         self.pages.retain(|page, _| navigator.contains(page));
         self.read_stats();
+        self.pair_on_page();
         self.version += 1;
     }
 
@@ -704,6 +711,7 @@ impl App {
             message @ (Message::ImportText(_) | Message::ImportName(_) | Message::Import(_) | Message::FixImport(_) | Message::ReplaceWith(_) | Message::Refetch(_)) => self.import_message(message),
             message @ (Message::SignIn(_) | Message::SignOut(_) | Message::Cookie(_) | Message::Token(_) | Message::SaveCookie | Message::SaveToken | Message::LastFmApproved) => self.outside_message(message),
             message @ (Message::ImportLiked | Message::Update | Message::WelcomeNext | Message::Welcomed(_) | Message::ShowWelcome) => self.outside_message(message),
+            Message::Sync(change) => self.sync_message(change),
             Message::Unreleased(change) => self.unreleased_changed(change),
             Message::Refresh => self.refresh_catalog(),
             Message::SaveAs { name, tracks } => self.save_as(&name, &tracks),
@@ -805,12 +813,12 @@ impl App {
         if search {
             self.run_search(false);
         }
-        search | self.device.notice_until.take_if(|until| now >= *until).is_some() | self.error_until.take_if(|until| now >= *until).is_some()
+        search | self.sync_if_due(now) | self.device.notice_until.take_if(|until| now >= *until).is_some() | self.error_until.take_if(|until| now >= *until).is_some()
     }
 
     /// When [`App::tick`] has something to do.
     pub fn wakes_at(&self) -> Option<Instant> {
-        [self.search_at, self.error_until, self.device.notice_until, self.checkpoint_at()].into_iter().flatten().min()
+        [self.search_at, self.error_until, self.device.notice_until, self.checkpoint_at(), self.sync_at()].into_iter().flatten().min()
     }
 
     // Showing
@@ -882,6 +890,8 @@ impl App {
             (_, Some(Content::Catalog(page))) => trackers::artist(page, version, colors),
             (_, Some(Content::SignIn(page))) => settings::sign_in(page, colors),
             (Destination::Licenses, _) => settings::licenses(version, colors),
+            (Destination::Sync, _) => devices::sync(&self.sync.page, blossom_library::op::now_ms(), version, colors),
+            (Destination::Pair, _) => devices::pair(&self.sync.pair, version, colors),
             (_, None) => screens::placeholder(strings::DEST_PLAYLIST, true, colors),
         };
         // Each page has a place of its own, so that none starts where another was scrolled to.
