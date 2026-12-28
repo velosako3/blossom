@@ -14,11 +14,14 @@ use blossom_m0::compare::{Difference, MAX_BLOCK_MEAN, MAX_MEAN, MAX_NOTICEABLE_S
 use blossom_m0::covers;
 use blossom_m0::scene::{CARD, Look, Scene};
 use blossom_lyrics::{LyricAlignment, LyricLine, LyricWord};
+use blossom_offline::{self as offline, Saved, State};
 use blossom_player::{EqSettings, Preset};
 use blossom_shell::lyrics::{Lyrics, LyricsPanel};
 use blossom_shell::lyrics::clock::Reading;
-use blossom_shell::model::Message;
-use blossom_shell::settings;
+use blossom_shell::model::{Here, Message};
+use blossom_shell::strings::app as strings;
+use blossom_shell::{library, screens, settings};
+use blossom_sources::{AlbumRef, ArtistRef, SourceKind, Track, TrackId};
 use blossom_ui::background::{Background, STILL_PHASE, phase_at};
 use blossom_ui::color::Rgba;
 use blossom_ui::components::{IconButton, button, chip, material_slider, media_card, media_row, sidebar_item, slider};
@@ -228,6 +231,28 @@ fn check_pages(report: &mut Report) {
     };
     let rock = EqSettings { enabled: true, preamp: -3.5, ..EqSettings::default() }.choose(Preset::Rock);
     check("equalizer", (700, 1000), settings::equalizer(&rock, 0, &DARK));
+    let songs: std::sync::Arc<[Track]> = (0..4)
+        .map(|i| Track {
+            id: TrackId::new(SourceKind::YoutubeMusic, &format!("s{i}")),
+            title: format!("Song number {i}"),
+            artists: vec![ArtistRef::named(format!("Artist {i}"))],
+            album: Some(AlbumRef { id: None, title: format!("Album {i}") }),
+            duration_ms: if i == 2 { 0 } else { 61_000 * (i + 1) },
+            artwork_url: None,
+            explicit: false,
+        })
+        .collect();
+    let folders = Here { local: songs.clone(), folders: ["/home/me/Music", "/media/disk/More"].map(Rc::from).into(), ..Here::default() };
+    check("local_files", (760, 700), library::local_files(&folders, 0, &DARK));
+    check("local_files_none", (760, 300), library::local_files(&Here::default(), 0, &DARK));
+    let kept = [0, 2, 3].map(|i: usize| (songs[i].id.clone(), if i == 3 { State::Queued } else { State::Saved })).into();
+    let here = Here { online: false, saved: Rc::new(Saved { states: kept, ..Saved::default() }), ..Here::default() };
+    check("liked", (760, 500), library::songs_of(&songs, &here, "", 0, &DARK));
+    check("saved_none", (760, 200), library::songs_of(&[].into(), &here, strings::SAVED_EMPTY, 0, &DARK));
+    let limited = offline::Settings { wifi_only: true, limit_bytes: Some(5_000_000_000), ..offline::Settings::default() };
+    check("storage", (760, 760), settings::storage(340_000_000, &limited, 0, &DARK));
+    check("storage_none", (760, 760), settings::storage(0, &offline::Settings::default(), 0, &DARK));
+    check("notices", (760, 300), column(vec![screens::notices(true, true, &DARK).expect("both")]).fill());
 }
 
 /// A song of `reference/lyrics`, read as the Kotlin test does.

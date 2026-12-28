@@ -17,10 +17,12 @@ pub struct Type {
     pub size: f32,
     pub line: f32,
     pub tracking: f32,
+    /// Whether the first and last line are as high as the others, with the letters in their middle.
+    pub whole: bool,
 }
 
 const fn style(weight: i32, size: f32, line: f32, tracking: f32) -> Type {
-    Type { weight, size, line, tracking }
+    Type { weight, size, line, tracking, whole: false }
 }
 
 pub const DISPLAY_LARGE: Type = style(700, 48.0, 54.0, -0.02);
@@ -33,6 +35,8 @@ pub const TITLE_LARGE: Type = style(600, 20.0, 26.0, -0.005);
 pub const TITLE_MEDIUM: Type = style(600, 16.0, 22.0, 0.0);
 pub const TITLE_SMALL: Type = style(600, 14.0, 20.0, 0.0);
 pub const BODY_LARGE: Type = style(400, 16.0, 24.0, 0.0);
+/// What Material gives text without a style of its own.
+pub const PLAIN: Type = Type { whole: true, ..BODY_LARGE };
 pub const BODY_MEDIUM: Type = style(400, 14.0, 20.0, 0.0);
 pub const BODY_SMALL: Type = style(400, 12.0, 16.0, 0.0);
 pub const LABEL_LARGE: Type = style(500, 14.0, 18.0, 0.005);
@@ -119,6 +123,7 @@ impl Fonts {
             .set_letter_spacing(kind.tracking * size)
             .set_height(kind.line / kind.size)
             .set_height_override(true)
+            .set_half_leading(kind.whole)
             .set_font_edging(Edging::AntiAlias)
             .set_font_hinting(if cfg!(windows) { FontHinting::Normal } else { FontHinting::Slight })
             .set_subpixel(true);
@@ -127,7 +132,7 @@ impl Fonts {
             .set_text_style(&style)
             .set_max_lines(max_lines)
             .set_ellipsis("\u{2026}")
-            .set_text_height_behavior(TextHeightBehavior::DisableAll)
+            .set_text_height_behavior(if kind.whole { TextHeightBehavior::All } else { TextHeightBehavior::DisableAll })
             .set_replace_tab_characters(true)
             .set_apply_rounding_hack(false);
         paragraph_style

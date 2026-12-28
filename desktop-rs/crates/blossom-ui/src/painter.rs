@@ -105,11 +105,16 @@ pub fn draw_slider(canvas: &Canvas, rect: Rect, fraction: f32, thumb: f32, scale
     disc(Rgba::WHITE, thumb, cy);
 }
 
+/// Material's, which blossom leaves as it is.
+pub(crate) fn secondary_container(colors: &Colors) -> Rgba {
+    Rgba::argb(if colors.is_dark { 0xFF4A4458 } else { 0xFFE8DEF8 })
+}
+
 /// Material's `Slider` in blossom's colours: a thick track that makes way for a narrow thumb, with a dot for every stop.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_material_slider(canvas: &Canvas, rect: Rect, value: f32, steps: u32, held: bool, enabled: bool, scale: f32, colors: &Colors) {
     let faint = |alpha| colors.on_surface.with_alpha(alpha);
-    let (active, inactive) = if enabled { (colors.accent, if colors.is_dark { Rgba::argb(0xFF4A4458) } else { Rgba::argb(0xFFE8DEF8) }) } else { (faint(0.38), faint(0.12)) };
+    let (active, inactive) = if enabled { (colors.accent, secondary_container(colors)) } else { (faint(0.38), faint(0.12)) };
     let mut paint = Paint::default();
     paint.set_anti_alias(true);
     let mut dot = |x: f32, color: Rgba| {

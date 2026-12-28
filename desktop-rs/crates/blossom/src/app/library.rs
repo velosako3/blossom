@@ -16,9 +16,10 @@ use blossom_shell::model::{Arrange, Destination, Message, Naming, OwnPlaylist, S
 use blossom_shell::sheets::first_name;
 use blossom_shell::strings::library as strings;
 use blossom_sources::{SourceKind, Track};
+use blossom_store::Properties;
 
 use super::{App, Content, Wish};
-use crate::files::{self, Properties};
+use crate::files;
 use crate::log;
 
 const ORGANIZATION: &str = "library.organize";
@@ -115,6 +116,7 @@ impl App {
     fn change<T>(&mut self, work: impl FnOnce(&mut Library) -> Result<T>) -> Option<T> {
         let result = self.with_library(work);
         self.library_changed();
+        self.save_what_was_added();
         result
     }
 
@@ -320,6 +322,20 @@ impl App {
                     self.add_to(&id, &tracks);
                 }
             }
+            Message::AddFolder => self.ask_for_folder(),
+            Message::RemoveFolder(folder) => self.remove_folder(&folder),
+            Message::SaveSong(save) => {
+                self.sheet = None;
+                self.save_song(save);
+            }
+            Message::SavePlaylist(id, save) => {
+                self.sheet = None;
+                self.save_playlist(&id, save);
+            }
+            Message::RemoveSaved => {
+                self.sheet = None;
+                self.remove_saved();
+            }
             Message::ToggleLike => {
                 if let Some(track) = self.state.current().cloned() {
                     self.change(|library| library.toggle_like(&track));
@@ -350,6 +366,7 @@ impl App {
     /// What is clicked and typed on a playlist's page and isn't written down yet.
     fn page_message(&mut self, message: Message) {
         let mut carried = None;
+        let here = self.shelves.shown.here.clone();
         let Some(page) = self.own() else { return };
         match message {
             Message::PlaylistName(text) => page.name = text.into(),
@@ -366,8 +383,8 @@ impl App {
             Message::SelectEntry(i) => select(page, i),
             Message::Entry(i) if !page.selected.is_empty() => select(page, i),
             Message::Entry(i) => {
-                let songs = playable(&page.list.entries);
-                let clicked = page.list.entries.get(i).and_then(|entry| playable(std::slice::from_ref(entry)).pop());
+                let songs = playable(&page.list.entries, &here);
+                let clicked = page.list.entries.get(i).and_then(|entry| playable(std::slice::from_ref(entry), &here).pop());
                 if let Some(index) = clicked.and_then(|track| songs.iter().position(|song| *song == track)) {
                     self.play(songs, index, false);
                 }
@@ -478,12 +495,12 @@ fn select(page: &mut OwnPlaylist, i: usize) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use blossom_shell::model::Page;
     use blossom_sources::{ArtistRef, TrackId};
 
-    struct Folder(std::path::PathBuf);
+    pub struct Folder(std::path::PathBuf);
 
     impl Drop for Folder {
         fn drop(&mut self) {
@@ -491,7 +508,7 @@ mod tests {
         }
     }
 
-    fn app(name: &str) -> (App, Folder) {
+    pub fn app(name: &str) -> (App, Folder) {
         let folder = Folder(std::env::temp_dir().join(format!("blossom-app-{name}-{}", std::process::id())));
         let mut app = App::new(Properties::open(&folder.0.join("preferences.properties")), true, Instant::now(), |_| {});
         std::fs::create_dir_all(&folder.0).unwrap();
@@ -500,7 +517,7 @@ mod tests {
         (app, folder)
     }
 
-    fn track(n: usize) -> Track {
+    pub fn track(n: usize) -> Track {
         Track {
             id: TrackId::new(SourceKind::YoutubeMusic, &format!("v{n}")),
             title: format!("Song {n}"),

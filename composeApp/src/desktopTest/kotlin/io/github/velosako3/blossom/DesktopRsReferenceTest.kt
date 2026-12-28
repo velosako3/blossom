@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.ComposeWindow
 import androidx.compose.ui.geometry.Offset
@@ -71,8 +72,10 @@ import io.github.velosako3.blossom.core.designsystem.glass.glassBackdropSource
 import io.github.velosako3.blossom.core.designsystem.theme.BlossomTheme
 import io.github.velosako3.blossom.core.model.AlbumRef
 import io.github.velosako3.blossom.core.model.ArtistRef
+import io.github.velosako3.blossom.core.model.SourceKind
 import io.github.velosako3.blossom.core.model.Track
 import io.github.velosako3.blossom.core.model.TrackId
+import io.github.velosako3.blossom.core.offline.OfflineSettings
 import io.github.velosako3.blossom.core.player.BlossomPlayer
 import io.github.velosako3.blossom.core.player.PlaybackProgress
 import io.github.velosako3.blossom.core.player.PlaybackState
@@ -87,6 +90,12 @@ import io.github.velosako3.blossom.feature.lyrics.ui.panel.SyncedLyricsPanel
 import io.github.velosako3.blossom.feature.nowplaying.PlayerBar
 import io.github.velosako3.blossom.shell.ExpandedShell
 import io.github.velosako3.blossom.shell.ShellSlots
+import io.github.velosako3.blossom.feature.library.LikedList
+import io.github.velosako3.blossom.feature.library.LocalFilesScreen
+import io.github.velosako3.blossom.feature.settings.StorageScreen
+import io.github.velosako3.blossom.composeApp.resources.Res
+import io.github.velosako3.blossom.composeApp.resources.saved_empty
+import org.jetbrains.compose.resources.stringResource
 import java.awt.Rectangle
 import java.awt.Robot
 import java.io.File
@@ -316,6 +325,18 @@ class DesktopRsReferenceTest {
         val rock = EqSettings(enabled = true, preampDb = -3.5f).choose(EqPreset.ROCK)
         val deeper = Navigator().apply { navigate(Destination.Equalizer) }
         page("equalizer", 700, 1000) { EqualizerScreen(rock, {}, topBar = { ScreenTopBar("", deeper) }) }
+        val songs = List(4) { i ->
+            Track(TrackId.of(SourceKind.YOUTUBE_MUSIC, "s$i"), "Song number $i", listOf(ArtistRef(null, "Artist $i")), AlbumRef(null, "Album $i"), if (i == 2) 0 else 61_000L * (i + 1), null)
+        }
+        val nothing: (List<Track>, Int, Boolean) -> Unit = { _, _, _ -> }
+        page("local_files", 760, 700) { LocalFilesScreen(songs, listOf("/home/me/Music", "/media/disk/More"), nothing, {}, {}, {}) }
+        page("local_files_none", 760, 300) { LocalFilesScreen(emptyList(), emptyList(), nothing, {}, {}, {}) }
+        page("liked", 760, 500) { LikedList(songs, nothing, isAvailable = { it !== songs[1] && it !== songs[3] }, badge = { if (it === songs[0] || it === songs[2]) SavedIcon() }) }
+        page("saved_none", 760, 200) { LikedList(emptyList(), nothing, emptyText = stringResource(Res.string.saved_empty)) }
+        val gigabytes = 1_000_000_000L
+        page("storage", 760, 760) { StorageScreen(340 * 1_000_000L, OfflineSettings(wifiOnly = true, limitBytes = 5 * gigabytes), {}, {}, topBar = { ScreenTopBar("", deeper) }) }
+        page("storage_none", 760, 760) { StorageScreen(0, OfflineSettings(wifiOnly = false), {}, {}, topBar = { ScreenTopBar("", deeper) }) }
+        page("notices", 760, 300) { Column(Modifier.fillMaxSize().padding(bottom = 112.dp), Arrangement.spacedBy(8.dp, Alignment.Bottom), Alignment.CenterHorizontally) { OfflineBanner(); StoragePausedBanner() } }
     }
 
     /** A song of `desktop-rs/reference/lyrics`: a line's time and side with its words, `B` before the line that answers it. */

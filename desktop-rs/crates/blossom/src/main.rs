@@ -6,6 +6,7 @@ mod covers;
 mod files;
 mod keys;
 mod log;
+mod network;
 mod online;
 
 use std::error::Error;
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use app::{App, Event, Wish};
 use blossom_shell::model::Message;
+use blossom_store::Properties;
 use blossom_ui::background::{Background, STILL_PHASE, phase_at};
 use blossom_ui::color::Rgba;
 use blossom_ui::motion::{Animated, Easing, Spec};
@@ -21,7 +23,7 @@ use blossom_ui::theme::{DEFAULT_PALETTE, Palette};
 use blossom_ui::tree::{Theme, Tree, Wheel};
 use blossom_window::{memory, process};
 use blossom_window::renderer::Renderer;
-use files::{MIN_SIZE, Properties, SavedWindow};
+use files::{MIN_SIZE, SavedWindow};
 use skia_safe::{AlphaType, ColorType, Data, FilterMode, Image, ImageInfo, MipmapMode, SamplingOptions};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};

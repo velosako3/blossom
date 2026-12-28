@@ -7,7 +7,7 @@ use blossom_library::stats::{PeriodKind, PeriodStats};
 use blossom_ui::color::Rgba;
 use blossom_ui::components::{IconButton, chip, list_entry};
 use blossom_ui::icons;
-use blossom_ui::text::{BODY_LARGE, HEADLINE_LARGE, LABEL_SMALL, TITLE_MEDIUM, Type};
+use blossom_ui::text::{HEADLINE_LARGE, LABEL_SMALL, PLAIN, TITLE_MEDIUM, Type};
 use blossom_ui::theme::{Colors, RADIUS_FULL, RADIUS_LARGE};
 use blossom_ui::view::{Align, Kind, View, artwork, column, icon, row, text};
 
@@ -85,7 +85,7 @@ fn empty(kind: PeriodKind, colors: &Colors) -> View<Message> {
         PeriodKind::Month => s::STATS_EMPTY_MONTH,
         PeriodKind::Year => s::STATS_EMPTY_YEAR,
     };
-    row(vec![text(words, BODY_LARGE, colors.on_surface_variant)]).padding(0.0, 32.0)
+    row(vec![text(words, PLAIN, colors.on_surface_variant)]).padding(0.0, 32.0)
 }
 
 fn plays(count: usize) -> String {
@@ -140,14 +140,14 @@ fn total(stats: &PeriodStats, colors: &Colors) -> View<Message> {
     let muted = colors.on_surface_variant;
     let mut children = vec![
         // `fontSize = 44.sp` on top of the body style, which keeps its line height.
-        text(grouped(stats.total_ms / 60_000), Type { weight: 700, size: 44.0, ..BODY_LARGE }, colors.on_surface),
-        text(s::STATS_MINUTES, BODY_LARGE, muted),
+        text(grouped(stats.total_ms / 60_000), Type { weight: 700, size: 44.0, ..PLAIN }, colors.on_surface),
+        text(s::STATS_MINUTES, PLAIN, muted),
         row(vec![text(plays(stats.counted), TITLE_MEDIUM, colors.on_surface)]).edges(0.0, 8.0, 0.0, 0.0),
     ];
     if let Some(change) = stats.change_percent {
         let (glyph, tint) = if change >= 0.0 { (icons::ARROW_UPWARD, colors.accent) } else { (icons::ARROW_DOWNWARD, muted) };
         let words = fill(s::STATS_VS_PREVIOUS, &[&format!("{}%", (change.abs() + 0.5).floor())]);
-        let words = row(vec![text(words, BODY_LARGE, muted)]).edges(4.0, 0.0, 0.0, 0.0);
+        let words = row(vec![text(words, PLAIN, muted)]).edges(4.0, 0.0, 0.0, 0.0);
         children.push(row(vec![icon(glyph, 18.0, tint), words]).cross(Align::Center).edges(0.0, 4.0, 0.0, 0.0));
     }
     column(children).padding(20.0, 20.0).glass(RADIUS_LARGE, false)

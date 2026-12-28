@@ -13,12 +13,12 @@ use blossom_sources::{self as sources, SourceKind};
 use blossom_ui::color::Rgba;
 use blossom_ui::components::{IconButton, button, chip, duration, field, input, list_entry, list_item, mosaic};
 use blossom_ui::icons::{self, Icon};
-use blossom_ui::text::{BODY_LARGE, BODY_MEDIUM, HEADLINE_LARGE, HEADLINE_MEDIUM, LABEL_LARGE, LABEL_MEDIUM, TITLE_LARGE, TITLE_SMALL};
+use blossom_ui::text::{BODY_MEDIUM, HEADLINE_LARGE, HEADLINE_MEDIUM, LABEL_LARGE, LABEL_MEDIUM, PLAIN, TITLE_LARGE, TITLE_SMALL};
 use blossom_ui::theme::{Colors, RADIUS_FULL, RADIUS_SMALL};
 use blossom_ui::view::{Align, Fill, Input, Kind, Lazy, Overlay, Role, View, artwork, column, icon, lines, row, text};
 
-use crate::model::{Arrange, Destination, Library, Message, Naming, OwnPlaylist, Segment, Sheet};
-use crate::screens::{at, cover, fill, in_list, list, song_row, top_bar};
+use crate::model::{Arrange, Destination, Here, Library, Message, Naming, OwnPlaylist, Segment, Sheet};
+use crate::screens::{at, cover, fill, in_list, list, top_bar};
 use crate::shell::BAR_SPACE;
 use crate::strings::{app, library as l};
 
@@ -39,8 +39,9 @@ pub fn library(state: &Library, version: u64, colors: &Colors) -> View<Message> 
     let chips = vec![part(Segment::Playlists, l::LIB_PLAYLISTS), part(Segment::Liked, l::LIB_LIKED), part(Segment::Local, l::LIB_LOCAL), part(Segment::Saved, l::LIB_SAVED)];
     let below = match state.segment {
         Segment::Playlists => playlists(state, version, colors),
-        Segment::Liked => liked(&state.liked, version, colors),
-        Segment::Local | Segment::Saved => note(app::PLACEHOLDER_COMING, colors),
+        Segment::Liked => songs_of(&state.liked, &state.here, l::LIB_LIKED_EMPTY, version, colors),
+        Segment::Local => local_files(&state.here, version, colors),
+        Segment::Saved => songs_of(&state.here.saved.tracks, &state.here, app::SAVED_EMPTY, version, colors),
     };
     column(vec![
         title.fill_width().edges(20.0, 12.0, 16.0, 0.0).cross(Align::Center),
@@ -49,22 +50,73 @@ pub fn library(state: &Library, version: u64, colors: &Colors) -> View<Message> 
     ])
 }
 
-fn note(words: &str, colors: &Colors) -> View<Message> {
-    at(24.0, 24.0, 24.0, 24.0, text(words, BODY_LARGE, colors.on_surface)).fill()
+/// `SavedIcon`.
+fn saved_icon(colors: &Colors) -> View<Message> {
+    icon(icons::DOWNLOAD_FOR_OFFLINE, 16.0, colors.accent).role(Role::Text, app::OFFLINE_SAVED_ICON)
 }
 
-fn liked(tracks: &Arc<[sources::Track]>, version: u64, colors: &Colors) -> View<Message> {
+/// `LikedList`.
+pub fn songs_of(tracks: &Arc<[sources::Track]>, here: &Here, empty: &'static str, version: u64, colors: &Colors) -> View<Message> {
     if tracks.is_empty() {
-        return at(24.0, 24.0, 24.0, 24.0, text(l::LIB_LIKED_EMPTY, BODY_LARGE, colors.on_surface_variant)).fill();
+        return at(24.0, 24.0, 24.0, 24.0, row(vec![lines(empty, PLAIN, colors.on_surface_variant, 4).weight(1.0)]).weight(1.0)).fill();
     }
-    let (tracks, colors) = (tracks.clone(), *colors);
+    let (tracks, here, colors) = (tracks.clone(), here.clone(), *colors);
     list(version, 0.0, 1 + tracks.len(), move |i| {
         if i > 0 {
-            return in_list(song_row(&tracks, i - 1, tracks[i - 1].artist_names(), &colors));
+            let track = &tracks[i - 1];
+            let available = here.is_available(track);
+            let mut end: Vec<View<Message>> = here.saved.has(&track.id).then(|| saved_icon(&colors)).into_iter().collect();
+            end.extend(time(track, &colors));
+            let art = artwork(cover(&track.artwork_url), 8.0, 24.0).size(48.0, 48.0);
+            let item = list_entry(track.title.as_str().into(), Some(track.artist_names().into()), Some(art), end, !available, &colors);
+            let play = Message::PlayAll { tracks: tracks.clone(), index: i - 1, shuffle: false };
+            return in_list(if available { item.on_click(play) } else { item });
         }
         let play = |shuffle| Message::PlayAll { tracks: tracks.clone(), index: 0, shuffle };
         let buttons = vec![button(l::PL_PLAY, None, true, true, &colors, play(false)), button(l::PL_SHUFFLE, None, false, true, &colors, play(true))];
         row(buttons).padding(20.0, 8.0).gap(12.0)
+    })
+}
+
+fn time(track: &sources::Track, colors: &Colors) -> Option<View<Message>> {
+    (track.duration_ms > 0).then(|| text(duration(track.duration_ms), LABEL_MEDIUM, colors.on_surface_variant))
+}
+
+/// `LocalFilesScreen`.
+pub fn local_files(here: &Here, version: u64, colors: &Colors) -> View<Message> {
+    let (tracks, folders, colors) = (here.local.clone(), here.folders.clone(), *colors);
+    // The buttons, the folders under a label, and the songs or a hint that there are none.
+    let before = 1 + if folders.is_empty() { 0 } else { 1 + folders.len() };
+    list(version, 0.0, before + tracks.len().max(1), move |i| {
+        let small = |glyph, size, name, message| IconButton::new(glyph, name, colors.on_surface, message).size(36.0, size).bare().view();
+        if i == 0 {
+            let play = |shuffle| Message::PlayAll { tracks: tracks.clone(), index: 0, shuffle };
+            let any = !tracks.is_empty();
+            let buttons = vec![
+                button(l::PL_PLAY, None, true, any, &colors, play(false)),
+                button(l::PL_SHUFFLE, None, false, any, &colors, play(true)),
+                button(l::LOCAL_ADD_FOLDER, Some(icons::CREATE_NEW_FOLDER), false, true, &colors, Message::AddFolder),
+            ];
+            return row(buttons).padding(20.0, 8.0).gap(12.0).cross(Align::Center);
+        }
+        if i < before {
+            if i == 1 {
+                return row(vec![text(l::LOCAL_FOLDERS, LABEL_LARGE, colors.on_surface_variant)]).padding(20.0, 4.0);
+            }
+            let folder = &folders[i - 2];
+            let remove = small(icons::CLOSE, 18.0, l::LOCAL_REMOVE_FOLDER, Message::RemoveFolder(folder.clone()));
+            return in_list(list_entry(folder.clone(), None, Some(icon(icons::FOLDER, 24.0, colors.on_surface)), vec![remove], false, &colors));
+        }
+        let Some(track) = tracks.get(i - before) else {
+            return row(vec![text(l::LOCAL_EMPTY, PLAIN, colors.on_surface_variant)]).padding(24.0, 16.0);
+        };
+        let about = [Some(track.artist_names()), track.album.as_ref().map(|album| album.title.clone())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let add = Message::Show(Sheet::AddTo([track.clone()].into()));
+        let mut end: Vec<View<Message>> = time(track, &colors).into_iter().collect();
+        end.push(small(icons::PLAYLIST_ADD, 20.0, l::LOCAL_ADD_TO_PLAYLIST, add.clone()));
+        let art = artwork(cover(&track.artwork_url), 8.0, 24.0).size(48.0, 48.0);
+        let item = list_item(track.title.as_str().into(), Some(about.into()), Some(art), end, &colors, Message::PlayAll { tracks: tracks.clone(), index: i - before, shuffle: false });
+        in_list(item.on_hold(add))
     })
 }
 
@@ -275,25 +327,21 @@ fn total_length(ms: i64) -> String {
     if minutes >= 60 { fill(l::PL_TOTAL_HOURS, &[&(minutes / 60), &(minutes % 60)]) } else { fill(l::PL_TOTAL_MINUTES, &[&minutes.max(1)]) }
 }
 
-/// Files of other devices can't be played here.
-pub fn is_here(track: &sources::Track) -> bool {
-    track.id.kind() != SourceKind::Local
-}
-
-fn is_available(entry: &Entry) -> bool {
-    entry.track.is_some() && entry.status != EntryStatus::Unavailable
+/// Whether the song can't be played at all any more. A saved one still can.
+fn is_gone(entry: &Entry, here: &Here) -> bool {
+    entry.track.as_ref().is_none_or(|track| entry.status == EntryStatus::Unavailable && !here.saved.has(&track.id))
 }
 
 /// `playableTracks`: what can play now, in order.
-pub fn playable(entries: &[Entry]) -> Vec<sources::Track> {
-    entries.iter().filter(|entry| is_available(entry)).filter_map(|entry| entry.track.clone()).filter(is_here).collect()
+pub fn playable(entries: &[Entry], here: &Here) -> Vec<sources::Track> {
+    entries.iter().filter(|entry| !is_gone(entry, here)).filter_map(|entry| entry.track.clone()).filter(|track| here.is_available(track)).collect()
 }
 
-pub fn own_playlist(page: &OwnPlaylist, version: u64, colors: &Colors) -> View<Message> {
+pub fn own_playlist(page: &OwnPlaylist, here: &Here, version: u64, colors: &Colors) -> View<Message> {
     let count = page.list.entries.len();
     let selected = page.selected.len();
-    let (page, colors) = (page.clone(), *colors);
-    let list = list(version, 0.0, 1 + count, move |i| if i == 0 { header(&page, &colors) } else { entry_row(&page, i - 1, &colors) });
+    let (page, here, colors) = (page.clone(), here.clone(), *colors);
+    let list = list(version, 0.0, 1 + count, move |i| if i == 0 { header(&page, &here, &colors) } else { entry_row(&page, &here, i - 1, &colors) });
     if selected == 0 {
         return column(vec![list]);
     }
@@ -308,7 +356,7 @@ pub fn own_playlist(page: &OwnPlaylist, version: u64, colors: &Colors) -> View<M
     column(vec![list, row(vec![pill]).main(Align::Center).overlay(place)])
 }
 
-fn header(page: &OwnPlaylist, colors: &Colors) -> View<Message> {
+fn header(page: &OwnPlaylist, here: &Here, colors: &Colors) -> View<Message> {
     let entries = &page.list.entries;
     let quiet = colors.on_surface_variant;
     let art: Vec<Rc<str>> = entries.iter().filter_map(|entry| entry.track.as_ref()?.artwork_url.as_deref()).take(4).map(Into::into).collect();
@@ -323,26 +371,30 @@ fn header(page: &OwnPlaylist, colors: &Colors) -> View<Message> {
     if total > 0 {
         about += &format!(" · {}", total_length(total));
     }
-    let songs: Arc<[sources::Track]> = playable(entries).into();
+    let songs: Arc<[sources::Track]> = playable(entries, here).into();
     let any = !songs.is_empty();
     let play = |shuffle| Message::PlayAll { tracks: songs.clone(), index: 0, shuffle };
+    let mut buttons = vec![
+        button(l::PL_PLAY, Some(icons::PLAY_ARROW), true, any, colors, play(false)),
+        button(l::PL_SHUFFLE, Some(icons::SHUFFLE), false, any, colors, play(true)),
+    ];
+    let streamed: Vec<&sources::Track> = entries.iter().filter_map(|entry| entry.track.as_ref()).filter(|track| track.id.kind() != SourceKind::Local).collect();
+    if here.saved.playlists.contains(&page.list.id) && !streamed.is_empty() {
+        let saved = streamed.iter().filter(|track| here.saved.has(&track.id)).count();
+        let words = if saved == streamed.len() { app::PL_SAVED_BADGE.into() } else { fill(app::PL_SAVING_BADGE, &[&saved, &streamed.len()]) };
+        buttons.push(row(vec![saved_icon(colors), at(6.0, 0.0, 0.0, 0.0, text(words, LABEL_LARGE, colors.on_surface))]).cross(Align::Center));
+    }
+    buttons.push(IconButton::new(icons::MORE_HORIZ, l::PL_MORE, colors.on_surface, Message::Show(Sheet::Own(page.list.id.as_str().into()))).view());
     let mut children = vec![
         top_bar("", true, colors),
         at(0.0, 8.0, 0.0, 0.0, mosaic(&art, 200.0)),
         wide(typed(&page.name, l::PL_NAME, HEADLINE_MEDIUM, colors.on_surface, false, Message::PlaylistName), 20.0),
         wide(typed(&page.description, l::PL_DESCRIPTION_HINT, BODY_MEDIUM, quiet, true, Message::PlaylistDescription), 0.0),
         at(0.0, 4.0, 0.0, 0.0, text(about, LABEL_MEDIUM, quiet)),
-        row(vec![
-            button(l::PL_PLAY, Some(icons::PLAY_ARROW), true, any, colors, play(false)),
-            button(l::PL_SHUFFLE, Some(icons::SHUFFLE), false, any, colors, play(true)),
-            IconButton::new(icons::MORE_HORIZ, l::PL_MORE, colors.on_surface, Message::Show(Sheet::Own(page.list.id.as_str().into()))).view(),
-        ])
-        .padding(0.0, 20.0)
-        .gap(12.0)
-        .cross(Align::Center),
+        row(buttons).padding(0.0, 20.0).gap(12.0).cross(Align::Center),
     ];
     if entries.is_empty() {
-        children.push(at(24.0, 24.0, 24.0, 24.0, text(l::PL_EMPTY, BODY_LARGE, quiet)));
+        children.push(at(24.0, 24.0, 24.0, 24.0, text(l::PL_EMPTY, PLAIN, quiet)));
     }
     column(children).fill_width().cross(Align::Center)
 }
@@ -352,15 +404,15 @@ pub(crate) fn drag_handle(rows: Range<usize>, colors: &Colors, on_move: impl Fn(
     row(vec![icon(icons::DRAG_HANDLE, 24.0, colors.on_surface_variant)]).padding(8.0, 8.0).handle(rows, on_move, on_drop)
 }
 
-fn entry_row(page: &OwnPlaylist, i: usize, colors: &Colors) -> View<Message> {
+fn entry_row(page: &OwnPlaylist, here: &Here, i: usize, colors: &Colors) -> View<Message> {
     let entries = &page.list.entries;
     let entry = &entries[i];
     let track = entry.track.as_ref();
-    let available = is_available(entry);
-    let here = track.is_some_and(is_here);
+    let gone = is_gone(entry, here);
+    let available = !gone && track.is_some_and(|track| here.is_available(track));
     let (title, subtitle) = match track {
-        Some(track) if available && here => (&track.title, track.artist_names()),
-        Some(track) if available => (&track.title, format!("{} · {}", track.artist_names(), l::PL_NOT_HERE)),
+        Some(track) if available => (&track.title, track.artist_names()),
+        Some(track) if !gone => (&track.title, format!("{} · {}", track.artist_names(), l::PL_NOT_HERE)),
         _ => (track.map_or(&entry.source_title, |track| &track.title), format!("{} · {}", entry.source_artist, l::PL_UNAVAILABLE)),
     };
     let selected = page.selected.iter().any(|id| **id == *entry.id);
@@ -372,13 +424,15 @@ fn entry_row(page: &OwnPlaylist, i: usize, colors: &Colors) -> View<Message> {
     if entry.status == EntryStatus::Uncertain {
         trailing.push(mark(icons::HELP_OUTLINE, 18.0, colors.on_surface_variant));
     }
-    let time = track.map(|track| track.duration_ms).filter(|ms| *ms > 0).map(|ms| duration(ms).into());
-    trailing.extend(time.map(|time: Rc<str>| text(time, LABEL_MEDIUM, colors.on_surface_variant)));
+    if track.is_some_and(|track| here.saved.has(&track.id)) {
+        trailing.push(saved_icon(colors));
+    }
+    trailing.extend(track.and_then(|track| time(track, colors)));
     trailing.push(IconButton::new(icons::CLOSE, l::PL_REMOVE, colors.on_surface, Message::RemoveEntry(i)).size(36.0, 18.0).bare().view());
     // The first row of the list is the header.
     trailing.push(drag_handle(1..1 + entries.len(), colors, |from, to| Message::MoveEntry { from: from - 1, to: to - 1 }, Message::EntryMoved));
     let art = artwork(track.and_then(|track| cover(&track.artwork_url)), 8.0, 24.0).size(48.0, 48.0);
-    let item = list_entry(title.as_str().into(), Some(subtitle.into()), Some(art), trailing, !(available && here), colors);
+    let item = list_entry(title.as_str().into(), Some(subtitle.into()), Some(art), trailing, !available, colors);
     let item = item.on_click(Message::Entry(i)).on_hold(Message::SelectEntry(i)).on_delete(Message::RemoveEntry(i));
     let behind = if selected { colors.accent.with_alpha(0.18) } else { Rgba::TRANSPARENT };
     in_list(row(vec![item.weight(1.0)]).clip(RADIUS_SMALL).background(Fill::solid(behind)))

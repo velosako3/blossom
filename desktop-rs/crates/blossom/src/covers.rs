@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use blossom_ui::{palette, theme::Palette};
 use reqwest::blocking::Client;
 use skia_safe::{Data, FilterMode, Image, ImageInfo, MipmapMode, Paint, Rect, SamplingOptions, canvas::SrcRectConstraint, surfaces};
+use url::Url;
 
 const THREADS: usize = 4;
 /// Of decoded pictures. What is in view stays even if it is more.
@@ -45,6 +46,11 @@ struct Store {
 
 impl Store {
     fn get(&self, url: &str) -> Option<Data> {
+        if url.starts_with("file:") {
+            // The cover of a music file, which is on the disk already.
+            let path = Url::parse(url).ok()?.to_file_path().ok()?;
+            return std::fs::read(path).ok().map(|bytes| Data::new_copy(&bytes));
+        }
         use std::hash::{Hash, Hasher};
         let mut hasher = std::hash::DefaultHasher::new();
         url.hash(&mut hasher);

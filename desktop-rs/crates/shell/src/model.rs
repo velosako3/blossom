@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Everything the window shows, and everything a control in it can ask for.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use blossom_library::shelf::{Organization, Sort};
 use blossom_library::stats::{PeriodKind, PeriodStats};
 use blossom_library::{Playlist, Summary};
+use blossom_offline as offline;
 use blossom_player::EqSettings;
 use blossom_sources as sources;
 
@@ -30,8 +32,10 @@ pub enum Destination {
     Playlist(Rc<str>),
     /// One of blossom's own.
     Own(Rc<str>),
+    LocalFiles,
     Import,
     Equalizer,
+    Storage,
     NowPlaying,
 }
 
@@ -87,6 +91,33 @@ impl Navigator {
     }
 }
 
+/// What can be played here and now.
+#[derive(Clone, Default)]
+pub struct Here {
+    pub online: bool,
+    pub saved: Rc<offline::Saved>,
+    /// Music files in your folders, and the folders.
+    pub local: Arc<[sources::Track]>,
+    pub local_ids: Rc<HashSet<sources::TrackId>>,
+    pub folders: Rc<[Rc<str>]>,
+}
+
+impl Here {
+    pub fn is_available(&self, track: &sources::Track) -> bool {
+        match track.id.kind() {
+            sources::SourceKind::Local => self.local_ids.contains(&track.id),
+            _ => self.online || self.saved.has(&track.id),
+        }
+    }
+}
+
+/// What Home has to offer without a network.
+#[derive(Clone)]
+pub struct OfflineHome {
+    pub playlists: Rc<[Summary]>,
+    pub recent: Arc<[sources::Track]>,
+}
+
 /// Something that comes from the network.
 #[derive(Clone, Debug)]
 pub enum Load<T> {
@@ -112,6 +143,8 @@ pub struct Search {
     pub recents: Rc<[Rc<str>]>,
     pub results: Option<Rc<Results>>,
     pub failed: bool,
+    /// Without a network, what was found is what is here.
+    pub offline: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -149,6 +182,7 @@ pub struct Library {
     pub playlists: Option<Rc<[Summary]>>,
     pub organization: Rc<Organization>,
     pub liked: Arc<[sources::Track]>,
+    pub here: Here,
     pub query: Rc<str>,
     /// The folder that is open.
     pub folder: Option<Rc<str>>,
@@ -190,6 +224,8 @@ pub enum Sheet {
     /// The menu of the player.
     Player,
     SleepTimer,
+    /// Asks whether to delete all saved music.
+    RemoveSaved,
 }
 
 /// What a name is asked for.
@@ -256,6 +292,7 @@ pub struct Settings {
     /// Seconds.
     pub crossfade: u32,
     pub equalizer: EqSettings,
+    pub offline: offline::Settings,
 }
 
 /// One of them, changed.
@@ -268,6 +305,7 @@ pub enum Setting {
     Autoplay(bool),
     Crossfade(u32),
     Equalizer(EqSettings),
+    Offline(offline::Settings),
 }
 
 /// When playing stops by itself.
@@ -392,6 +430,13 @@ pub enum Message {
     RemoveEntry(usize),
     MoveEntry { from: usize, to: usize },
     EntryMoved,
+    /// Asks for a folder with music files.
+    AddFolder,
+    RemoveFolder(Rc<str>),
+    /// Keep what plays on this device, or no longer.
+    SaveSong(bool),
+    SavePlaylist(Rc<str>, bool),
+    RemoveSaved,
     /// Copy the link of what plays.
     Share,
     Set(Setting),

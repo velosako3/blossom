@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What the app knows and does, apart from the window it is in: clicks and answers go in, a view comes out.
 
+mod here;
 mod library;
 mod lyrics;
 mod stats;
@@ -14,6 +15,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use blossom_media::{MediaControls, Request, Song};
+use blossom_offline::Change;
 use blossom_player::{Command, EqSettings, Player, State};
 use blossom_shell::model::{
     self, Collection, Destination, GlassPreference, Load, Message, Navigator, OwnPlaylist, Page, Panel, Playback, Results, Search, SearchTab, Setting, Settings, Sheet, ThemeMode,
@@ -23,12 +25,12 @@ use blossom_shell::shell::{Sidebar, full_screen_lyrics, shell, side_lyrics};
 use blossom_shell::{library as pages, player, screens, settings, sheets, stats as listening};
 use blossom_sources::ytm::{ArtistPage, HomeSection};
 use blossom_sources::{Error, SearchResults, Track, TrackId, names};
+use blossom_store::{Properties, Secrets};
 use blossom_ui::glass::Quality;
 use blossom_ui::theme::{Colors, DARK, LIGHT, Palette};
 use blossom_ui::view::{View, column};
 
 use crate::covers::{Covers, Loaded};
-use crate::files::Properties;
 use crate::log;
 use crate::online::{self, Address, Online, ask};
 
@@ -54,6 +56,12 @@ pub enum Event {
     /// The player has something new.
     Player,
     Lyrics(TrackId, Option<blossom_lyrics::Lyrics>),
+    /// Whether there is a network, now and then.
+    Network(bool),
+    /// The music files in your folders.
+    Local,
+    Folder(PathBuf),
+    Saved(Change),
     /// A media key or the system's player controls.
     Media(Request),
 }
@@ -103,6 +111,7 @@ pub struct App {
     searched: String,
     search_at: Option<Instant>,
     shelves: library::Shelves,
+    device: here::Device,
     sheet: Option<Sheet>,
     stats: stats::Shown,
     /// Songs whose length was written down.
@@ -151,6 +160,7 @@ impl App {
             searched: String::new(),
             search_at: None,
             shelves: library::Shelves::default(),
+            device: here::Device::default(),
             sheet: None,
             stats: stats::Shown::default(),
             learnt: HashSet::new(),
@@ -184,6 +194,11 @@ impl App {
         let http = blossom_sources::http_client()?;
         let online = Arc::new(Online::new(http.clone()));
         online.autoplay.store(self.autoplay(), Ordering::Relaxed);
+        self.shelves.shown.here.online = true;
+        if let Some(folder) = &data {
+            let secrets = Arc::new(Secrets::new(folder.join("secrets.properties")));
+            self.use_device(folder, secrets, http.clone(), &online);
+        }
         let send = self.send.clone();
         let covers = Covers::new(http.clone(), data.map(|folder| folder.join("covers")), move |loaded| send(Event::Cover(loaded)));
         let send = self.send.clone();
@@ -260,6 +275,7 @@ impl App {
             autoplay: self.autoplay(),
             crossfade: self.crossfade(),
             equalizer: self.equalizer(),
+            offline: self.offline_settings(),
         }
     }
 
@@ -299,6 +315,7 @@ impl App {
                 written = sound.encode();
                 (EQUALIZER, written.as_str(), false)
             }
+            Setting::Offline(settings) => return self.set_offline(settings),
             Setting::SystemTitleBar(on) => {
                 self.next_title_bar = on;
                 self.version += 1;
@@ -338,7 +355,7 @@ impl App {
             Destination::Playlist(id) => (Content::Collection(Load::Loading), Address::Playlist(id.to_string())),
             Destination::Artist(id) => (Content::Artist(Load::Loading), Address::Artist(id.to_string())),
             Destination::Own(id) => return self.load_own(id),
-            Destination::Top(_) | Destination::Import | Destination::Equalizer | Destination::NowPlaying => return,
+            Destination::Top(_) | Destination::LocalFiles | Destination::Import | Destination::Equalizer | Destination::Storage | Destination::NowPlaying => return,
         };
         self.pages.insert(destination, content);
         self.version += 1;
@@ -364,6 +381,10 @@ impl App {
         self.version += 1;
         if query.is_empty() {
             self.search.results = None;
+            return;
+        }
+        if self.search.offline {
+            self.search.results = Some(Rc::new(self.found_here(&query)));
             return;
         }
         let (number, tab) = (self.asked, self.search.tab);
@@ -403,6 +424,10 @@ impl App {
             Event::Player => self.player_changed(),
             Event::Media(request) => self.asked_by_system(request),
             Event::Lyrics(id, found) => self.lyrics_found(&id, found),
+            Event::Network(online) => self.network_changed(online),
+            Event::Local => self.local_changed(),
+            Event::Folder(folder) => self.add_folder(&folder),
+            Event::Saved(change) => self.saved_changed(change),
         }
     }
 
@@ -710,12 +735,12 @@ impl App {
         if search {
             self.run_search(false);
         }
-        search | self.error_until.take_if(|until| now >= *until).is_some()
+        search | self.device.notice_until.take_if(|until| now >= *until).is_some() | self.error_until.take_if(|until| now >= *until).is_some()
     }
 
     /// When [`App::tick`] has something to do.
     pub fn wakes_at(&self) -> Option<Instant> {
-        [self.search_at, self.error_until, self.checkpoint_at()].into_iter().flatten().min()
+        [self.search_at, self.error_until, self.device.notice_until, self.checkpoint_at()].into_iter().flatten().min()
     }
 
     // Showing
@@ -755,13 +780,15 @@ impl App {
     pub fn view(&mut self) -> View<Message> {
         self.refresh_lyrics();
         let colors = &self.colors();
+        let offline_home = (*self.navigator.current() == Destination::Top(Page::Home) && !self.shelves.shown.here.online).then(|| self.offline_home());
         let (current, version) = (self.navigator.current(), self.version);
         let page = match (current, self.pages.get(current)) {
             (_, Some(Content::Collection(page))) => screens::collection(page, version, colors),
             (_, Some(Content::Artist(page))) => screens::artist(page, version, colors),
+            (Destination::Top(Page::Home), _) if offline_home.is_some() => screens::offline_home(&offline_home.expect("just checked"), version, colors),
             (Destination::Top(Page::Home), _) => screens::home(&self.home, version, colors),
             (Destination::Top(Page::Search), _) => screens::search(&self.search, version, colors),
-            (_, Some(Content::Own(page))) => pages::own_playlist(page, version, colors),
+            (_, Some(Content::Own(page))) => pages::own_playlist(page, &self.shelves.shown.here, version, colors),
             (Destination::Top(Page::Library), _) => pages::library(&self.shelves.shown, version, colors),
             (Destination::Top(Page::Stats), _) => listening::stats(&self.stats_page(), version, colors),
             (Destination::Top(Page::Settings), _) => settings::settings(&self.settings(), version, colors),
@@ -774,6 +801,11 @@ impl App {
                 };
                 player::full_player(&self.playback(), artist, lyrics, colors)
             }
+            (Destination::LocalFiles, _) => {
+                let files = pages::local_files(&self.shelves.shown.here, version, colors);
+                column(vec![screens::top_bar(strings::DEST_LOCAL_FILES, true, colors), files.weight(1.0)])
+            }
+            (Destination::Storage, _) => settings::storage(self.shelves.shown.here.saved.bytes, &self.offline_settings(), version, colors),
             (Destination::Equalizer, _) => settings::equalizer(&self.equalizer(), version, colors),
             (Destination::Import, _) => screens::placeholder(strings::DEST_IMPORT, true, colors),
             (_, None) => screens::placeholder(strings::DEST_PLAYLIST, true, colors),
@@ -799,6 +831,9 @@ impl App {
         if let Some(sheet) = &self.sheet {
             let player = sheets::Player { track: self.state.current(), queue: &self.state.queue, index: self.state.index, version: self.queue_version, sleep: self.sleep() };
             body.extend(sheets::show(sheet, &self.shelves.shown, player, colors));
+        }
+        if !self.sung.full_screen {
+            body.extend(screens::notices(self.device.notice_until.is_some(), self.shelves.shown.here.saved.is_out_of_space(), colors));
         }
         let mut children = Vec::new();
         if !self.system_title_bar {

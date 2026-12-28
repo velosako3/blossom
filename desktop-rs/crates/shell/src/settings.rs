@@ -3,15 +3,17 @@
 
 use std::rc::Rc;
 
+use blossom_offline as offline;
 use blossom_player::{BANDS, EqSettings, LIMIT, Preset};
+use blossom_sources::AudioQuality;
 use blossom_ui::color::Rgba;
-use blossom_ui::components::{chip, material_slider, switch};
+use blossom_ui::components::{button, chip, material_slider, progress, switch};
 use blossom_ui::icons;
 use blossom_ui::text::{BODY_MEDIUM, HEADLINE_LARGE, LABEL_LARGE, TITLE_MEDIUM};
 use blossom_ui::theme::{Colors, RADIUS_LARGE};
 use blossom_ui::view::{Align, Fill, Role, View, column, icon, lines, row, text};
 
-use crate::model::{Destination, GlassPreference, Message, Setting, Settings, ThemeMode};
+use crate::model::{Destination, GlassPreference, Message, Setting, Settings, Sheet, ThemeMode};
 use crate::screens::{fill, list, top_bar};
 use crate::strings::settings as s;
 
@@ -20,11 +22,15 @@ const GAP: f32 = 20.0;
 
 pub fn settings(state: &Settings, version: u64, colors: &Colors) -> View<Message> {
     let (state, colors) = (*state, *colors);
-    list(version, GAP, 4, move |i| {
+    list(version, GAP, 5, move |i| {
         let part = match i {
             0 => text(s::SETTINGS_TITLE, HEADLINE_LARGE, colors.on_surface),
             1 => section(s::SETTINGS_APPEARANCE, appearance(&state, &colors), &colors),
             2 => section(s::SETTINGS_PLAYBACK, playback(&state, &colors), &colors),
+            3 => {
+                let links = vec![link_row(s::SETTINGS_STORAGE, Message::Open(Destination::Storage), &colors), link_row(s::SETTINGS_LOCAL_FILES, Message::Open(Destination::LocalFiles), &colors)];
+                section(s::SETTINGS_LIBRARY_SECTION, links, &colors)
+            }
             _ => section(s::SETTINGS_ABOUT, about(&colors), &colors),
         };
         row(vec![part.weight(1.0).max_width(720.0)]).fill_width().edges(16.0, if i == 0 { 16.0 } else { 0.0 }, 16.0, 0.0)
@@ -58,6 +64,65 @@ fn playback(state: &Settings, colors: &Colors) -> Vec<View<Message>> {
         switch_row(s::SETTINGS_AUTOPLAY, s::SETTINGS_AUTOPLAY_HINT, state.autoplay, Setting::Autoplay, colors),
         link_row(s::SETTINGS_EQUALIZER, Message::Open(Destination::Equalizer), colors),
     ]
+}
+
+/// "1.2 GB", "340 MB": in thousands, like the storage pages of the systems.
+fn bytes(count: i64) -> String {
+    match count {
+        1_000_000_000.. => {
+            let tenths = (count + 50_000_000) / 100_000_000;
+            format!("{}.{} GB", tenths / 10, tenths % 10)
+        }
+        1_000_000.. => format!("{} MB", count / 1_000_000),
+        1_000.. => format!("{} KB", count / 1_000),
+        _ => format!("{count} B"),
+    }
+}
+
+/// `StorageScreen`: the space saved music takes, its limit and quality.
+pub fn storage(used: i64, state: &offline::Settings, version: u64, colors: &Colors) -> View<Message> {
+    let (state, page_colors) = (*state, *colors);
+    let rows = list(version, 16.0, 6, move |i| {
+        let colors = &page_colors;
+        let set = |settings| Message::Set(Setting::Offline(settings));
+        let part = match i {
+            0 => text(s::STORAGE_TITLE, HEADLINE_LARGE, colors.on_surface),
+            1 => {
+                let words = match state.limit_bytes {
+                    None => fill(s::STORAGE_USED, &[&bytes(used)]),
+                    Some(limit) => fill(s::STORAGE_USED_LIMIT, &[&bytes(used), &bytes(limit)]),
+                };
+                let mut children = vec![text(words, TITLE_MEDIUM, colors.on_surface)];
+                children.extend(state.limit_bytes.map(|limit| progress((used as f32 / limit as f32).clamp(0.0, 1.0), colors)));
+                column(children).fill_width().padding(20.0, 20.0).gap(12.0).glass(RADIUS_LARGE, false)
+            }
+            2 => {
+                let choice = |limit, label: Rc<str>| chip(label, None, state.limit_bytes == limit, colors, set(offline::Settings { limit_bytes: limit, ..state }));
+                let mut choices = vec![choice(None, s::STORAGE_UNLIMITED.into())];
+                choices.extend([2, 5, 10, 20, 50].map(|gb| choice(Some(gb * 1_000_000_000), fill(s::STORAGE_GB, &[&gb]).into())));
+                labelled(s::STORAGE_LIMIT, row(choices).gap(8.0).wrapped(), colors)
+            }
+            3 => {
+                let choice = |(quality, label): (_, &'static str)| chip(label, None, state.quality == quality, colors, set(offline::Settings { quality, ..state }));
+                let all = [(AudioQuality::Low, s::STORAGE_QUALITY_LOW), (AudioQuality::Normal, s::STORAGE_QUALITY_NORMAL), (AudioQuality::High, s::STORAGE_QUALITY_HIGH)];
+                labelled(s::STORAGE_QUALITY, row(all.map(choice).into()).gap(8.0), colors)
+            }
+            4 => {
+                let labels = column(vec![title(s::STORAGE_WIFI_ONLY, colors), words(s::STORAGE_WIFI_ONLY_HINT, colors)]).weight(1.0);
+                let toggle = row(vec![labels, switch(state.wifi_only)]).fill_width().padding(20.0, 20.0).cross(Align::Center).background(touched(colors));
+                let toggle = toggle.on_click(set(offline::Settings { wifi_only: !state.wifi_only, ..state })).role(Role::Switch, s::STORAGE_WIFI_ONLY).selected(state.wifi_only);
+                column(vec![toggle]).glass(RADIUS_LARGE, false)
+            }
+            _ => row(vec![button(s::STORAGE_REMOVE_ALL, Some(icons::DELETE_OUTLINE), false, used > 0, colors, Message::Show(Sheet::RemoveSaved))]),
+        };
+        row(vec![part.weight(1.0)]).fill_width().edges(16.0, if i == 0 { 16.0 } else { 0.0 }, 16.0, 0.0)
+    });
+    column(vec![top_bar("", true, colors), rows.weight(1.0)]).fill()
+}
+
+/// `Section` of the storage page: a heading and what is chosen under it.
+fn labelled(name: &'static str, choices: View<Message>, colors: &Colors) -> View<Message> {
+    column(vec![row(vec![title(name, colors)]).edges(4.0, 0.0, 0.0, 0.0), choices]).gap(8.0)
 }
 
 /// `EqualizerScreen`: on and off, the presets, a preamp and ten bands.
@@ -163,6 +228,11 @@ fn link_row(name: &'static str, message: Message, colors: &Colors) -> View<Messa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bytes_are_counted_in_thousands() {
+        assert_eq!([999, 12_345, 340_900_000, 1_249_999_999, 1_250_000_000, 50_000_000_000].map(bytes), ["999 B", "12 KB", "340 MB", "1.2 GB", "1.3 GB", "50.0 GB"]);
+    }
 
     #[test]
     fn decibels_have_a_sign_and_half_steps() {

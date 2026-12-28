@@ -10,12 +10,12 @@ use blossom_sources::{self as sources, names};
 use blossom_ui::color::Rgba;
 use blossom_ui::components::{IconButton, artist_row, button, chip, duration, list_item, media_card, media_row, text_field};
 use blossom_ui::icons;
-use blossom_ui::text::{BODY_LARGE, BODY_MEDIUM, DISPLAY_SMALL, HEADLINE_LARGE, HEADLINE_MEDIUM, LABEL_LARGE, LABEL_MEDIUM, LABEL_SMALL, TITLE_LARGE, TITLE_MEDIUM};
+use blossom_ui::text::{BODY_LARGE, BODY_MEDIUM, DISPLAY_SMALL, HEADLINE_LARGE, HEADLINE_MEDIUM, LABEL_LARGE, LABEL_MEDIUM, LABEL_SMALL, PLAIN, TITLE_LARGE, TITLE_MEDIUM};
 use blossom_ui::theme::{Colors, RADIUS_FULL, RADIUS_LARGE};
-use blossom_ui::view::{Align, Kind, Lazy, Overlay, Shadow, View, artwork, centered, column, icon, row, spinner, strip, text};
+use blossom_ui::view::{Align, Kind, Lazy, Overlay, Shadow, View, artwork, centered, column, icon, lines, row, spinner, strip, text};
 
 use crate::library::drag_handle;
-use crate::model::{Collection, Destination, Load, Message, Results, Search, SearchTab};
+use crate::model::{Collection, Destination, Load, Message, OfflineHome, Results, Search, SearchTab};
 use crate::shell::BAR_SPACE;
 use crate::strings::{album, app, artist, home as h, nowplaying as np, search as s};
 
@@ -43,7 +43,7 @@ fn loading(colors: &Colors) -> View<Message> {
 }
 
 fn failed(what: &str, again: &str, colors: &Colors) -> View<Message> {
-    let children = vec![text(what, BODY_LARGE, colors.on_surface_variant), button(again, None, false, true, colors, Message::Retry)];
+    let children = vec![text(what, PLAIN, colors.on_surface_variant), button(again, None, false, true, colors, Message::Retry)];
     column(children).fill().gap(12.0).main(Align::Center).cross(Align::Center)
 }
 
@@ -113,7 +113,11 @@ pub fn search(state: &Search, version: u64, colors: &Colors) -> View<Message> {
     let field = text_field(state.query.clone(), s::SEARCH_PLACEHOLDER.into(), icons::SEARCH, trailing, colors, Message::Query, Some(Message::CommitQuery));
     let mut children = vec![at(20.0, 12.0, 0.0, 12.0, text(s::SEARCH_TITLE, HEADLINE_LARGE, colors.on_surface)), at(16.0, 0.0, 16.0, 0.0, field).fill_width()];
     let blank = state.query.trim().is_empty();
-    if !blank {
+    if state.offline {
+        let notice = lines(s::SEARCH_OFFLINE, BODY_MEDIUM, colors.on_surface_variant, 4);
+        children.push(row(vec![notice.weight(1.0)]).fill_width().padding(20.0, 8.0));
+    }
+    if !blank && !state.offline {
         let tabs = [(SearchTab::Songs, s::SEARCH_TAB_SONGS), (SearchTab::Albums, s::SEARCH_TAB_ALBUMS), (SearchTab::Artists, s::SEARCH_TAB_ARTISTS), (SearchTab::Playlists, s::SEARCH_TAB_PLAYLISTS)];
         let chips = tabs.map(|(tab, label)| chip(label, None, tab == state.tab, colors, Message::Tab(tab)));
         children.push(row(chips.into()).padding(16.0, 12.0).gap(8.0));
@@ -156,7 +160,8 @@ pub(crate) fn in_list(item: View<Message>) -> View<Message> {
 }
 
 fn results(state: &Search, version: u64, colors: &Colors) -> View<Message> {
-    let count = |found: &Results| match state.tab {
+    let tab = if state.offline { SearchTab::Songs } else { state.tab };
+    let count = |found: &Results| match tab {
         SearchTab::Songs => found.songs.len(),
         SearchTab::Albums => found.albums.len(),
         SearchTab::Artists => found.artists.len(),
@@ -165,10 +170,10 @@ fn results(state: &Search, version: u64, colors: &Colors) -> View<Message> {
     let Some(found) = state.results.clone() else { return list(version, 0.0, 0, |_| row(vec![])) };
     let count = count(&found);
     if count == 0 {
-        let nothing = text(fill(s::SEARCH_NO_RESULTS, &[&state.query.trim()]), BODY_LARGE, colors.on_surface_variant);
+        let nothing = text(fill(s::SEARCH_NO_RESULTS, &[&state.query.trim()]), PLAIN, colors.on_surface_variant);
         return at(24.0, 24.0, 24.0, 24.0, nothing).fill();
     }
-    let (tab, colors) = (state.tab, *colors);
+    let colors = *colors;
     list(version, 0.0, count, move |i| {
         in_list(match tab {
             SearchTab::Songs => song_row(&found.songs, i, found.songs[i].artist_names(), &colors),
@@ -191,7 +196,7 @@ fn results(state: &Search, version: u64, colors: &Colors) -> View<Message> {
 }
 
 /// `ScreenTopBar`.
-pub(crate) fn top_bar(title: &str, can_go_back: bool, colors: &Colors) -> View<Message> {
+pub fn top_bar(title: &str, can_go_back: bool, colors: &Colors) -> View<Message> {
     let mut children = Vec::new();
     if can_go_back {
         children.push(IconButton::new(icons::ARROW_BACK, app::NAV_BACK, colors.on_surface, Message::Back).view());
@@ -285,14 +290,14 @@ fn carousel(section: &HomeSection, colors: &Colors) -> View<Message> {
 
 /// A page that isn't there yet.
 pub fn placeholder(title: &str, can_go_back: bool, colors: &Colors) -> View<Message> {
-    let words = text(app::PLACEHOLDER_COMING, BODY_LARGE, colors.on_surface_variant);
+    let words = text(app::PLACEHOLDER_COMING, PLAIN, colors.on_surface_variant);
     column(vec![top_bar(title, can_go_back, colors), at(20.0, 16.0, 20.0, 0.0, words)])
 }
 
 /// `QueueView`.
 pub fn queue(tracks: &Arc<[sources::Track]>, current: Option<usize>, version: u64, colors: &Colors) -> View<Message> {
     if tracks.is_empty() {
-        return at(16.0, 16.0, 16.0, 16.0, text(np::NP_QUEUE_EMPTY, BODY_LARGE, colors.on_surface_variant));
+        return at(16.0, 16.0, 16.0, 16.0, text(np::NP_QUEUE_EMPTY, PLAIN, colors.on_surface_variant));
     }
     let (count, colors, tracks) = (tracks.len(), *colors, tracks.clone());
     let title = at(12.0, 8.0, 12.0, 8.0, text(np::NP_UP_NEXT, TITLE_MEDIUM, colors.on_surface));
@@ -305,6 +310,43 @@ pub fn queue(tracks: &Arc<[sources::Track]>, current: Option<usize>, version: u6
     };
     let lazy = Lazy { version, gap: 0.0, end: 16.0, bar: Some(0.0), count: Rc::new(move |_| count), row: Rc::new(move |_, i| item(i)) };
     column(vec![title, View::new(Kind::Lazy(lazy)).fill()])
+}
+
+/// `OfflineHomeList`: saved playlists and songs.
+pub fn offline_home(state: &OfflineHome, version: u64, colors: &Colors) -> View<Message> {
+    let (lists, recent, colors) = (state.playlists.clone(), state.recent.clone(), *colors);
+    let first = 1 + if lists.is_empty() && recent.is_empty() { 1 } else { 0 } + if lists.is_empty() { 0 } else { 1 + lists.len() };
+    list(version, 0.0, first + if recent.is_empty() { 0 } else { 1 + recent.len() }, move |i| {
+        let label = |words| row(vec![text(words, TITLE_MEDIUM, colors.on_surface)]).padding(20.0, 12.0);
+        if i == 0 {
+            return at(20.0, 12.0, 0.0, 0.0, text(h::HOME_TITLE, HEADLINE_LARGE, colors.on_surface)).fill_width();
+        }
+        if i >= first {
+            return if i == first { label(h::HOME_RECENT_SAVED) } else { in_list(song_row(&recent, i - first - 1, recent[i - first - 1].artist_names(), &colors)) };
+        }
+        match (i, lists.is_empty()) {
+            (_, true) => row(vec![text(h::HOME_OFFLINE_EMPTY, PLAIN, colors.on_surface_variant)]).padding(24.0, 16.0),
+            (1, _) => label(h::HOME_SAVED_PLAYLISTS),
+            _ => {
+                let playlist = &lists[i - 2];
+                let art = artwork(playlist.artwork.first().map(|url| url.as_str().into()), 12.0, 24.0).size(48.0, 48.0);
+                in_list(list_item(playlist.name.as_str().into(), None, Some(art), Vec::new(), &colors, Message::Open(Destination::Own(playlist.id.as_str().into()))))
+            }
+        }
+    })
+}
+
+/// `OfflineBanner` and `StoragePausedBanner`, above the player bar.
+pub fn notices(offline: bool, out_of_space: bool, colors: &Colors) -> Option<View<Message>> {
+    let pill = |glyph, words| {
+        let content = vec![icon(glyph, 18.0, colors.on_surface), text(words, LABEL_LARGE, colors.on_surface)];
+        row(content).padding(16.0, 10.0).gap(8.0).cross(Align::Center).glass(RADIUS_LARGE, false)
+    };
+    let mut pills = Vec::new();
+    pills.extend(offline.then(|| pill(icons::CLOUD_OFF, app::OFFLINE_BANNER)));
+    pills.extend(out_of_space.then(|| pill(icons::STORAGE, app::STORAGE_PAUSED_BANNER)));
+    let place = Overlay { left: Some(0.0), right: Some(0.0), bottom: Some(112.0), top: None };
+    (!pills.is_empty()).then(|| column(pills).gap(8.0).cross(Align::Center).overlay(place))
 }
 
 /// `PlaybackErrorBanner`: over everything, 48 dp from the top.

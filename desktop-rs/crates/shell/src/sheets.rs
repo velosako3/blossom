@@ -17,7 +17,7 @@ use blossom_ui::view::{Input, Kind, Lazy, View, column, icon, row, text};
 use crate::library::songs;
 use crate::model::{Arrange, Destination, Library, Message, Naming, Sheet, Sleep};
 use crate::screens::{at, fill, queue};
-use crate::strings::{app, library as l, nowplaying as np};
+use crate::strings::{app, library as l, nowplaying as np, settings as s};
 
 /// What the player has, for its two sheets.
 pub struct Player<'a> {
@@ -117,7 +117,18 @@ pub fn show(which: &Sheet, state: &Library, player: Player, colors: &Colors) -> 
                 item(l::LIB_DELETE_FOLDER, Some(l::LIB_DELETE_FOLDER_HINT), Some(icons::DELETE), false, 8.0, colors, Message::Arrange(Arrange::DeleteFolder(id.clone()))),
             ]
         }
-        Sheet::Own(id) => vec![item(l::PL_DELETE, None, None, false, 0.0, colors, Message::Show(Sheet::Delete(id.clone())))],
+        Sheet::Own(id) => {
+            let saved = state.here.saved.playlists.contains(&**id);
+            let save = if saved { app::MENU_REMOVE_DOWNLOAD } else { app::MENU_SAVE_OFFLINE };
+            vec![
+                item(save, None, None, false, 0.0, colors, Message::SavePlaylist(id.clone(), !saved)),
+                item(l::PL_DELETE, None, None, false, 0.0, colors, Message::Show(Sheet::Delete(id.clone()))),
+            ]
+        }
+        Sheet::RemoveSaved => {
+            let buttons = vec![button(s::STORAGE_CANCEL, None, false, true, colors, Message::Dismiss), button(s::STORAGE_REMOVE_CONFIRM, None, true, true, colors, Message::RemoveSaved)];
+            return dialog(s::STORAGE_REMOVE_TITLE.into(), Some(s::STORAGE_REMOVE_BODY.into()), None, buttons, colors, Message::Dismiss);
+        }
         Sheet::AddTo(tracks) => {
             let all: Rc<[Summary]> = state.playlists.clone().unwrap_or_default();
             let new = Message::Show(Sheet::Name(Naming::NewPlaylist(tracks.clone()), "".into()));
@@ -142,6 +153,10 @@ pub fn show(which: &Sheet, state: &Library, player: Player, colors: &Colors) -> 
                 Some(Sleep::In(minutes)) => fill(app::SLEEP_TIMER_LEFT, &[&minutes]),
             };
             items.push(plain(&sleep, Message::Show(Sheet::SleepTimer)));
+            if track.id.kind() != sources::SourceKind::Local {
+                let kept = state.here.saved.states.contains_key(&track.id);
+                items.push(plain(if kept { app::MENU_REMOVE_DOWNLOAD } else { app::MENU_SAVE_OFFLINE }, Message::SaveSong(!kept)));
+            }
             items.extend(track.album.as_ref().and_then(|album| album.id.as_deref()).map(|id| plain(np::NP_GO_ALBUM, Message::Open(Destination::Album(id.into())))));
             items.extend(track.artists.first().and_then(|artist| artist.id.as_deref()).map(|id| plain(np::NP_GO_ARTIST, Message::Open(Destination::Artist(id.into())))));
             items.push(plain(np::NP_SHARE, Message::Share));

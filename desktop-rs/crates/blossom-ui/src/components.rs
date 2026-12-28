@@ -7,7 +7,7 @@ use crate::color::Rgba;
 use crate::icons::Icon;
 use crate::text::{BODY_LARGE, BODY_MEDIUM, BODY_SMALL, LABEL_LARGE, LABEL_MEDIUM, TITLE_LARGE, TITLE_SMALL};
 use crate::motion::Spec;
-use crate::painter::SWITCH;
+use crate::painter::{SWITCH, secondary_container};
 use crate::theme::{Colors, RADIUS_FULL, RADIUS_LARGE, RADIUS_SMALL};
 use crate::view::{Align, Fill, How, Input, Kind, Overlay, Role, Shadow, Slider, View, artwork, column, icon, lines, row, text};
 
@@ -47,7 +47,7 @@ impl<M> IconButton<M> {
 pub fn button<M>(label: impl Into<Rc<str>>, leading: Option<Icon>, prominent: bool, enabled: bool, colors: &Colors, on_click: M) -> View<M> {
     let label = label.into();
     let color = if prominent { colors.on_accent } else { colors.on_surface };
-    let mut children: Vec<_> = leading.map(|glyph| icon(glyph, 20.0, color)).into_iter().collect();
+    let mut children: Vec<_> = leading.map(|glyph| icon(glyph, 24.0, color)).into_iter().collect();
     children.push(text(label.clone(), LABEL_LARGE, color));
     let view = row(children).min_height(44.0).padding(20.0, 12.0).gap(8.0).main(Align::Center).cross(Align::Center);
     let view = view.press_scale(0.95).alpha(if enabled { 1.0 } else { 0.45 }).on_click(on_click).enabled(enabled).role(Role::Button, label);
@@ -116,6 +116,21 @@ pub fn material_slider<M>(name: impl Into<Rc<str>>, value: f32, steps: u32, on_c
 /// Material's `Switch` in blossom's colours, for a row that toggles it.
 pub fn switch<M>(on: bool) -> View<M> {
     View::new(Kind::Switch { on }).size(SWITCH.0, SWITCH.1)
+}
+
+/// Material's `LinearProgressIndicator`: two pills with a gap, and a dot at the end.
+pub fn progress<M>(share: f32, colors: &Colors) -> View<M> {
+    let pill = |color| row(vec![]).height(4.0).clip(RADIUS_FULL).background(Fill::solid(color));
+    let across = |left, right| Overlay { left: Some(left), right: Some(right), top: Some(0.0), bottom: Some(0.0) };
+    let mut children = Vec::new();
+    if share > 0.0 {
+        children.push(row(vec![pill(colors.accent).overlay(across(0.0, if share < 1.0 { -2.0 } else { 0.0 }))]).height(4.0).weight(share));
+    }
+    if share < 1.0 {
+        let dot = pill(colors.accent).width(4.0).overlay(Overlay { left: None, ..across(0.0, 0.0) });
+        children.push(row(vec![pill(secondary_container(colors)).overlay(across(if share > 0.0 { 6.0 } else { 0.0 }, 0.0)), dot]).height(4.0).weight(1.0 - share));
+    }
+    row(children).fill_width().height(4.0)
 }
 
 /// `MediaCard`: a square cover with up to three lines of text below, `width` dp wide.

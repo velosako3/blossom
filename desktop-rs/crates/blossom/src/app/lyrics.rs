@@ -114,7 +114,7 @@ impl App {
         let kept = Kept(self.library_path.clone());
         self.ask(
             move |online| {
-                let found = resolve(&track, || None, &kept, |query| online.lyrics(query), now_ms());
+                let found = resolve(&track, || online.lyrics_of_file(&track), &kept, |query| online.lyrics(query), now_ms());
                 (track.id, found)
             },
             |(id, found)| Event::Lyrics(id, found),
