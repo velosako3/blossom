@@ -6,7 +6,7 @@
 //! wait SECONDS
 //! size WIDTH HEIGHT      of the window, in pixels
 //! press NAME             a button or row, by the name a screen reader would say
-//! scroll SPEED SECONDS   the page in the middle, in dp per second
+//! scroll SPEED SECONDS   the page in the middle, in dp per second; as far, but slower, where frames take long
 //! say TEXT               and the window's size, to standard output
 //! quit
 //! ```
@@ -21,6 +21,8 @@ use winit::window::Window;
 
 /// How often a page is scrolled on.
 const TICK: Duration = Duration::from_millis(16);
+/// The longest step of scrolling, so that a slow computer doesn't jump past rows that were never seen.
+const STRIDE: Duration = Duration::from_millis(50);
 /// What isn't there yet may still be loading.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -37,7 +39,7 @@ struct Scroll {
     /// In pixels per second.
     speed: f32,
     last: Instant,
-    until: Instant,
+    left: Duration,
 }
 
 impl Script {
@@ -51,11 +53,12 @@ impl Script {
     pub fn go_on(&mut self, now: Instant, tree: &mut Tree<Message>, window: &Window) -> Result<bool, String> {
         while now >= self.at {
             if let Some(scroll) = &mut self.scroll {
-                let to = now.min(scroll.until);
-                tree.wheel(Wheel::Pixels(-scroll.speed * (to - scroll.last).as_secs_f32()));
-                scroll.last = to;
+                let step = (now - scroll.last).min(STRIDE).min(scroll.left);
+                tree.wheel(Wheel::Pixels(-scroll.speed * step.as_secs_f32()));
+                scroll.last = now;
+                scroll.left -= step;
                 self.at = now + TICK;
-                self.scroll.take_if(|scroll| now >= scroll.until);
+                self.scroll.take_if(|scroll| scroll.left.is_zero());
                 break;
             }
             let Some(step) = self.steps.front() else { return Ok(false) };
@@ -67,7 +70,7 @@ impl Script {
                 ("scroll", &[speed, seconds]) => {
                     let size = window.inner_size();
                     tree.pointer_moved(size.width as f32 / 2.0, size.height as f32 / 2.0);
-                    self.scroll = Some(Scroll { speed: speed * tree.theme().scale, last: now, until: now + Duration::from_secs_f32(seconds) });
+                    self.scroll = Some(Scroll { speed: speed * tree.theme().scale, last: now, left: Duration::from_secs_f32(seconds) });
                 }
                 ("press", _) if !tree.press(with) => {
                     if now - *self.tried.get_or_insert(now) > PATIENCE {
