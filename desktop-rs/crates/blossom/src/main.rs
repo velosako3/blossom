@@ -28,7 +28,7 @@ use skia_safe::{AlphaType, ColorType, Data, FilterMode, Image, ImageInfo, Mipmap
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{CursorIcon, Icon, ResizeDirection, Window, WindowAttributes, WindowId};
 
@@ -42,9 +42,13 @@ const MEMORY_REPORTS: [u64; 5] = [20, 60, 300, 900, 1_800];
 const SETTLED: Duration = Duration::from_secs(12);
 /// A longer time without a frame has other reasons than slow drawing, unless the drawing itself took it.
 const INTERRUPTED: Duration = Duration::from_millis(200);
+/// A screen reader hears of changes at most this often: a song that plays would otherwise keep it busy.
+const TELL: Duration = Duration::from_millis(100);
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// How far apart two clicks can be, and how far a press may wander before it moves the window, in dp.
 const NEAR: f64 = 4.0;
+
+const TITLE: &str = "blossom";
 
 struct SystemClipboard(Option<arboard::Clipboard>);
 
@@ -80,6 +84,10 @@ struct Pointer {
 }
 
 struct Shown {
+    /// What screen readers talk to. It has to go before the window.
+    access: accesskit_winit::Adapter,
+    /// When to tell them what changed.
+    tell_at: Option<Instant>,
     renderer: Renderer,
     tree: Tree<Message>,
     backdrop: Backdrop,
@@ -96,6 +104,7 @@ struct Shown {
 
 struct Main {
     app: App,
+    proxy: EventLoopProxy<Event>,
     data: Option<PathBuf>,
     window_file: Properties,
     saved: SavedWindow,
@@ -155,12 +164,14 @@ impl Main {
     fn attributes(&self, event_loop: &ActiveEventLoop) -> WindowAttributes {
         let SavedWindow { size, at, maximized, system_title_bar } = self.saved;
         let mut attributes = Window::default_attributes()
-            .with_title("blossom")
+            .with_title(TITLE)
             .with_window_icon(window_icon())
             .with_inner_size(LogicalSize::new(size.0, size.1))
             .with_min_inner_size(LogicalSize::new(MIN_SIZE.0, MIN_SIZE.1))
             .with_maximized(maximized)
-            .with_decorations(system_title_bar);
+            .with_decorations(system_title_bar)
+            // Until what screen readers talk to is there.
+            .with_visible(false);
         // Only where there still is a screen.
         let on_screen = |(x, y): &(i32, i32)| {
             event_loop.available_monitors().any(|monitor| {
@@ -189,6 +200,12 @@ impl Main {
         })?;
         note_memory("with OpenGL");
         let window = renderer.window().clone();
+        let access = accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, self.proxy.clone());
+        window.set_visible(true);
+        // X11 only listens once the window is there.
+        if cfg!(target_os = "linux") && self.saved.maximized {
+            window.set_maximized(true);
+        }
         let size = window.inner_size();
         let rate = window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).unwrap_or(60_000).max(1_000);
         // The graphics driver waits for the screen. Should it not, this keeps it from drawing without a pause.
@@ -206,6 +223,8 @@ impl Main {
         let mut tree = Tree::new(theme, (size.width as f32, size.height as f32));
         tree.show(self.app.view());
         self.shown = Some(Shown {
+            access,
+            tell_at: None,
             renderer,
             tree,
             backdrop: Backdrop::new(&DEFAULT_PALETTE),
@@ -250,6 +269,9 @@ impl Main {
         if let Some(covers) = &mut covers {
             covers.want(&tree.artworks());
         }
+        if tree.is_told() && tree.dirty() {
+            shown.tell_at.get_or_insert(began + TELL);
+        }
         let find = |url: &std::rc::Rc<str>, edge: i32| covers.as_ref()?.find(url, edge);
         renderer.frame(|canvas| tree.draw(canvas, &|c| backdrop.draw(c, tree.size(), theme.colors.is_dark, phase), &find))?;
         tree.drawn();
@@ -260,6 +282,19 @@ impl Main {
             self.changed = true;
         }
         Ok(())
+    }
+
+    /// A screen reader came, went, or wants something done.
+    fn access(&mut self, event: accesskit_winit::WindowEvent) {
+        let Some(Shown { access, tree, .. }) = &mut self.shown else { return };
+        match event {
+            accesskit_winit::WindowEvent::InitialTreeRequested => {
+                log::line("a screen reader or the like reads the window");
+                access.update_if_active(|| tree.tell_all(TITLE));
+            }
+            accesskit_winit::WindowEvent::ActionRequested(request) => tree.asked(&request),
+            accesskit_winit::WindowEvent::AccessibilityDeactivated => tree.tell_no_more(),
+        }
     }
 
     /// Hands on what the controls sent and shows what came of it.
@@ -553,6 +588,10 @@ impl ApplicationHandler<Event> for Main {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
+        if let Event::Access(event) = event {
+            self.access(event);
+            return self.settle(event_loop);
+        }
         let Some(shown) = &mut self.shown else { return };
         // A cover changes a picture, not what is where.
         let cover = matches!(event, Event::Cover(_));
@@ -565,6 +604,9 @@ impl ApplicationHandler<Event> for Main {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(shown) = &mut self.shown {
+            shown.access.process_event(shown.renderer.window(), &event);
+        }
         let drawn = matches!(event, WindowEvent::RedrawRequested);
         let result = self.input(event_loop, event);
         check(event_loop, result);
@@ -600,13 +642,22 @@ impl ApplicationHandler<Event> for Main {
             self.reports += 1;
             report_at = None;
         }
+        let mut tell_at = None;
+        if let Some(Shown { access, tree, tell_at: due, .. }) = &mut self.shown {
+            if due.take_if(|at| now >= *at).is_some()
+                && let Some(update) = tree.tell(TITLE)
+            {
+                access.update_if_active(|| update);
+            }
+            tell_at = *due;
+        }
         let next_frame = self.shown.as_ref().filter(|shown| shown.animating && shown.visible).map(|shown| shown.last_frame + shown.pace);
         if let (Some(at), Some(shown)) = (next_frame, &self.shown)
             && now >= at
         {
             shown.renderer.window().request_redraw();
         }
-        let next = [self.app.wakes_at(), self.save_at, self.log_at, report_at, self.give_back_at, next_frame.filter(|at| now < *at)].into_iter().flatten().min();
+        let next = [self.app.wakes_at(), tell_at, self.save_at, self.log_at, report_at, self.give_back_at, next_frame.filter(|at| now < *at)].into_iter().flatten().min();
         event_loop.set_control_flow(next.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
@@ -620,11 +671,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let (window_file, saved, preferences) = files::open_settings(data.as_deref(), files::kotlin_folder().as_deref());
     let event_loop = EventLoop::with_user_event().build()?;
-    let send = event_loop.create_proxy();
+    let (proxy, send) = (event_loop.create_proxy(), event_loop.create_proxy());
     let started = Instant::now();
     let app = App::new(preferences, saved.system_title_bar, started, move |event| _ = send.send_event(event));
     let mut main = Main {
         app,
+        proxy,
         data,
         window_file,
         saved,

@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use skia_safe::{Canvas, Point};
+use skia_safe::{Canvas, Point, Rect};
 
 use crate::color::Rgba;
 use crate::icons::Icon;
@@ -261,6 +261,8 @@ pub struct More<M> {
     pub on_hold: Option<M>,
     /// The Delete or Backspace key.
     pub on_delete: Option<M>,
+    /// Pushed out to the side.
+    pub on_swipe: Option<M>,
     pub handle: Option<Handle<M>>,
 }
 
@@ -271,6 +273,17 @@ pub struct Handle<M> {
     /// The row is now at another place, from and to. Sent on the way.
     pub on_move: Rc<dyn Fn(usize, usize) -> M>,
     pub on_drop: M,
+}
+
+/// Something in a [`Widget`] that the keyboard and screen readers reach.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// Its number, which stays the same while others come and go.
+    pub index: usize,
+    /// In the widget, in pixels.
+    pub area: Rect,
+    pub name: Rc<str>,
+    pub can_press: bool,
 }
 
 /// A part of the window that lays out, moves and draws what is in it by itself: the lyrics.
@@ -284,6 +297,16 @@ pub trait Widget<M> {
     fn release(&mut self) -> Option<M>;
     /// The press ends without a click: the pointer went elsewhere.
     fn cancel(&mut self) {}
+    /// What of it is in view, in order.
+    fn parts(&self) -> Vec<Part> {
+        Vec::new()
+    }
+    /// One of its parts has the keyboard, or none.
+    fn focus(&mut self, _part: Option<usize>) {}
+    /// A part is pressed with a key or by a screen reader.
+    fn activate(&mut self, _part: usize) -> Option<M> {
+        None
+    }
     fn can_scroll(&self, up: bool) -> bool;
     /// By pixels, down positive.
     fn scroll(&mut self, by: f32);
@@ -511,7 +534,7 @@ impl<M> View<M> {
         self
     }
     fn more(&mut self) -> &mut More<M> {
-        self.more.get_or_insert_with(|| Box::new(More { on_hold: None, on_delete: None, handle: None }))
+        self.more.get_or_insert_with(|| Box::new(More { on_hold: None, on_delete: None, on_swipe: None, handle: None }))
     }
     pub fn on_hold(mut self, message: M) -> Self {
         self.more().on_hold = Some(message);
@@ -519,6 +542,10 @@ impl<M> View<M> {
     }
     pub fn on_delete(mut self, message: M) -> Self {
         self.more().on_delete = Some(message);
+        self
+    }
+    pub fn on_swipe(mut self, message: M) -> Self {
+        self.more().on_swipe = Some(message);
         self
     }
     pub fn handle(mut self, rows: std::ops::Range<usize>, on_move: impl Fn(usize, usize) -> M + 'static, on_drop: M) -> Self {

@@ -29,7 +29,7 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype-dev libgl1-mesa-dri libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 xvfb
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --no-fail-fast
       - run: scripts/compare.sh
       - run: cargo build --locked --release -p blossom-m0 --bins
       - name: Pack for a real computer
@@ -59,7 +59,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked --workspace --no-fail-fast
       - run: cargo build --locked --release -p blossom-m0 --bins
       - name: Compare the scenes without text
         run: |

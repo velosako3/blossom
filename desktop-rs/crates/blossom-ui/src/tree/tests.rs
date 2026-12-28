@@ -316,7 +316,8 @@ fn movable(order: &[usize], version: u64) -> View<Sent> {
     let count = order.len();
     let item = move |_, i: usize| {
         let handle = row(vec![]).size(40.0, 40.0).handle(0..count, |from, to| Sent::Click(from * 10 + to), Sent::Done);
-        row(vec![row(vec![]).height(40.0).weight(1.0).on_click(Sent::Click(order[i])), handle]).fill_width()
+        let key = order[i] as u64;
+        row(vec![row(vec![]).height(40.0).weight(1.0).on_click(Sent::Click(order[i])), handle]).fill_width().on_swipe(Sent::Click(100 + i)).key(key)
     };
     View::new(Kind::Lazy(Lazy { version, gap: 0.0, end: 0.0, bar: None, count: Rc::new(move |_| count), row: Rc::new(item) })).fill()
 }
@@ -341,6 +342,55 @@ fn a_row_is_carried_to_another_place() {
     tree.frame(0);
     tree.frame(1);
     assert_eq!(click_at(&mut tree, 60.0), [Sent::Click(0)]);
+}
+
+/// The keys of the rows with where their tops are seen, and how much of them is there.
+fn seen(tree: &Tree<Sent>) -> Vec<(u64, f32, f32)> {
+    let rows = tree.states.values().find_map(|state| state.list.as_ref()).unwrap().rows.values();
+    let all = rows.map(|row| (row, "row")).chain(tree.ghosts.iter().map(|ghost| (&ghost.element, "ghost")));
+    all.map(|(row, _)| (row.view.key.unwrap(), row.rect.top + tree.shift(row), tree.appeared(row))).collect()
+}
+
+#[test]
+fn rows_slide_together_when_one_is_pushed_away() {
+    let ms = |ms: i64| ms * NANOS_PER_MS;
+    let mut tree = tree((200.0, 100.0), movable(&[0, 1, 2, 3], 0));
+    tree.theme.reduce_motion = false;
+    tree.frame(0);
+    // A hand that isn't quite still still clicks.
+    tree.pointer_moved(20.0, 50.0);
+    tree.pointer_down();
+    tree.pointer_moved(23.0, 50.0);
+    tree.pointer_up();
+    assert_eq!(tree.take_messages(), [Sent::Click(1)]);
+    // Pushed a little and back, nothing happens.
+    tree.pointer_down();
+    tree.pointer_moved(50.0, 50.0);
+    assert_eq!(tree.swiped(tree.states.values().find_map(|state| state.list.as_ref()).unwrap().rows[&1].id), 23.0);
+    tree.pointer_moved(10.0, 50.0);
+    tree.pointer_moved(27.0, 50.0);
+    tree.pointer_moved(20.0, 50.0);
+    std::thread::sleep(std::time::Duration::from_millis(45));
+    tree.pointer_up();
+    (1..30).for_each(|i| _ = tree.frame(ms(i * 16)));
+    assert!(tree.take_messages().is_empty() && !tree.frame(ms(500)));
+    // Past the middle it is gone, even while it is held.
+    tree.pointer_down();
+    tree.pointer_moved(130.0, 50.0);
+    assert_eq!(tree.take_messages(), [Sent::Click(101)]);
+    tree.show(row(vec![movable(&[0, 2, 3], 1)]).fill());
+    tree.pointer_up();
+    assert!(tree.take_messages().is_empty(), "and that is all");
+    assert_eq!(seen(&tree), [(0, 0.0, 1.0), (2, 80.0, 1.0), (3, 100.0, 1.0), (1, 40.0, 1.0)], "the last comes in from below the edge");
+    tree.frame(ms(516));
+    tree.frame(ms(600));
+    let on_the_way = seen(&tree);
+    assert!((41.0..79.0).contains(&on_the_way[1].1) && (81.0..99.0).contains(&on_the_way[2].1) && (0.1..0.9).contains(&on_the_way[3].2), "{on_the_way:?}");
+    (38..100).for_each(|i| _ = tree.frame(ms(i * 16)));
+    assert_eq!(seen(&tree), [(0, 0.0, 1.0), (2, 40.0, 1.0), (3, 80.0, 1.0)]);
+    // One that is added fades in where it is.
+    tree.show(row(vec![movable(&[0, 5, 2, 3], 2)]).fill());
+    assert_eq!(seen(&tree), [(0, 0.0, 1.0), (5, 40.0, 0.0), (2, 40.0, 1.0)]);
 }
 
 #[test]

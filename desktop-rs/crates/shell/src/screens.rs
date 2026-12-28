@@ -2,6 +2,7 @@
 //! The pages in the middle of the window, and what the panel on the right holds. A list keeps its rows until its
 //! `version` changes, so every change of what a page shows needs a new one.
 
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -173,6 +174,13 @@ fn recents(recents: &Rc<[Rc<str>]>, version: u64, colors: &Colors) -> View<Messa
 }
 
 /// A list row with the 8 dp its list keeps free at both sides.
+/// Tells a row of a list from the others wherever it goes.
+pub(crate) fn key_of(what: impl Hash) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    what.hash(&mut hasher);
+    hasher.finish()
+}
+
 pub(crate) fn in_list(item: View<Message>) -> View<Message> {
     row(vec![item.weight(1.0)]).fill_width().padding(8.0, 0.0)
 }
@@ -321,10 +329,12 @@ pub fn queue(tracks: &Arc<[sources::Track]>, current: Option<usize>, version: u6
     let title = at(12.0, 8.0, 12.0, 8.0, text(np::NP_UP_NEXT, TITLE_MEDIUM, colors.on_surface));
     let item = move |i: usize| {
         let track = &tracks[i];
+        // A song can be in the queue more than once.
+        let key = key_of((&track.id, tracks[..i].iter().filter(|other| other.id == track.id).count()));
         let mut trailing: Vec<_> = (current == Some(i)).then(|| icon(icons::GRAPHIC_EQ, 24.0, colors.accent)).into_iter().collect();
         trailing.push(IconButton::new(icons::CLOSE, np::NP_REMOVE, colors.on_surface, Message::RemoveFromQueue(i)).size(36.0, 18.0).bare().view());
         trailing.push(drag_handle(0..count, &colors, |from, to| Message::MoveInQueue { from, to }, Message::QueueMoved));
-        media_row(track.title.as_str().into(), Some(track.artist_names().into()), cover(&track.artwork_url), None, trailing, &colors, Message::SkipTo(i))
+        media_row(track.title.as_str().into(), Some(track.artist_names().into()), cover(&track.artwork_url), None, trailing, &colors, Message::SkipTo(i)).key(key)
     };
     let lazy = Lazy { version, gap: 0.0, end: 16.0, bar: Some(0.0), count: Rc::new(move |_| count), row: Rc::new(move |_, i| item(i)) };
     column(vec![title, View::new(Kind::Lazy(lazy)).fill()])

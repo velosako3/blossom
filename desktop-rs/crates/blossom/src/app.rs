@@ -82,6 +82,14 @@ pub enum Event {
     Sync(sync::News),
     /// A media key or the system's player controls.
     Media(Request),
+    /// A screen reader. The window deals with it.
+    Access(accesskit_winit::WindowEvent),
+}
+
+impl From<accesskit_winit::Event> for Event {
+    fn from(event: accesskit_winit::Event) -> Self {
+        Self::Access(event.window_event)
+    }
 }
 
 /// Something only the window can do.
@@ -502,6 +510,7 @@ impl App {
             }
             Event::Player => self.player_changed(),
             Event::Media(request) => self.asked_by_system(request),
+            Event::Access(_) => {}
             Event::Lyrics(id, found) => self.lyrics_found(&id, found),
             Event::Network(online) => self.network_changed(online),
             Event::Local => self.local_changed(),

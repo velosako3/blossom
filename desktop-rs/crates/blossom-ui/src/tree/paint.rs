@@ -66,7 +66,7 @@ impl<M: Clone> Tree<M> {
             return;
         }
         canvas.save();
-        canvas.translate((element.rect.left, element.rect.top + self.shift(element)));
+        canvas.translate((element.rect.left + self.swiped(element.id), element.rect.top + self.shift(element)));
         let scale = self.press_scale(element.id) * size;
         if scale != 1.0 {
             // One matrix, put together like Compose's: with a different order of additions, letters land a fraction of a
@@ -221,6 +221,9 @@ impl<M: Clone> Tree<M> {
                 canvas.save();
                 let side = self.theme.px(SIDE_ROOM);
                 canvas.clip_rect(bounds.with_outset((side, 0.0)), None, true);
+                for ghost in self.ghosts.iter().filter(|ghost| ghost.within == element.id) {
+                    self.draw_element(canvas, &ghost.element, place, scene);
+                }
                 // A row that is carried goes over the others.
                 let carried = self.carry.as_ref().map(|carry| carry.row_id);
                 for row in self.children(element).filter(|row| Some(row.id) != carried).chain(self.children(element).filter(|row| Some(row.id) == carried)) {

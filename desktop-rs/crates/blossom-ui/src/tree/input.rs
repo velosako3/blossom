@@ -41,7 +41,7 @@ const LONGEST: f32 = 100.0;
 /// A mouse has to move this many dp for a press to become a drag.
 const SLOP: f32 = 0.125;
 /// How far an arrow key moves a slider.
-const STEP: f32 = 0.05;
+pub(super) const STEP: f32 = 0.05;
 
 /// The rest of what the wheel asked for, on its way.
 #[derive(Default)]
@@ -63,9 +63,14 @@ struct Hit {
     /// What scrolls there, outermost first.
     lists: Vec<Id>,
     strips: Vec<Id>,
+    /// The row that can be pushed away.
+    swipes: Option<Id>,
     /// A press moves the window.
     moves_window: bool,
 }
+
+/// Something Tab stops at: a control, or a part of a widget.
+type Stop = (Id, Option<usize>);
 
 impl<M: Clone> Element<M> {
     /// Takes presses, also while disabled, so that they don't fall through to what is behind.
@@ -89,6 +94,9 @@ impl<M: Clone> Tree<M> {
         }
         if self.selecting.is_some() {
             return self.select_to(Point::new(x, y));
+        }
+        if self.swipe_to(x) {
+            return self.hover();
         }
         self.hover();
         if let Some(pressed) = self.pressed.filter(|id| !self.contains(*id, Point::new(x, y))) {
@@ -132,6 +140,10 @@ impl<M: Clone> Tree<M> {
             return;
         }
         let at = place.local(point);
+        if let Some(row) = hit.swipes.filter(|_| !element.is_handle()) {
+            self.begin_swipe(row, point);
+        }
+        let Some((element, _)) = self.find(control) else { return };
         if let Kind::Slider(_) = element.view.kind {
             self.drag = Some(Drag { id: control, from: point, moving: false });
         } else if element.is_handle() {
@@ -155,14 +167,25 @@ impl<M: Clone> Tree<M> {
 
     /// Gives the keyboard to an element, or to none.
     pub(super) fn set_focus(&mut self, id: Option<Id>) {
-        if self.focused == id {
+        self.set_focus_on(id, None);
+    }
+
+    fn set_focus_on(&mut self, id: Option<Id>, part: Option<usize>) {
+        if (self.focused, self.focused_part) == (id, part) {
             return;
         }
-        if let Some(Kind::Input(input)) = self.focused.and_then(|old| self.find(old)).map(|(element, _)| &element.view.kind) {
-            let message = input.on_blur.clone();
-            self.messages.extend(message);
+        match self.focused.and_then(|old| self.find(old)).map(|(element, _)| &element.view.kind) {
+            Some(Kind::Input(input)) if self.focused != id => {
+                let message = input.on_blur.clone();
+                self.messages.extend(message);
+            }
+            Some(Kind::Widget(widget)) if self.focused != id => widget.borrow_mut().focus(None),
+            _ => {}
         }
-        self.focused = id;
+        if let Some((widget, _)) = id.and_then(|id| self.widget(id)) {
+            widget.borrow_mut().focus(part);
+        }
+        (self.focused, self.focused_part) = (id, part);
         self.focused_by_key = false;
         self.dirty = true;
     }
@@ -184,7 +207,7 @@ impl<M: Clone> Tree<M> {
     }
 
     /// What has the keyboard to itself, with the place of its parent.
-    fn modal(&self) -> Option<(&Element<M>, Place)> {
+    pub(super) fn modal(&self) -> Option<(&Element<M>, Place)> {
         fn last<M>(element: &Element<M>) -> Option<&Element<M>> {
             element.children.iter().rev().find_map(last).or_else(|| Some(element).filter(|element| element.view.modal))
         }
@@ -199,6 +222,9 @@ impl<M: Clone> Tree<M> {
         }
         if self.bar.take().is_some() {
             self.dirty = true;
+            return self.hover();
+        }
+        if self.end_swipe() {
             return self.hover();
         }
         if let Some(drag) = self.drag.take() {
@@ -228,6 +254,7 @@ impl<M: Clone> Tree<M> {
         self.bar = None;
         self.selecting = None;
         self.put_down();
+        self.end_swipe();
         if let Some(drag) = self.drag.take().filter(|drag| drag.moving) {
             self.slider_done(drag.id);
         }
@@ -248,10 +275,7 @@ impl<M: Clone> Tree<M> {
         match (&element.view.kind, key) {
             (Kind::Slider(slider), Key::Left | Key::Down | Key::Right | Key::Up) => {
                 let step = slider.step().unwrap_or(STEP);
-                let step = if matches!(key, Key::Right | Key::Up) { step } else { -step };
-                let message = (slider.on_change)((slider.value + step).clamp(0.0, 1.0));
-                self.messages.push(message);
-                self.slider_done(id);
+                self.set_slider(id, slider.value + if matches!(key, Key::Right | Key::Up) { step } else { -step });
                 true
             }
             (Kind::Input(input), Key::Enter) => {
@@ -259,7 +283,7 @@ impl<M: Clone> Tree<M> {
                 self.messages.extend(message);
                 true
             }
-            (_, Key::Enter | Key::Space) if element.view.on_click.is_some() => {
+            (_, Key::Enter | Key::Space) if element.view.on_click.is_some() || self.focused_part.is_some() => {
                 self.pressed_by_key.get_or_insert((id, key));
                 self.dirty = true;
                 true
@@ -277,7 +301,10 @@ impl<M: Clone> Tree<M> {
     /// True if a control used the key.
     pub fn key_up(&mut self, key: Key) -> bool {
         let Some((id, _)) = self.pressed_by_key.take_if(|(_, held)| *held == key) else { return false };
-        self.click(id);
+        match self.focused_part.filter(|_| self.focused == Some(id)) {
+            Some(part) => self.activate(id, part),
+            None => self.click(id),
+        }
         self.dirty = true;
         true
     }
@@ -414,6 +441,20 @@ impl<M: Clone> Tree<M> {
         self.list(id).is_some_and(|list| !list.at_end)
     }
 
+    /// Presses a part of a widget without the pointer.
+    pub(super) fn activate(&mut self, id: Id, part: usize) {
+        let message = self.widget(id).and_then(|(widget, _)| widget.borrow_mut().activate(part));
+        self.messages.extend(message);
+        self.dirty = true;
+    }
+
+    pub(super) fn set_slider(&mut self, id: Id, value: f32) {
+        let Some(Kind::Slider(slider)) = self.find(id).map(|(element, _)| &element.view.kind) else { return };
+        let message = (slider.on_change)(value.clamp(0.0, 1.0));
+        self.messages.push(message);
+        self.slider_done(id);
+    }
+
     fn click(&mut self, id: Id) {
         if let Some(Kind::Widget(widget)) = self.find(id).map(|(element, _)| &element.view.kind) {
             let message = widget.borrow_mut().release();
@@ -438,30 +479,126 @@ impl<M: Clone> Tree<M> {
         }
     }
 
-    fn move_focus(&mut self, forward: bool) -> bool {
+    /// What Tab goes through, in order.
+    fn stops(&self) -> Vec<Stop> {
         let mut order = Vec::new();
         let mut seen = |element: &Element<M>, _: Place| {
-            if element.is_control() && !element.is_handle() && !matches!(element.view.kind, Kind::Widget(_)) && element.view.enabled {
-                order.push(element.id);
+            if let Kind::Widget(widget) = &element.view.kind {
+                order.extend(widget.borrow().parts().iter().filter(|part| part.can_press).map(|part| (element.id, Some(part.index))));
+            } else if element.is_control() && !element.is_handle() && element.view.enabled {
+                order.push((element.id, None));
             }
         };
         match self.modal() {
             Some((modal, place)) => self.visit_from(modal, place, &mut seen),
             None => self.visit(&mut seen),
         }
+        order
+    }
+
+    fn move_focus(&mut self, forward: bool) -> bool {
+        let order = self.stops();
         let count = order.len();
         if count == 0 {
             return false;
         }
-        let at = self.focused.and_then(|id| order.iter().position(|other| *other == id));
-        self.set_focus(Some(match (at, forward) {
-            (Some(at), true) => order[(at + 1) % count],
-            (Some(at), false) => order[(at + count - 1) % count],
-            (None, true) => order[0],
-            (None, false) => order[count - 1],
-        }));
-        self.focused_by_key = true;
+        let now = self.focused.map(|id| (id, self.focused_part));
+        let at = now.and_then(|now| order.iter().position(|other| *other == now));
+        let next = order[match (at, forward) {
+            (Some(at), true) => (at + 1) % count,
+            (Some(at), false) => (at + count - 1) % count,
+            (None, true) => 0,
+            (None, false) => count - 1,
+        }];
+        let (id, part) = at.and_then(|_| self.further_in_list(now?, next, forward)).unwrap_or(next);
+        self.focus_with_key(id, part);
         true
+    }
+
+    /// The next stop in the same list, should it be one that is out of view: the list scrolls to it.
+    fn further_in_list(&mut self, now: Stop, next: Stop, forward: bool) -> Option<Stop> {
+        let around = |tree: &Self, id| tree.scrolled_around(id).into_iter().map(|(list, _)| list).filter(|list| tree.list(*list).is_some()).collect::<Vec<_>>();
+        let list = around(self, now.0).pop()?;
+        if around(self, next.0).contains(&list) && self.focused != Some(next.0) {
+            let order = self.stops();
+            let place = |stop| order.iter().position(|other| *other == stop);
+            if (place(next) > place(now)) == forward {
+                return None;
+            }
+        }
+        // Every turn moves half a view, and there may be long stretches with nothing to press.
+        for _ in 0..100 {
+            let (can, height) = self.list(list).map(|list| (if forward { !list.at_end } else { list.first > 0 || list.offset > 0 }, list.size.1))?;
+            if !can {
+                return None;
+            }
+            self.scroll(list, if forward { height / 2.0 } else { -height / 2.0 });
+            let inside: Vec<Stop> = self.stops().into_iter().filter(|stop| around(self, stop.0).contains(&list)).collect();
+            let found = match (inside.iter().position(|stop| *stop == now), forward) {
+                (Some(at), true) => inside.get(at + 1),
+                (Some(at), false) => at.checked_sub(1).map(|at| &inside[at]),
+                (None, true) => inside.first(),
+                (None, false) => inside.last(),
+            };
+            if let Some(found) = found {
+                return Some(*found);
+            }
+        }
+        None
+    }
+
+    /// Gives the keyboard to something and makes sure that it can be seen.
+    pub(super) fn focus_with_key(&mut self, id: Id, part: Option<usize>) {
+        self.set_focus_on(Some(id), part);
+        self.focused_by_key = true;
+        self.dirty = true;
+        self.bring_into_view(id);
+    }
+
+    /// The lists and strips an element is in with what they leave to it of the window, outermost first.
+    fn scrolled_around(&self, id: Id) -> Vec<(Id, Rect)> {
+        let mut way = Vec::new();
+        if let Some(root) = &self.root {
+            self.way_to(root, Place::default(), id, &mut way);
+        }
+        way
+    }
+
+    fn way_to(&self, element: &Element<M>, parent: Place, id: Id, way: &mut Vec<(Id, Rect)>) -> bool {
+        if element.id == id {
+            return true;
+        }
+        let place = self.place(element, parent);
+        let before = way.len();
+        let size = (element.rect.width() * place.scale, element.rect.height() * place.scale);
+        match &element.view.kind {
+            // The space after the last row is what something else covers, such as the player bar.
+            Kind::Lazy(lazy) => way.push((element.id, Rect::from_xywh(place.x, place.y, size.0, size.1 - (lazy.end * self.theme.scale).min(size.1 / 2.0)))),
+            Kind::Strip { .. } => way.push((element.id, Rect::from_xywh(place.x, place.y, size.0, size.1))),
+            _ => {}
+        }
+        let inside = self.inside(element, place);
+        let found = self.children(element).any(|child| self.way_to(child, inside, id, way));
+        if !found {
+            way.truncate(before);
+        }
+        found
+    }
+
+    /// Scrolls what the element is in as little as needed to see all of it.
+    pub(super) fn bring_into_view(&mut self, id: Id) {
+        for (around, view) in self.scrolled_around(id).into_iter().rev() {
+            let Some((element, place)) = self.find(id) else { return };
+            let is_list = self.list(around).is_some();
+            let (from, to, start, end) = match is_list {
+                true => (place.y, place.y + element.rect.height(), view.top, view.bottom),
+                false => (place.x, place.x + element.rect.width(), view.left, view.right),
+            };
+            let by = if from < start { from - start } else { (to - end).min(from - start).max(0.0) };
+            if by != 0.0 {
+                self.scroll(around, by);
+            }
+        }
     }
 
     fn widget(&self, id: Id) -> Option<(&SharedWidget<M>, Rect)> {
@@ -495,7 +632,7 @@ impl<M: Clone> Tree<M> {
     }
 
     fn hit(&self, point: Point) -> Hit {
-        let mut hit = Hit { over: Vec::new(), control: None, lists: Vec::new(), strips: Vec::new(), moves_window: false };
+        let mut hit = Hit { over: Vec::new(), control: None, lists: Vec::new(), strips: Vec::new(), swipes: None, moves_window: false };
         if let Some(root) = &self.root {
             self.hit_from(root, Place::default(), point, &mut hit);
         }
@@ -513,6 +650,9 @@ impl<M: Clone> Tree<M> {
         }
         let before = hit.over.len();
         let taker = inside && (element.is_control() || (look.ripple.is_some() || look.fill.is_some_and(|fill| fill.hover != fill.rest)));
+        if inside && element.view.more.as_ref().is_some_and(|more| more.on_swipe.is_some()) {
+            hit.swipes = Some(element.id);
+        }
         if taker {
             hit.over.push(element.id);
         }

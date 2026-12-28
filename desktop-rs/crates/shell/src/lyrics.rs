@@ -13,7 +13,7 @@ use blossom_lyrics::LyricLine;
 use blossom_ui::background::premul_gradient;
 use blossom_ui::motion::{Animated, Easing, Spec};
 use blossom_ui::text::{Fonts, TITLE_MEDIUM};
-use blossom_ui::view::{Stage, Widget};
+use blossom_ui::view::{Part, Stage, Widget};
 use skia_safe::canvas::SaveLayerRec;
 use skia_safe::gradient::shaders;
 use skia_safe::{BlendMode, Canvas, Color4f, Contains, Paint, Point, RRect, Rect};
@@ -76,6 +76,8 @@ pub struct LyricsPanel {
     skeleton_since: Option<i64>,
     pointer: Option<Point>,
     pressed: Option<usize>,
+    /// The row that has the keyboard.
+    chosen: Option<usize>,
     /// Pixels per dp, and the panel's size in pixels.
     scale: f32,
     size: (f32, f32),
@@ -89,6 +91,14 @@ enum State {
 }
 
 /// The lines, and where the view is on them.
+/// The rows that the pointer is over, that have the keyboard, and that are pressed.
+#[derive(Clone, Copy)]
+struct Touched {
+    pointed: Option<usize>,
+    chosen: Option<usize>,
+    pressed: Option<usize>,
+}
+
 struct List {
     rows: Vec<Row>,
     synced: bool,
@@ -118,6 +128,7 @@ impl LyricsPanel {
             skeleton_since: None,
             pointer: None,
             pressed: None,
+            chosen: None,
             scale: 0.0,
             size: (0.0, 0.0),
             message: None,
@@ -127,7 +138,7 @@ impl LyricsPanel {
     /// What there is now, for the same song.
     pub fn show(&mut self, lyrics: Lyrics) {
         self.lyrics = State::new(lyrics);
-        self.pressed = None;
+        (self.pressed, self.chosen) = (None, None);
     }
 
     fn px(&self, dp: f32) -> f32 {
@@ -205,7 +216,7 @@ impl List {
     }
 
     /// Moves on to the frame at `now`, where the song is at `at`. True while something moves.
-    fn frame(&mut self, stage: &Stage, at: i64, padding: (f32, f32), pointed: Option<usize>, pressed: Option<usize>) -> bool {
+    fn frame(&mut self, stage: &Stage, at: i64, padding: (f32, f32), touched: Touched) -> bool {
         let Stage { now, size, theme, fonts } = *stage;
         let mut moves = false;
         for (i, _) in &self.shown {
@@ -233,7 +244,10 @@ impl List {
             focus,
             active: false,
             pointed: false,
+            chosen: false,
             pressed: false,
+            now,
+            ink: theme.colors.on_surface,
             blurs: glass,
             glows: glass && !theme.reduce_motion,
             still: theme.reduce_motion,
@@ -242,8 +256,9 @@ impl List {
         let width = size.0 - 2.0 * px(GUTTER - GLOW_ROOM, theme.scale);
         let mut heights = |rows: &mut Vec<Row>, i: usize| {
             moment.active = active.contains(&i);
-            moment.pointed = pointed == Some(i);
-            moment.pressed = pressed == Some(i);
+            moment.pointed = touched.pointed == Some(i);
+            moment.chosen = touched.chosen == Some(i);
+            moment.pressed = touched.pressed == Some(i);
             rows[i].aim(i, &moment, width, theme.scale, fonts);
             rows[i].height()
         };
@@ -323,7 +338,7 @@ impl Widget<Message> for LyricsPanel {
             }
         }
         let at = self.clock.frame(stage.now as f64 / 1e6, self.reading);
-        let (padding, pointed, pressed) = (self.padding(), self.over(), self.pressed);
+        let (padding, touched) = (self.padding(), Touched { pointed: self.over(), chosen: self.chosen, pressed: self.pressed });
         match &mut self.lyrics {
             State::Looking => {
                 self.skeleton_since.get_or_insert(stage.now);
@@ -334,7 +349,7 @@ impl Widget<Message> for LyricsPanel {
                 self.message.get_or_insert_with(|| quiet(stage.fonts));
                 false
             }
-            State::Found(list) => list.frame(stage, at, padding, pointed, pressed) || (self.reading.playing && list.synced),
+            State::Found(list) => list.frame(stage, at, padding, touched) || (self.reading.playing && list.synced),
         }
     }
 
@@ -358,12 +373,53 @@ impl Widget<Message> for LyricsPanel {
 
     fn press(&mut self) {
         self.pressed = self.over();
+        let left = self.px(GUTTER - GLOW_ROOM);
+        if let (Some(i), Some(point), State::Found(list)) = (self.pressed, self.pointer, &mut self.lyrics)
+            && let Some((_, top)) = list.shown.iter().find(|(shown, _)| *shown == i)
+        {
+            let area = list.rows[i].area().with_offset((left, *top));
+            list.rows[i].press(Some(point - Point::new(area.left, area.top)));
+        }
     }
 
     fn release(&mut self) -> Option<Message> {
         let pressed = self.pressed.take()?;
         let State::Found(list) = &self.lyrics else { return None };
         (self.over() == Some(pressed)).then(|| Message::SeekTo(list.rows[pressed].line().time))
+    }
+
+    fn parts(&self) -> Vec<Part> {
+        let list = match &self.lyrics {
+            State::Found(list) => list,
+            State::Looking => return Vec::new(),
+            State::None => return vec![Part { index: 0, area: Rect::from_size(self.size), name: strings::NO_LYRICS_FOR_TRACK.into(), can_press: false }],
+        };
+        let left = self.px(GUTTER - GLOW_ROOM);
+        let part = |(i, top): &(usize, f32)| {
+            let row = &list.rows[*i];
+            let area = if list.synced { row.area() } else { Rect::from_wh(self.size.0 - 2.0 * left, row.height()) };
+            let name = if row.line().is_gap() { strings::INSTRUMENTAL } else { &row.line().text };
+            (!area.is_empty()).then(|| Part { index: *i, area: area.with_offset((left, *top)), name: name.into(), can_press: list.synced })
+        };
+        list.shown.iter().filter_map(part).collect()
+    }
+
+    fn focus(&mut self, part: Option<usize>) {
+        self.chosen = part;
+        let (height, fade) = (self.size.1, (FADE * self.scale).ceil());
+        let Some(part) = self.parts().into_iter().find(|other| Some(other.index) == part) else { return };
+        // As much as needed to have all of it between the edges, which fade.
+        let below = (part.area.bottom - (height - fade)).max(0.0).min((part.area.top - fade).max(0.0));
+        let by = if part.area.top < fade { part.area.top - fade } else { below };
+        if by != 0.0 && self.can_scroll(by < 0.0) {
+            self.scroll(by);
+        }
+    }
+
+    fn activate(&mut self, part: usize) -> Option<Message> {
+        let State::Found(list) = &mut self.lyrics else { return None };
+        list.rows.get_mut(part).filter(|_| list.synced)?.press(None);
+        Some(Message::SeekTo(list.rows[part].line().time))
     }
 
     fn can_scroll(&self, up: bool) -> bool {
@@ -451,6 +507,23 @@ mod tests {
         let mut plain = panel(&[0, 0, 0], 0);
         show(&mut plain, 0, 3);
         assert_eq!(click(&mut plain, 60.0), None, "it has no times");
+    }
+
+    #[test]
+    fn lines_can_be_reached_without_the_pointer() {
+        let times: Vec<i64> = (0..30).map(|i| i * 1_000 + 1_000).collect();
+        let mut lyrics = panel(&times, 0);
+        show(&mut lyrics, 0, 3);
+        for i in 0..30 {
+            let part = lyrics.parts().into_iter().find(|part| part.index == i).unwrap_or_else(|| panic!("line {i} is out of reach"));
+            assert_eq!((&*part.name, part.can_press), (&*format!("line {i}"), true));
+            lyrics.focus(Some(i));
+            show(&mut lyrics, 3 + i as i64, 1);
+            let part = lyrics.parts().into_iter().find(|part| part.index == i).unwrap();
+            assert!(part.area.top >= 0.0 && part.area.bottom <= SIZE.1, "{part:?}");
+            assert_eq!(lyrics.activate(i), Some(Message::SeekTo(times[i])));
+        }
+        assert!(LyricsPanel::new(Lyrics::None, lyrics.reading).parts().iter().all(|part| !part.can_press));
     }
 
     #[test]

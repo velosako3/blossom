@@ -34,7 +34,7 @@ struct Press {
 }
 
 #[derive(Debug)]
-pub(super) struct Ripple {
+pub struct Ripple {
     layer: Animated<f32>,
     /// The one that came last counts.
     touches: Vec<Touch>,
@@ -49,11 +49,12 @@ impl Default for Ripple {
 }
 
 impl Ripple {
+    /// A press began at this point, or with a key.
     pub fn press(&mut self, from: Option<Point>) {
         self.presses.push(Press { from, began: None, released: false, fades: None });
     }
 
-    pub fn is_held(&self) -> bool {
+    pub(super) fn is_held(&self) -> bool {
         self.presses.iter().any(|press| !press.released)
     }
 
@@ -95,8 +96,13 @@ impl Ripple {
         self.layer.running() || self.presses.iter().any(growing)
     }
 
+    /// Whether there is anything to draw.
+    pub fn shows(&self) -> bool {
+        self.layer.value() > 0.0 || !self.presses.is_empty()
+    }
+
     pub fn draw(&self, canvas: &Canvas, bounds: Rect, color: Rgba, scale: f32) {
-        if self.layer.value() <= 0.0 && self.presses.is_empty() {
+        if !self.shows() {
             return;
         }
         let mut paint = Paint::default();

@@ -2,6 +2,7 @@
 //! Lays a [`View`] out, draws it and answers the pointer and the keyboard. Between rebuilds it keeps what belongs to
 //! an element and not to the app: what is hovered, pressed or focused, running animations, scroll positions.
 
+mod access;
 mod bars;
 mod carry;
 mod edit;
@@ -10,6 +11,7 @@ mod layout;
 mod marquee;
 mod paint;
 mod ripple;
+mod swipe;
 #[cfg(test)]
 mod tests;
 
@@ -28,6 +30,7 @@ use crate::view::{Fill, How, Kind, Stage, View};
 pub use edit::Edit;
 pub use input::{Key, Wheel};
 pub(crate) use layout::MANY;
+pub use ripple::Ripple;
 
 /// Which element this is, from its place in the tree and the keys along the way.
 pub type Id = u64;
@@ -80,6 +83,7 @@ struct State<M> {
     appear: Option<Animated<f32>>,
     /// How far a row still is from its place, in pixels down.
     slide: Option<Animated<f32>>,
+    swiped: Option<swipe::Swiped>,
     /// The first frame of something that turns without end.
     since: Option<i64>,
     ripple: Option<ripple::Ripple>,
@@ -88,7 +92,7 @@ struct State<M> {
 
 impl<M> Default for State<M> {
     fn default() -> Self {
-        Self { press: None, fill: None, thumb: None, switch: None, list: None, strip: None, typed: None, appear: None, slide: None, since: None, ripple: None, marquee: None }
+        Self { press: None, fill: None, thumb: None, switch: None, list: None, strip: None, typed: None, appear: None, slide: None, swiped: None, since: None, ripple: None, marquee: None }
     }
 }
 
@@ -167,6 +171,7 @@ pub struct Tree<M> {
     drag: Option<Drag>,
     bar: Option<bars::Held>,
     carry: Option<carry::Carry<M>>,
+    swipe: Option<swipe::Swipe>,
     /// The first frame of the press.
     pressed_since: Option<i64>,
     /// The text a selection is being dragged in.
@@ -174,6 +179,8 @@ pub struct Tree<M> {
     focused: Option<Id>,
     /// Ripples show only the focus that came from Tab.
     focused_by_key: bool,
+    /// Which part of a focused widget has the keyboard.
+    focused_part: Option<usize>,
     /// Whether the window has the keyboard.
     active: bool,
     /// The list whose row is being laid out.
@@ -184,6 +191,7 @@ pub struct Tree<M> {
     widgets: bool,
     wheel: input::WheelMotion,
     messages: Vec<M>,
+    told: Option<access::Told>,
     /// Something looks different from the last frame drawn.
     dirty: bool,
 }
@@ -212,16 +220,19 @@ impl<M: Clone> Tree<M> {
             drag: None,
             bar: None,
             carry: None,
+            swipe: None,
             pressed_since: None,
             selecting: None,
             focused: None,
             focused_by_key: false,
+            focused_part: None,
             active: true,
             row_of: None,
             now: 0,
             widgets: false,
             wheel: input::WheelMotion::default(),
             messages: Vec::new(),
+            told: None,
             dirty: true,
         }
     }
@@ -319,6 +330,7 @@ impl<M: Clone> Tree<M> {
         self.pressed_by_key = self.pressed_by_key.filter(|(id, _)| alive.contains(id));
         self.focused = self.focused.filter(|id| alive.contains(id));
         self.drag = self.drag.take().filter(|drag| alive.contains(&drag.id));
+        self.swipe = self.swipe.take().filter(|swipe| alive.contains(&swipe.id));
         self.alive = alive;
     }
 
@@ -351,7 +363,7 @@ impl<M: Clone> Tree<M> {
         let scale = self.press_scale(element.id);
         let (cx, cy) = (element.rect.width() / 2.0, element.rect.height() / 2.0);
         Place {
-            x: parent.x + parent.scale * (element.rect.left + cx * (1.0 - scale)),
+            x: parent.x + parent.scale * (element.rect.left + self.swiped(element.id) + cx * (1.0 - scale)),
             y: parent.y + parent.scale * (element.rect.top + self.shift(element) + cy * (1.0 - scale)),
             scale: parent.scale * scale,
         }
@@ -447,6 +459,7 @@ impl<M: Clone> Tree<M> {
         self.now = now;
         let scrolling = self.step_wheel(now);
         let blinking = self.blink(now);
+        self.step_swiped(now);
         let Some(root) = self.root.take() else { return false };
         let mut moving = false;
         for state in self.states.values_mut() {
@@ -600,6 +613,7 @@ impl<M> State<M> {
             || self.switch.as_ref().is_some_and(|parts| parts.iter().any(Animated::running))
             || self.appear.as_ref().is_some_and(Animated::running)
             || self.slide.as_ref().is_some_and(Animated::running)
+            || self.swiped.as_ref().is_some_and(|swiped| swiped.offset.running())
             || self.since.is_some()
             || self.ripple.as_ref().is_some_and(ripple::Ripple::running)
             || self.marquee.is_some_and(|marquee| marquee.running)

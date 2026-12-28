@@ -176,7 +176,20 @@ mod tests {
         assert_eq!((letters.width, letters.height), (label.width, label.height));
         let mut paint = Paint::default();
         paint.set_anti_alias(true).set_color(color.skia());
-        assert!(pixels(|c| label.draw(c, 10.0, 10.0)) == pixels(|c| { c.translate((10.0, 10.0)); letters.draw(c, &paint); }));
+        let drawn = pixels(|c| { c.translate((10.0, 10.0)); letters.draw(c, &paint); });
+        // Line by line: the baselines are put right by up to a pixel, see `glyphs`, and how much depends on the font.
+        for line in &letters.lines {
+            let (top, bottom) = (line.top as usize + 12, line.bottom as usize + 8);
+            let off = |down: f32| {
+                let whole = pixels(|c| label.draw(c, 10.0, 10.0 + down));
+                let row = 420 * 4;
+                let rows = (top..bottom).filter(|y| whole[y * row..][..row] != drawn[y * row..][..row]).collect::<Vec<_>>();
+                let most = whole[top * row..bottom * row].iter().zip(&drawn[top * row..bottom * row]).map(|(a, b)| a.abs_diff(*b)).max();
+                (rows, most)
+            };
+            let off = [0.0, 1.0].map(off);
+            assert!(off.iter().any(|(rows, _)| rows.is_empty()), "{line:?} differs in these rows, by at most this: {off:?}");
+        }
     }
 
     #[test]

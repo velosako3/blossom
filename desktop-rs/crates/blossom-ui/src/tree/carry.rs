@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use super::input::find_view;
-use super::{Id, PLACEMENT, Tree, child_id};
+use super::{Id, PLACEMENT, Tree};
 use crate::motion::{Animated, NANOS_PER_MS};
 use crate::view::Kind;
 
@@ -29,7 +29,7 @@ pub(super) struct Carry<M> {
 }
 
 impl<M: Clone> Tree<M> {
-    /// Takes the row whose handle this is.
+    /// Takes the row whose handle this is. The rows need keys.
     pub(super) fn pick_up(&mut self, handle: Id) -> bool {
         let Some(point) = self.pointer else { return false };
         let within = |(id, state): (&Id, &super::State<M>)| {
@@ -56,7 +56,7 @@ impl<M: Clone> Tree<M> {
     }
 
     /// Lets a row slide to its place from this far below it.
-    fn slide_from(&mut self, id: Id, pixels: f32) {
+    pub(super) fn slide_from(&mut self, id: Id, pixels: f32) {
         let slide = self.states.entry(id).or_default().slide.insert(Animated::new(pixels));
         slide.animate_to(0.0, PLACEMENT.or_snap(self.theme.reduce_motion));
     }
@@ -75,19 +75,11 @@ impl<M: Clone> Tree<M> {
             carry.rows.contains(n) && (**n > from && middle > other || **n < from && middle < other)
         };
         let to = list.rows.iter().filter(passed).map(|(n, _)| *n).max_by_key(|n| n.abs_diff(from)).filter(|_| !carry.moved);
-        let (list, gap) = (carry.list, list.rows.values().zip(list.rows.values().skip(1)).next().map_or(0.0, |(a, b)| b.rect.top - a.rect.bottom));
-        if let Some(to) = to {
-            // The rows between move over by one; each goes on from where it is seen now.
-            let step = if to > from { height + gap } else { -height - gap };
-            let others: Vec<(usize, usize)> = if to > from { (from + 1..=to).map(|n| (n, n - 1)).collect() } else { (to..from).map(|n| (n, n + 1)).collect() };
-            let id = |n| child_id(list, None, n);
-            let seen: Vec<(Id, f32)> = others.iter().map(|(old, new)| (id(*new), step + self.states.get(&id(*old)).and_then(|s| s.slide.as_ref()).map_or(0.0, |s| s.value()))).collect();
-            seen.into_iter().for_each(|(id, pixels)| self.slide_from(id, pixels));
-        }
         let Some(carry) = &mut self.carry else { return };
         carry.top = top;
         if let Some(to) = to {
-            (carry.row, carry.row_id, carry.moved) = (to, child_id(list, None, to), true);
+            // The others slide once the app shows the new order.
+            (carry.row, carry.moved) = (to, true);
             self.messages.push((carry.on_move)(from, to));
         }
         self.dirty = true;

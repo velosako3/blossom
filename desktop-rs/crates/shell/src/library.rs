@@ -18,7 +18,7 @@ use blossom_ui::theme::{Colors, RADIUS_FULL, RADIUS_SMALL};
 use blossom_ui::view::{Align, Fill, Input, Kind, Lazy, Overlay, Role, View, artwork, column, icon, lines, row, text};
 
 use crate::model::{Arrange, Destination, Here, Library, Message, Naming, OwnPlaylist, Segment, Sheet};
-use crate::screens::{at, cover, fill, in_list, list, top_bar};
+use crate::screens::{at, cover, fill, in_list, key_of, list, top_bar};
 use crate::shell::BAR_SPACE;
 use crate::strings::{app, library as l};
 
@@ -449,7 +449,8 @@ fn entry_row(page: &OwnPlaylist, here: &Here, i: usize, colors: &Colors) -> View
     let item = list_entry(title.as_str().into(), Some(subtitle.into()), Some(art), trailing, !available, colors);
     let item = item.on_click(Message::Entry(i)).on_hold(Message::SelectEntry(i)).on_delete(Message::RemoveEntry(i));
     let behind = if selected { colors.accent.with_alpha(0.18) } else { Rgba::TRANSPARENT };
-    in_list(row(vec![item.weight(1.0)]).clip(RADIUS_SMALL).background(Fill::solid(behind)))
+    let item = row(vec![item.weight(1.0)]).clip(RADIUS_SMALL).background(Fill::solid(behind)).on_swipe(Message::RemoveEntry(i));
+    in_list(item).key(key_of(&entry.id))
 }
 
 #[cfg(test)]

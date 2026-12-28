@@ -55,6 +55,15 @@ pub(super) struct Typed {
 }
 
 impl Typed {
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Where the selection was begun, and where the cursor is.
+    pub(super) fn ends(&self) -> (usize, usize) {
+        (self.anchor, self.cursor)
+    }
+
     fn selection(&self) -> std::ops::Range<usize> {
         self.cursor.min(self.anchor)..self.cursor.max(self.anchor)
     }

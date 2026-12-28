@@ -7,9 +7,11 @@
 use std::cell::RefCell;
 
 use blossom_lyrics::{LyricAlignment, LyricLine};
+use blossom_ui::color::Rgba;
 use blossom_ui::lettering::Lettering;
 use blossom_ui::motion::{Animated, Easing, Spec};
 use blossom_ui::text::{Fonts, HEADLINE_LARGE, HEADLINE_MEDIUM, LABEL_MEDIUM, Type};
+use blossom_ui::tree::Ripple;
 use skia_safe::canvas::SaveLayerRec;
 use skia_safe::{Canvas, Image, Paint, Point, RRect, Rect, TileMode, image_filters};
 
@@ -41,7 +43,6 @@ const GLOW: f32 = 0.62;
 /// The lane kept clear on the far side of a duet's line, in dp.
 const DUET_LANE: f32 = 44.0;
 const ROW_RADIUS: f32 = 10.0;
-const HOVER: f32 = 0.08;
 
 const GAP_HEIGHT: f32 = 56.0;
 const GAP_DOTS: usize = 3;
@@ -65,7 +66,12 @@ pub struct Moment {
     /// This row is being sung.
     pub active: bool,
     pub pointed: bool,
+    /// It has the keyboard.
+    pub chosen: bool,
     pub pressed: bool,
+    pub now: i64,
+    /// Of its ripple.
+    pub ink: Rgba,
     pub blurs: bool,
     pub glows: bool,
     /// Reduce motion.
@@ -104,6 +110,8 @@ struct Laid {
     at: i64,
     active: bool,
     values: Values,
+    ripple: Option<Ripple>,
+    ink: Rgba,
     picture: RefCell<Option<(Rest, Image)>>,
 }
 
@@ -124,28 +132,35 @@ struct Values {
     tail: Animated<f32>,
     /// How far the answering vocal or the break is open.
     open: Animated<f32>,
-    hover: Animated<f32>,
 }
 
 /// All that a picture of a row at rest depends on.
 #[derive(Clone, Copy, PartialEq)]
 struct Rest {
-    values: [f32; 7],
+    values: [f32; 6],
     /// Whether the lead and the answering vocal have been sung.
     sung: [bool; 2],
 }
 
 impl Values {
-    fn all(&mut self) -> [&mut Animated<f32>; 7] {
-        [&mut self.blur, &mut self.alpha, &mut self.size, &mut self.glow, &mut self.tail, &mut self.open, &mut self.hover]
+    fn all(&mut self) -> [&mut Animated<f32>; 6] {
+        [&mut self.blur, &mut self.alpha, &mut self.size, &mut self.glow, &mut self.tail, &mut self.open]
     }
 
     fn running(&self) -> bool {
-        [&self.blur, &self.alpha, &self.size, &self.glow, &self.tail, &self.open, &self.hover].iter().any(|value| value.running())
+        [&self.blur, &self.alpha, &self.size, &self.glow, &self.tail, &self.open].iter().any(|value| value.running())
     }
 
-    fn now(&self) -> [f32; 7] {
-        [&self.blur, &self.alpha, &self.size, &self.glow, &self.tail, &self.open, &self.hover].map(|value| value.value())
+    fn now(&self) -> [f32; 6] {
+        [&self.blur, &self.alpha, &self.size, &self.glow, &self.tail, &self.open].map(|value| value.value())
+    }
+}
+
+impl Laid {
+    fn draw_ripple(&self, canvas: &Canvas, bounds: Rect) {
+        if let Some(ripple) = &self.ripple {
+            ripple.draw(canvas, bounds, self.ink, self.scale);
+        }
     }
 }
 
@@ -172,6 +187,13 @@ impl Row {
         self.laid = None;
     }
 
+    /// A press began on it, at this point of its area.
+    pub fn press(&mut self, from: Option<Point>) {
+        if let Some(laid) = &mut self.laid {
+            laid.ripple.get_or_insert_default().press(from);
+        }
+    }
+
     pub fn scale(&self) -> f32 {
         self.laid.as_ref().map_or(1.0, |laid| laid.scale)
     }
@@ -191,7 +213,7 @@ impl Row {
 
     /// Whether anything in it moves with the song at `at`.
     pub fn moves(&self, at: i64) -> bool {
-        self.laid.as_ref().is_some_and(|laid| laid.values.running())
+        self.laid.as_ref().is_some_and(|laid| laid.values.running() || laid.ripple.as_ref().is_some_and(Ripple::running))
             || match self.kind {
                 Kind::Gap { until } => (self.line().time..until).contains(&at),
                 _ => self.lead.moves(at) || self.backing.as_ref().is_some_and(|backing| backing.moves(at)),
@@ -229,7 +251,6 @@ impl Row {
         };
         let open = if opens { 1.0 } else { 0.0 };
         let glow = if moment.active && moment.glows { GLOW } else { 0.0 };
-        let hover = if moment.pointed { HOVER } else { 0.0 };
 
         if self.laid.as_ref().is_none_or(|laid| (laid.width, laid.scale) != (width, scale)) {
             let values = Values {
@@ -239,7 +260,6 @@ impl Row {
                 glow: Animated::new(glow),
                 tail: Animated::new(tail),
                 open: Animated::new(open),
-                hover: Animated::new(hover),
             };
             self.laid = Some(self.lay_out(values, width, scale, fonts));
         }
@@ -251,7 +271,6 @@ impl Row {
         values.size.animate_to(size, Spec::Tween { ms: if moment.pressed { 120 } else { SETTLE_MS }, easing: LYRIC_EASING });
         values.glow.animate_to(glow, Spec::Tween { ms: 420, easing: Easing::FAST_OUT_SLOW_IN });
         values.tail.animate_to(tail, DEFAULT_SPRING);
-        values.hover.animate_to(hover, Spec::Tween { ms: 15, easing: Easing::Linear });
         let motion = match (kind_is_gap, opens) {
             (true, _) => Spec::Tween { ms: if opens { 400 } else { 350 }, easing: LYRIC_EASING },
             (false, _) if moment.still => Spec::Snap,
@@ -261,6 +280,10 @@ impl Row {
         };
         values.open.animate_to(open, motion);
         (laid.at, laid.active) = (moment.at, moment.active);
+        if moment.pointed || moment.chosen || laid.ripple.is_some() {
+            laid.ripple.get_or_insert_default().frame(moment.now, moment.pointed, moment.chosen, moment.pressed);
+            laid.ink = moment.ink;
+        }
 
         // The places of the letters are only needed once the words move.
         if self.lead.moves(moment.at)
@@ -287,7 +310,7 @@ impl Row {
         };
         let backing = self.backing.as_ref().map(|backing| Text::new(backing, backing_type(self.lead_type()), most, end, self.duet, scale, fonts, false));
         let left = if end { lane } else { 0.0 };
-        Laid { scale, width, left, inner, lead, backing, at: 0, active: false, values, picture: RefCell::new(None) }
+        Laid { scale, width, left, inner, lead, backing, at: 0, active: false, values, ripple: None, ink: Rgba::WHITE, picture: RefCell::new(None) }
     }
 
     /// In whole pixels.
@@ -339,7 +362,7 @@ impl Row {
             Kind::Blank => {}
             Kind::Heading => self.draw_heading(canvas, laid),
             Kind::Gap { until } => self.draw_gap(canvas, laid, until),
-            Kind::Sung if trails != 0.0 || self.moves(laid.at) => {
+            Kind::Sung if trails != 0.0 || self.moves(laid.at) || laid.ripple.as_ref().is_some_and(Ripple::shows) => {
                 canvas.translate((0.0, trails));
                 self.draw_sung(canvas, laid, scale);
             }
@@ -372,7 +395,7 @@ impl Row {
     }
 
     fn draw_sung(&self, canvas: &Canvas, laid: &Laid, scale: f32) {
-        let [blur, alpha, size, glow, tail, open, hover] = laid.values.now();
+        let [blur, alpha, size, glow, tail, open] = laid.values.now();
         let bounds = Rect::from_wh(laid.inner, self.height());
         let end = self.at_end();
         canvas.save();
@@ -410,9 +433,7 @@ impl Row {
                     });
                     canvas.restore();
                 }
-                if hover > 0.0 {
-                    canvas.draw_rect(bounds, &white(hover));
-                }
+                laid.draw_ripple(canvas, bounds);
                 canvas.restore();
             });
         });
@@ -420,7 +441,7 @@ impl Row {
     }
 
     fn draw_gap(&self, canvas: &Canvas, laid: &Laid, until: i64) {
-        let [blur, alpha, .., open, hover] = laid.values.now();
+        let [blur, alpha, .., open] = laid.values.now();
         let height = self.height();
         if height <= 0.0 {
             return;
@@ -452,9 +473,7 @@ impl Row {
                 }
             });
             canvas.restore();
-            if hover > 0.0 {
-                canvas.draw_rect(bounds, &white(hover));
-            }
+            laid.draw_ripple(canvas, bounds);
             canvas.restore();
         });
     }

@@ -8,6 +8,7 @@ publish.workspace = true
 description = "blossom for Windows and Linux"
 
 [dependencies]
+accesskit_winit = { version = "0.34.3", default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"] }
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 blossom-audio = { path = "../blossom-audio" }
 blossom-integrations = { path = "../integrations" }

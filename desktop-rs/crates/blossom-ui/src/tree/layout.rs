@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Views to elements: taffy does the flexbox, and every place and size is rounded where Compose rounds it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use skia_safe::Rect;
 use taffy::compute_leaf_layout;
 use taffy::prelude::*;
 
-use super::{Element, Id, List, Strip, Theme, Tree, child_id};
+use super::{Element, Ghost, Id, List, PLACEMENT, Place, Strip, Theme, Tree, child_id};
 use crate::color::Rgba;
 use crate::glass::{Glass, tint_alpha};
+use crate::motion::Animated;
 use crate::text::Type;
-use crate::view::{self, Direction, Kind, Length, View};
+use crate::view::{self, Direction, How, Kind, Length, View};
 
 /// Text, size and weight in bits, colour, width in bits, lines, whether centred.
 pub(super) type LabelKey = (Rc<str>, [u32; 5], Rgba, u32, usize, bool);
@@ -177,15 +178,65 @@ impl<M: Clone> Tree<M> {
         let size = (element.rect.width(), element.rect.height());
         let old = self.states.get_mut(&element.id).and_then(|state| state.list.take());
         let mut list = old.unwrap_or_else(|| List { version: lazy.version, first: 0, offset: 0, rest: 0.0, size, count: 0, at_end: false, rows: BTreeMap::new() });
-        if list.version != lazy.version || list.size.0 != size.0 {
-            list.rows.clear();
-        }
+        let arranged = (list.version != lazy.version && !list.rows.is_empty()).then_some(list.count);
+        let old = if arranged.is_some() || list.size.0 != size.0 { std::mem::take(&mut list.rows) } else { BTreeMap::new() };
         list.version = lazy.version;
         list.size = size;
         list.count = (lazy.count)(size.0 / self.theme.scale);
         list.first = list.first.min(list.count.saturating_sub(1));
         self.fill_list(element.id, lazy, &mut list);
+        if let Some(count) = arranged {
+            self.rearrange(element.id, old, count, &mut list);
+        }
         self.states.entry(element.id).or_default().list = Some(list);
+    }
+
+    /// Rows with a key slide to their new places, new ones fade in and those that are gone fade out: `animateItem`.
+    fn rearrange(&mut self, id: Id, old: BTreeMap<usize, Element<M>>, count: usize, list: &mut List<M>) {
+        let carried = self.carry.as_ref().map(|carry| carry.row_id);
+        let seen: HashMap<Id, (f32, f32)> = old.values().filter(|row| row.view.key.is_some()).map(|row| (row.id, (row.rect.top, row.rect.top + self.shift(row)))).collect();
+        let there: HashSet<Id> = list.rows.values().map(|row| row.id).collect();
+        self.ghosts.retain(|ghost| !there.contains(&ghost.element.id));
+        if seen.is_empty() || !list.rows.values().any(|row| row.view.key.is_some()) {
+            return;
+        }
+        let first_known = list.rows.values().position(|row| seen.contains_key(&row.id));
+        let is_new = first_known.is_none() || list.count > count;
+        let above: f32 = list.rows.values().take(first_known.unwrap_or(0)).filter(|row| row.view.key.is_some()).map(|row| row.rect.height()).sum();
+        let (mut above, mut below) = (-above, list.size.1);
+        let fade = view::Appear { how: How::Fade, enter: PLACEMENT, exit: PLACEMENT, replaces: false };
+        for (i, row) in list.rows.values_mut().enumerate().filter(|(_, row)| row.view.key.is_some() && Some(row.id) != carried) {
+            match seen.get(&row.id) {
+                Some((top, _)) if *top == row.rect.top => {
+                    // One that is still fading in goes on with it.
+                    if self.states.get(&row.id).and_then(|state| state.appear.as_ref()).is_some_and(|appear| appear.running()) {
+                        row.view.look.appear = Some(fade);
+                    }
+                }
+                Some((_, shown)) => self.slide_from(row.id, shown - row.rect.top),
+                None if is_new => {
+                    row.view.look.appear = Some(fade);
+                    self.states.entry(row.id).or_default().appear.insert(Animated::new(0.0)).animate_to(1.0, PLACEMENT);
+                }
+                // It was there before, only out of view.
+                None => {
+                    let from = if first_known.is_some_and(|known| i < known) { &mut above } else { &mut below };
+                    self.slide_from(row.id, *from - row.rect.top);
+                    *from += row.rect.height();
+                }
+            }
+        }
+        if first_known.is_none() || list.count < count {
+            for mut element in old.into_values().filter(|row| row.view.key.is_some() && !there.contains(&row.id) && Some(row.id) != carried) {
+                element.view.look.appear = Some(fade);
+                let state = self.states.entry(element.id).or_default();
+                state.appear.get_or_insert_with(|| Animated::new(1.0)).animate_to(0.0, PLACEMENT);
+                if let Some(swiped) = &mut state.swiped {
+                    swiped.offset = Animated::new(swiped.offset.value());
+                }
+                self.ghosts.push(Ghost { element, parent: Place::default(), within: id, at: 0 });
+            }
+        }
     }
 
     /// Lays out the rows the view shows and lets go of the others; keeps the position within the content.
