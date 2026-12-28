@@ -8,6 +8,7 @@ adler2	2.0.1	0BSD OR MIT OR Apache-2.0	https://github.com/oyvindln/adler2
 ahash	0.8.17	MIT OR Apache-2.0	https://github.com/tkaitchuck/ahash
 alsa	0.11.0	Apache-2.0/MIT	https://github.com/diwic/alsa-rs
 alsa-sys	0.4.0	MIT	https://github.com/diwic/alsa-sys
+ANGLE	2.1.27548	BSD-3-Clause	https://github.com/AvaloniaUI/angle
 arboard	3.7.0	MIT OR Apache-2.0	https://github.com/1Password/arboard
 as-raw-xcb-connection	1.0.1	MIT OR Apache-2.0	https://github.com/psychon/as-raw-xcb-connection
 async-broadcast	0.7.2	MIT OR Apache-2.0	https://github.com/smol-rs/async-broadcast

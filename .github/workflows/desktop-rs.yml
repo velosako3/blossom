@@ -93,6 +93,19 @@ jobs:
           Copy-Item window.png window\m0_full_dark_scroll130.png
           target\release\m0-diff.exe reference\compose-gl window
           exit 0
+      - name: The same window on ANGLE looks the same as on OpenGL
+        run: |
+          # Direct3D 11 is Windows' own software renderer here.
+          scripts\angle.ps1 pack\bin
+          $server = Start-Process pack\bin\m0-server.exe out\covers, pack\loop.webm, 8790 -PassThru -WindowStyle Hidden
+          New-Item -ItemType Directory angle | Out-Null
+          $app = Start-Process pack\bin\blossom-m0.exe '--backend', 'angle', '--base', 'http://127.0.0.1:8790', '--scale', '1', '--play', '--still', '--scroll', '130', '--screenshot', 'angle\m0_full_dark_scroll130.png' -PassThru -RedirectStandardOutput angle\log -RedirectStandardError angle\err
+          if (-not $app.WaitForExit(120000)) { Stop-Process $app; Get-Content angle\log, angle\err; throw 'the window never finished loading' }
+          Get-Content angle\log, angle\err
+          Stop-Process $server
+          if ($app.ExitCode -or -not (Test-Path angle\m0_full_dark_scroll130.png)) { throw "exit code $($app.ExitCode)" }
+          target\release\m0-diff.exe window angle
+          if ($LASTEXITCODE) { throw 'they differ' }
       - name: Try the measuring script (software OpenGL, so over the limit is expected)
         run: |
           mesa-run\scripts\measure.ps1
@@ -104,6 +117,7 @@ jobs:
           name: windows-software-opengl
           path: |
             desktop-rs/window.png
+            desktop-rs/angle/
             desktop-rs/mesa-run/measure-*.md
 
   # The app itself, as an installer.
@@ -133,6 +147,7 @@ jobs:
         run: |
           New-Item -ItemType Directory installer\app | Out-Null
           Copy-Item target\release\blossom.exe, LICENSES.md installer\app
+          scripts\angle.ps1 installer\app
           dotnet tool install --global wix --version 5.0.2
           Push-Location installer
           wix build blossom.wxs -arch x64 -o ..\blossom-preview.msi
@@ -166,25 +181,35 @@ jobs:
           $folder = "$env:LOCALAPPDATA\blossom-preview"
           if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\blossom preview.lnk")) { throw 'no Start menu entry' }
           Copy-Item mesa\x64\*.dll $folder
-          # A plain start, as by double click: it must be up, load the home page with its covers, and close when asked.
+          # Plain starts, as by double click: it must be up, load the home page with its covers, and close when asked.
+          # Direct3D twice, first without and then with the shaders it kept, and once the driver's OpenGL.
           $env:BLOSSOM_LOG = '1'
-          $app = Start-Process "$folder\blossom.exe" -PassThru -RedirectStandardOutput start.log -RedirectStandardError start.err
-          # The app writes down what its memory goes to after 20 seconds.
-          Start-Sleep 26
-          Get-Content start.err
-          Get-Content start.log -Tail 3
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
-          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
-          $picture.Save("$PWD\app.png")
-          if ($app.HasExited) { throw "quit with $($app.ExitCode)" }
-          if (-not (Select-String -Path start.err -Pattern 'first_frame_ms')) { throw 'no frame' }
-          if (-not (Select-String -Path start.log -Pattern 'covers=[1-9]')) { throw 'no covers' }
-          $app.Refresh()
-          if (-not $app.CloseMainWindow()) { throw 'no window to close' }
-          if (-not $app.WaitForExit(20000)) { throw 'it did not close' }
-          if (-not (Test-Path "$env:APPDATA\blossom-preview\window.properties")) { throw 'it did not save its window' }
+          foreach ($run in 'angle', 'angle again', 'gl') {
+            Write-Host "--- $run"
+            $env:BLOSSOM_DRAW = $run.Split(' ')[0]
+            $app = Start-Process "$folder\blossom.exe" -PassThru -RedirectStandardOutput "start $run.log" -RedirectStandardError "start $run.err"
+            # The app writes down what its memory goes to after 20 seconds.
+            Start-Sleep 26
+            Get-Content "start $run.err"
+            Get-Content "start $run.log" -Tail 3
+            $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+            [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+            $picture.Save("$PWD\start $run.png")
+            if ($app.HasExited) { throw "quit with $($app.ExitCode)" }
+            $renderer = if ($env:BLOSSOM_DRAW -eq 'gl') { 'llvmpipe' } else { 'ANGLE .*Direct3D11' }
+            if (-not (Select-String -Path "start $run.err" -Pattern "first_frame_ms.*renderer=$renderer")) { throw 'no frame, or not from that renderer' }
+            if (-not (Select-String -Path "start $run.log" -Pattern 'covers=[1-9]')) { throw 'no covers' }
+            $app.Refresh()
+            if (-not $app.CloseMainWindow()) { throw 'no window to close' }
+            if (-not $app.WaitForExit(20000)) { throw 'it did not close' }
+            if (-not (Test-Path "$env:APPDATA\blossom-preview\window.properties")) { throw 'it did not save its window' }
+          }
+          $shaders = Get-ChildItem "$env:APPDATA\blossom-preview\shaders" | Measure-Object -Property Length -Sum
+          "shaders kept: $($shaders.Count), $($shaders.Sum) bytes"
+          if (-not $shaders.Count) { throw 'no shaders were kept' }
+          Remove-Item Env:BLOSSOM_DRAW
           # The measuring script, in the PowerShell that every Windows has. With software OpenGL it is over the limit.
           Remove-Item Env:BLOSSOM_LOG
           powershell -NoProfile -ExecutionPolicy Bypass -File measure\scripts\measure-app.ps1
@@ -213,9 +238,7 @@ jobs:
         with:
           name: windows-app
           path: |
-            desktop-rs/app.png
-            desktop-rs/start.log
-            desktop-rs/start.err
+            desktop-rs/start *.*
             desktop-rs/measure/measure-app-*.md
 
   # The app for Linux: a .deb and an AppImage.

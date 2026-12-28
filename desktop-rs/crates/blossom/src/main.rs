@@ -216,12 +216,29 @@ impl Main {
         attributes
     }
 
+    /// `BLOSSOM_DRAW` leaves out the ones before it, to compare them: `angle`, `gl` or `cpu`.
+    fn renderer(&self, event_loop: &ActiveEventLoop) -> Result<Renderer, Box<dyn Error>> {
+        let from = std::env::var("BLOSSOM_DRAW").unwrap_or_default();
+        #[cfg(windows)]
+        if !matches!(&*from, "gl" | "cpu") {
+            let shaders = self.data.as_ref().map(|data| data.join("shaders"));
+            match Renderer::angle(event_loop, self.attributes(event_loop), None, shaders.as_deref()) {
+                Ok(renderer) => return Ok(renderer),
+                Err(e) => log::line(&format!("no Direct3D, trying OpenGL: {e}")),
+            }
+        }
+        if from != "cpu" {
+            match Renderer::gl(event_loop, self.attributes(event_loop), None) {
+                Ok(renderer) => return Ok(renderer),
+                Err(e) => log::line(&format!("no OpenGL, drawing on the processor: {e}")),
+            }
+        }
+        Renderer::raster(event_loop, self.attributes(event_loop))
+    }
+
     fn start(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Box<dyn Error>> {
         note_memory("before the window");
-        let renderer = Renderer::gl(event_loop, self.attributes(event_loop), None).or_else(|e| {
-            log::line(&format!("no OpenGL, drawing on the processor: {e}"));
-            Renderer::raster(event_loop, self.attributes(event_loop))
-        })?;
+        let renderer = self.renderer(event_loop)?;
         note_memory("with OpenGL");
         let window = renderer.window().clone();
         let access = accesskit_winit::Adapter::with_event_loop_proxy(event_loop, &window, self.proxy.clone());

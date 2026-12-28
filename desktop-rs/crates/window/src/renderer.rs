@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Where frames go: an OpenGL window through Skia's Ganesh, or a CPU buffer handed to the window system.
+//! Where frames go: an OpenGL window through Skia's Ganesh, or a CPU buffer handed to the window system. On Windows
+//! OpenGL is ANGLE's, on Direct3D 11, or the driver's own.
 
 use std::error::Error;
 use std::ffi::{CStr, CString, c_char, c_void};
@@ -19,6 +20,9 @@ use winit::dpi::PhysicalSize;
 use winit::event_loop::ActiveEventLoop;
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::{Window, WindowAttributes};
+
+#[cfg(windows)]
+use crate::angle::Angle;
 
 const GL_RGBA8: u32 = 0x8058;
 /// Glyphs on the GPU; the default is 8 MB.
@@ -45,8 +49,7 @@ pub struct Gl {
     // Dropped in this order: Skia's surface and context need the GL context, which needs the window.
     target: Surface,
     skia: DirectContext,
-    surface: GlWindowSurface<WindowSurface>,
-    context: PossiblyCurrentContext,
+    screen: Screen,
     stencil: usize,
     /// What the driver calls itself.
     name: String,
@@ -59,7 +62,78 @@ pub struct Gl {
     window: Rc<Window>,
 }
 
+/// Whose OpenGL it is.
+enum Screen {
+    Driver { surface: GlWindowSurface<WindowSurface>, context: PossiblyCurrentContext },
+    #[cfg(windows)]
+    Angle(Angle),
+}
+
+impl Screen {
+    fn swap(&self) -> Result<(), Box<dyn Error>> {
+        match self {
+            Self::Driver { surface, context } => Ok(surface.swap_buffers(context)?),
+            #[cfg(windows)]
+            Self::Angle(angle) => angle.swap(),
+        }
+    }
+
+    fn resize(&self, window: &Window) -> Result<(), Box<dyn Error>> {
+        match self {
+            Self::Driver { surface, context } => window.resize_surface(surface, context),
+            #[cfg(windows)]
+            Self::Angle(angle) => angle.resize()?,
+        }
+        Ok(())
+    }
+
+    /// Not every driver can be told; frames then come as fast as the window system asks for them.
+    fn wait_for_screen(&self, wait: bool) -> bool {
+        match self {
+            Self::Driver { surface, context } => {
+                let interval = if wait { SwapInterval::Wait(NonZeroU32::MIN) } else { SwapInterval::DontWait };
+                surface.set_swap_interval(context, interval).is_ok()
+            }
+            #[cfg(windows)]
+            Self::Angle(angle) => angle.wait_for_screen(wait),
+        }
+    }
+}
+
 impl Gl {
+    fn new(window: Rc<Window>, screen: Screen, stencil: usize, load: &dyn Fn(&CStr) -> *const c_void, cache: Option<usize>) -> Result<Self, Box<dyn Error>> {
+        // GLX answers every name with a pointer, so Skia would take its EGL extras for present and call them.
+        let load = |name: &str| match CString::new(name) {
+            Ok(function) if !name.starts_with("egl") => load(&function),
+            _ => std::ptr::null(),
+        };
+        let interface = gpu::gl::Interface::new_load_with(load).ok_or("incomplete OpenGL")?;
+        let name = driver_name(&load);
+        let mut options = gpu::ContextOptions::new();
+        options.glyph_cache_texture_maximum_bytes = GLYPH_ATLAS;
+        // Analytic anti-aliasing everywhere; multisampled targets would take four times the memory.
+        options.internal_multisample_count = 0;
+        // Asking for errors makes a driver that works on a thread of its own, such as NVIDIA's, catch up first.
+        options.skip_gl_error_checks = gpu::ganesh::context_options::Enable::Yes;
+        let mut skia = gpu::direct_contexts::make_gl(interface, &options).ok_or("Skia found no usable OpenGL")?;
+        skia.set_resource_cache_limit(cache.unwrap_or_else(|| cache_limit(window.inner_size())));
+        let target = target(&mut skia, &window, stencil)?;
+        let mut gl = Self {
+            target,
+            skia,
+            screen,
+            stencil,
+            name,
+            cache,
+            tidied: Instant::now(),
+            #[cfg(windows)]
+            with_desktop: false,
+            window,
+        };
+        gl.choose_clock();
+        Ok(gl)
+    }
+
     /// Drivers such as NVIDIA's wait for the screen by asking over and over whether it is time, which keeps a processor busy.
     /// The desktop's clock lets the thread sleep. With screens of different speeds it is unclear whose clock that is, so
     /// there the driver waits.
@@ -67,21 +141,15 @@ impl Gl {
     fn choose_clock(&mut self) {
         let mut rates = self.window.available_monitors().map(|screen| screen.refresh_rate_millihertz());
         let first = rates.next().flatten();
-        self.with_desktop = first.is_some() && rates.all(|rate| rate == first) && self.wait_in_driver(false);
+        self.with_desktop = first.is_some() && rates.all(|rate| rate == first) && self.screen.wait_for_screen(false);
         if !self.with_desktop {
-            self.wait_in_driver(true);
+            self.screen.wait_for_screen(true);
         }
     }
 
     #[cfg(not(windows))]
     fn choose_clock(&mut self) {
-        self.wait_in_driver(true);
-    }
-
-    /// Not every driver can be told; frames then come as fast as the window system asks for them.
-    fn wait_in_driver(&self, wait: bool) -> bool {
-        let interval = if wait { SwapInterval::Wait(NonZeroU32::MIN) } else { SwapInterval::DontWait };
-        self.surface.set_swap_interval(&self.context, interval).is_ok()
+        self.screen.wait_for_screen(true);
     }
 }
 
@@ -94,6 +162,8 @@ impl Drop for Gl {
 }
 
 pub struct Raster {
+    /// Of the buffer. The window's own is ahead of it until the app hears of the change.
+    size: PhysicalSize<u32>,
     surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
     window: Rc<Window>,
 }
@@ -114,46 +184,25 @@ impl Renderer {
             (context, surface)
         };
         let context = context.make_current(&surface)?;
-        // GLX answers every name with a pointer, so Skia would take its EGL extras for present and call them.
-        let load = |name: &str| match CString::new(name) {
-            Ok(function) if !name.starts_with("egl") => display.get_proc_address(&function),
-            _ => std::ptr::null(),
-        };
-        let interface = gpu::gl::Interface::new_load_with(load).ok_or("incomplete OpenGL")?;
-        let name = driver_name(&load);
-        let mut options = gpu::ContextOptions::new();
-        options.glyph_cache_texture_maximum_bytes = GLYPH_ATLAS;
-        // Analytic anti-aliasing everywhere; multisampled targets would take four times the memory.
-        options.internal_multisample_count = 0;
-        // Asking for errors makes a driver that works on a thread of its own, such as NVIDIA's, catch up first.
-        options.skip_gl_error_checks = gpu::ganesh::context_options::Enable::Yes;
-        let mut skia = gpu::direct_contexts::make_gl(interface, &options).ok_or("Skia found no usable OpenGL")?;
-        skia.set_resource_cache_limit(cache.unwrap_or_else(|| cache_limit(window.inner_size())));
-        let stencil = config.stencil_size() as usize;
-        let target = target(&mut skia, &window, stencil)?;
-        let mut gl = Gl {
-            target,
-            skia,
-            surface,
-            context,
-            stencil,
-            name,
-            cache,
-            tidied: Instant::now(),
-            #[cfg(windows)]
-            with_desktop: false,
-            window,
-        };
-        gl.choose_clock();
-        Ok(Self::Gl(Box::new(gl)))
+        let load = |name: &CStr| display.get_proc_address(name);
+        Ok(Self::Gl(Box::new(Gl::new(window, Screen::Driver { surface, context }, config.stencil_size() as usize, &load, cache)?)))
+    }
+
+    /// OpenGL ES on Direct3D 11. `shaders` is the folder for compiled shaders.
+    #[cfg(windows)]
+    pub fn angle(event_loop: &ActiveEventLoop, attributes: WindowAttributes, cache: Option<usize>, shaders: Option<&std::path::Path>) -> Result<Self, Box<dyn Error>> {
+        let window = Rc::new(event_loop.create_window(attributes)?);
+        let angle = Angle::new(&window, shaders)?;
+        let (display, stencil) = (angle.functions(), angle.stencil());
+        Ok(Self::Gl(Box::new(Gl::new(window, Screen::Angle(angle), stencil, &display, cache)?)))
     }
 
     pub fn raster(event_loop: &ActiveEventLoop, attributes: WindowAttributes) -> Result<Self, Box<dyn Error>> {
         let window = Rc::new(event_loop.create_window(attributes)?);
         let context = softbuffer::Context::new(window.clone())?;
         let mut surface = softbuffer::Surface::new(&context, window.clone())?;
-        resize_raster(&mut surface, &window)?;
-        Ok(Self::Raster(Raster { surface, window }))
+        let size = resize_raster(&mut surface, &window)?;
+        Ok(Self::Raster(Raster { size, surface, window }))
     }
 
     pub fn window(&self) -> &Rc<Window> {
@@ -173,13 +222,16 @@ impl Renderer {
     pub fn resize(&mut self) -> Result<(), Box<dyn Error>> {
         match self {
             Self::Gl(gl) => {
-                gl.window.resize_surface(&gl.surface, &gl.context);
+                gl.screen.resize(&gl.window)?;
                 gl.target = target(&mut gl.skia, &gl.window, gl.stencil)?;
                 gl.skia.set_resource_cache_limit(gl.cache.unwrap_or_else(|| cache_limit(gl.window.inner_size())));
                 gl.choose_clock();
                 Ok(())
             }
-            Self::Raster(raster) => resize_raster(&mut raster.surface, &raster.window),
+            Self::Raster(raster) => {
+                raster.size = resize_raster(&mut raster.surface, &raster.window)?;
+                Ok(())
+            }
         }
     }
 
@@ -198,11 +250,11 @@ impl Renderer {
                 draw(gl.target.canvas());
                 gl.skia.flush_and_submit();
                 gl.window.pre_present_notify();
-                gl.surface.swap_buffers(&gl.context)?;
+                gl.screen.swap()?;
                 #[cfg(windows)]
                 if gl.with_desktop && !crate::desktop::wait_for_composition() {
                     gl.with_desktop = false;
-                    gl.wait_in_driver(true);
+                    gl.screen.wait_for_screen(true);
                 }
                 if gl.tidied.elapsed() > Duration::from_secs(1) {
                     gl.tidied = Instant::now();
@@ -210,7 +262,7 @@ impl Renderer {
                 }
             }
             Self::Raster(raster) => {
-                let size = raster.window.inner_size();
+                let size = raster.size;
                 let mut buffer = raster.surface.buffer_mut()?;
                 let info = ImageInfo::new((size.width as i32, size.height as i32), ColorType::BGRA8888, skia_safe::AlphaType::Premul, None);
                 // SAFETY: u32 pixels viewed as their own bytes.
@@ -283,8 +335,9 @@ fn target(skia: &mut DirectContext, window: &Window, stencil: usize) -> Result<S
     Ok(gpu::surfaces::wrap_backend_render_target(skia, &target, SurfaceOrigin::BottomLeft, ColorType::RGBA8888, None, Some(&surface_props())).ok_or("window surface")?)
 }
 
-fn resize_raster(surface: &mut softbuffer::Surface<Rc<Window>, Rc<Window>>, window: &Window) -> Result<(), Box<dyn Error>> {
+fn resize_raster(surface: &mut softbuffer::Surface<Rc<Window>, Rc<Window>>, window: &Window) -> Result<PhysicalSize<u32>, Box<dyn Error>> {
     let size = window.inner_size();
-    surface.resize(size.width.try_into().unwrap_or(NonZeroU32::MIN), size.height.try_into().unwrap_or(NonZeroU32::MIN))?;
-    Ok(())
+    let (width, height) = (size.width.try_into().unwrap_or(NonZeroU32::MIN), size.height.try_into().unwrap_or(NonZeroU32::MIN));
+    surface.resize(width, height)?;
+    Ok(PhysicalSize::new(width.get(), height.get()))
 }

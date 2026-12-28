@@ -8,6 +8,7 @@ list=crates/shell/data/licenses.txt
 make() {
     # Name, version, licence and address, with tabs between them.
     printf '%s\t%s\t%s\t%s\n' \
+        "ANGLE" 2.1.27548 BSD-3-Clause https://github.com/AvaloniaUI/angle \
         "Backdrop (liquid glass shaders)" 2.0.1 Apache-2.0 https://github.com/Kyant0/AndroidLiquidGlass \
         "BitChord (YouTube Music client)" 1.9.1 GPL-3.0 https://github.com/kushagrasinghx/BitChord \
         "Compose animation core" 1.12 Apache-2.0 https://github.com/JetBrains/compose-multiplatform-core \

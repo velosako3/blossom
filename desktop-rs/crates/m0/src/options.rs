@@ -19,7 +19,7 @@ blossom-m0 [--base URL] [options]
   --size WxH          window size in pixels (default 1920x1080)
   --scale S           pixels per dp (default: the monitor's)
   --scroll DP         start scrolled
-  --backend B         gl (default) or raster
+  --backend B         gl (default), raster, or on Windows angle
   --cover-cache-mb N  limit for covers (default 8)
   --gpu-cache-mb N    limit for Skia's own GPU resources (default: from the window)
   --log-every S       print statistics every S seconds
@@ -29,6 +29,8 @@ blossom-m0 [--base URL] [options]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Gl,
+    #[cfg(windows)]
+    Angle,
     Raster,
 }
 
@@ -106,6 +108,8 @@ impl Options {
                 "--backend" => {
                     options.backend = match value()?.as_str() {
                         "gl" => Backend::Gl,
+                        #[cfg(windows)]
+                        "angle" => Backend::Angle,
                         "raster" => Backend::Raster,
                         other => return Err(format!("unknown backend {other}")),
                     }

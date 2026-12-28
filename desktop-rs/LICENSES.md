@@ -11,6 +11,7 @@ The Rust desktop app is AGPL-3.0-or-later, like the rest of blossom. It contains
 | YouTube Music client and parser from [BitChord](https://github.com/kushagrasinghx/BitChord) 1.9.1 | `crates/sources/src/ytm/` | GPL-3.0 |
 | Player request and format choice from [InnerTubeX](https://github.com/MetrolistGroup/innertubex) 0.12.0 | `crates/sources/src/ytm/streams.rs` | GPL-3.0 |
 | Skia, © Google, through rust-skia | linked | BSD-3-Clause, MIT |
+| ANGLE, © The ANGLE Project Authors, built by [Avalonia](https://github.com/AvaloniaUI/angle) | next to the program on Windows, with its licence | BSD-3-Clause |
 | ICU data, © Unicode, Inc. | linked with Skia | Unicode-3.0 |
 | libopus, © Xiph.Org and contributors, through opusic-sys | linked | BSD-3-Clause |
 | SQLite (public domain), through rusqlite | linked | MIT (rusqlite) |

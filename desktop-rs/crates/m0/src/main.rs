@@ -126,6 +126,8 @@ impl App {
             .with_decorations(false);
         let renderer = match self.options.backend {
             Backend::Gl => Renderer::gl(event_loop, attributes, self.options.gpu_cache)?,
+            #[cfg(windows)]
+            Backend::Angle => Renderer::angle(event_loop, attributes, self.options.gpu_cache, None)?,
             Backend::Raster => Renderer::raster(event_loop, attributes)?,
         };
         let scale = self.options.scale.unwrap_or(renderer.window().scale_factor() as f32);
