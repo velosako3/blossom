@@ -84,6 +84,7 @@ mod tests {
         assert_eq!(files, ["blossom/v1/devices/A/manifest.json", "blossom/v1/devices/A/ops-0.jsonl"]);
         assert_eq!(shared.read(&files[1]).unwrap(), b"x\ny\n");
         assert_eq!(shared.read("blossom/v1/devices/B/manifest.json"), Err(Error::Missing("blossom/v1/devices/B/manifest.json".into())));
-        assert!(Folder::new("/proc/nowhere").write("a/b", b"").is_err());
+        // No folder fits where a file is.
+        assert!(Folder::new(folder.0.join("notes/a.txt").to_str().unwrap()).write("a/b", b"").is_err());
     }
 }

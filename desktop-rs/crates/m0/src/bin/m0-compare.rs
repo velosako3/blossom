@@ -331,8 +331,7 @@ fn check_page(report: &mut Report, name: &str, (w, h): (i32, i32), view: View<Me
     }
     if name.ends_with("scrolled") {
         tree.pointer_moved(300.0, 400.0);
-        // As far as Compose's test wheel goes.
-        tree.wheel(Wheel::Pixels(-62.0));
+        tree.wheel(Wheel::Notches(-1.0));
         (1..120i64).for_each(|frame| _ = tree.frame(frame * FRAME_NANOS));
         tree.pointer_left();
         // Whatever faded in under the pointer fades out again.

@@ -201,7 +201,11 @@ fn listen(port: u16) -> Result<TcpListener> {
         socket.listen(16)?;
         Ok(socket.into())
     };
-    Ok(on(Domain::IPV6, Ipv6Addr::UNSPECIFIED.into()).or_else(|_| on(Domain::IPV4, Ipv4Addr::UNSPECIFIED.into()))?)
+    match on(Domain::IPV6, Ipv6Addr::UNSPECIFIED.into()) {
+        // Windows would give the port away again for IPv4 alone, and then nothing would arrive here.
+        Err(e) if e.kind() != std::io::ErrorKind::AddrInUse => Ok(on(Domain::IPV4, Ipv4Addr::UNSPECIFIED.into())?),
+        socket => Ok(socket?),
+    }
 }
 
 impl Server {
