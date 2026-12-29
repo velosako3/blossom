@@ -7,7 +7,8 @@ use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::thread::JoinHandle;
 
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
 use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device};
@@ -106,7 +107,7 @@ impl Angle {
         // for as many results as it is told.
         unsafe {
             let fail = |what: &str| -> Box<dyn Error> { format!("ANGLE: {what} (0x{:x})", (egl.get_error)()).into() };
-            let device = new_device()?;
+            let device = PREPARED.lock().unwrap().take().and_then(|device| device.join().ok()).unwrap_or_else(new_device)?;
             // From here on, dropping it tidies up.
             let mut angle = Self { egl, handle: (egl.create_device)(D3D11_DEVICE, device.as_raw(), null()), device, display: null_mut(), context: null_mut(), surface: null_mut(), stencil: 0 };
             let display = if angle.handle.is_null() { null_mut() } else { (egl.get_platform_display)(PLATFORM_DEVICE, angle.handle, null()) };
@@ -150,6 +151,13 @@ impl Angle {
 
     /// Has the driver let go of what it keeps to be quick, and will make again when it needs it.
     pub fn trim(&self) {
+        // SAFETY: a function of the context that is current, without arguments.
+        unsafe {
+            let release = (self.egl.get_proc_address)(c"glReleaseShaderCompiler".as_ptr());
+            if !release.is_null() {
+                std::mem::transmute::<*const c_void, unsafe extern "system" fn()>(release)();
+            }
+        }
         if let Ok(device) = self.device.cast::<IDXGIDevice3>() {
             // SAFETY: a device of its own.
             unsafe { device.Trim() };
@@ -256,6 +264,14 @@ impl Angle {
         }
         (self.handle, self.display, self.surface, self.context) = (null_mut(), null_mut(), null_mut(), null_mut());
     }
+}
+
+/// Loading the graphics driver takes a good part of the start, and can go on while the window is made.
+static PREPARED: Mutex<Option<JoinHandle<windows::core::Result<ID3D11Device>>>> = Mutex::new(None);
+
+/// Begins to make the device the first [`Angle`] will use.
+pub fn prepare() {
+    *PREPARED.lock().unwrap() = std::thread::Builder::new().name("graphics device".into()).spawn(new_device).ok();
 }
 
 /// ANGLE would make one too, but with threads of the driver's that only help apps with much more to draw.

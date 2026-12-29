@@ -3,6 +3,8 @@
 
 #[cfg(windows)]
 mod angle;
+#[cfg(windows)]
+pub use angle::prepare;
 /// Only Windows needs it: elsewhere the window system tells.
 #[cfg(any(windows, test))]
 pub mod desktop;

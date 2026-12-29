@@ -54,6 +54,11 @@ impl<M: Clone> Tree<M> {
         }
     }
 
+    /// Lets go of what laying out texts left behind; the texts on the page stay.
+    pub fn forget(&self) {
+        self.fonts.forget();
+    }
+
     /// Call once a frame has been drawn and shown.
     pub fn drawn(&mut self) {
         self.dirty = false;

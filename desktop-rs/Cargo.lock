@@ -714,6 +714,7 @@ version = "0.5.2"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
+ "skia-bindings",
  "skia-safe",
  "taffy",
  "unicode-segmentation",

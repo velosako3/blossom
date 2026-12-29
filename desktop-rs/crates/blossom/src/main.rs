@@ -274,6 +274,7 @@ impl Main {
         self.app.size = (size.width as f32 / theme.scale, size.height as f32 / theme.scale);
         let mut tree = Tree::new(theme, (size.width as f32, size.height as f32));
         tree.show(self.app.view());
+        note_memory("with the page laid out");
         self.shown = Some(Shown {
             access,
             tell_at: None,
@@ -731,6 +732,7 @@ impl ApplicationHandler<Event> for Main {
             note_memory("before giving back");
             skia_safe::graphics::purge_resource_cache();
             if let Some(shown) = &self.shown {
+                shown.tree.forget();
                 shown.renderer.trim();
             }
             process::give_back_memory();
@@ -799,6 +801,10 @@ impl ApplicationHandler<Event> for Main {
 fn main() -> Result<(), Box<dyn Error>> {
     process::tune_allocator();
     process::identify();
+    #[cfg(windows)]
+    if !matches!(std::env::var("BLOSSOM_DRAW").as_deref(), Ok("gl" | "cpu")) {
+        blossom_window::prepare();
+    }
     let data = files::data_folder();
     if let Some(folder) = &data {
         log::open(folder);

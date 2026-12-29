@@ -3,8 +3,9 @@
 
 use skia_safe::font::Edging;
 use skia_safe::font_style::{Slant, Weight, Width};
+use skia_bindings::{C_SkFontMgr_makeFromData, SkData, SkFontMgr, SkTypeface};
 use skia_safe::textlayout::{FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, RectHeightStyle, RectWidthStyle, TextAlign, TextHeightBehavior, TextStyle, TypefaceFontProvider};
-use skia_safe::{Canvas, Font, FontHinting, FontMgr, FontStyle, Rect, SurfaceProps, Typeface};
+use skia_safe::{Canvas, Data, Font, FontHinting, FontMgr, FontStyle, Rect, SurfaceProps, Typeface};
 
 use crate::color::Rgba;
 
@@ -97,7 +98,23 @@ impl Default for Fonts {
     }
 }
 
+/// The font in `bytes`, which stay where they are. `FontMgr::new_from_data` would copy them.
+fn face(system: &FontMgr, bytes: &'static [u8]) -> Option<Typeface> {
+    // SAFETY: the bytes are there for good. A `FontMgr`, a `Data` and an `Option<Typeface>` are each no more than the
+    // pointer to Skia's object (`repr(transparent)`), and `makeFromData` takes over the `Data` it is given.
+    unsafe {
+        let data = std::mem::transmute::<Data, *mut SkData>(Data::new_bytes(bytes));
+        let system = std::mem::transmute::<&FontMgr, &*const SkFontMgr>(system);
+        std::mem::transmute::<*mut SkTypeface, Option<Typeface>>(C_SkFontMgr_makeFromData(*system, data, 0))
+    }
+}
+
 impl Fonts {
+    /// Lets go of texts that were laid out before and might be wanted again.
+    pub fn forget(&self) {
+        self.collection.clone().paragraph_cache_mut().reset();
+    }
+
     /// Inter from the app itself; the system's fonts only for characters Inter lacks.
     pub fn new() -> Self {
         let system = FontMgr::new();
@@ -108,7 +125,7 @@ impl Fonts {
             include_bytes!("../../../../core/designsystem/src/commonMain/composeResources/font/inter_semibold.ttf"),
             include_bytes!("../../../../core/designsystem/src/commonMain/composeResources/font/inter_bold.ttf"),
         ] {
-            let face: Typeface = system.new_from_data(bytes, None).expect("bundled Inter");
+            let face = face(&system, bytes).expect("bundled Inter");
             inter.register_typeface(face, INTER);
         }
         let mut collection = FontCollection::new();

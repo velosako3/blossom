@@ -13,6 +13,8 @@ publish = false
 # Skia m150, the milestone of skiko 0.150.2 in Compose 1.12.2: same blur, gradient and shader code as the Kotlin app.
 # This exact feature set is one rust-skia publishes prebuilt binaries for on Linux and Windows.
 skia-safe = { version = "=0.99.0", default-features = false, features = ["binary-cache", "embed-icudtl", "pdf", "gl", "textlayout"] }
+# For the one call skia-safe has no way to: fonts that aren't copied. Always the version above.
+skia-bindings = { version = "=0.99.0", default-features = false }
 
 [profile.release]
 opt-level = 3

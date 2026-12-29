@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 accesskit = "0.25.2"
 skia-safe.workspace = true
+skia-bindings.workspace = true
 unicode-segmentation = "1.12"
 taffy = { version = "0.17.0", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
 

@@ -111,7 +111,10 @@ fn parts() -> HashMap<String, usize> {
     let mut blocks = vec![0usize; 100_000];
     let mut found = 0;
     let mut used = 0;
-    for &heap in &heaps[..count.min(heaps.len())] {
+    let detailed = std::env::var_os("BLOSSOM_BLOCKS").is_some();
+    // Made before a heap is locked, for it can't grow while one is walked.
+    let mut sizes: Vec<(usize, usize)> = Vec::with_capacity(if detailed { 400_000 } else { 0 });
+    for (index, &heap) in heaps[..count.min(heaps.len())].iter().enumerate() {
         // SAFETY: a heap of this process, locked while it is walked; the entry is plain data that starts zeroed.
         unsafe {
             if HeapLock(heap) == 0 {
@@ -120,7 +123,12 @@ fn parts() -> HashMap<String, usize> {
             let mut entry: PROCESS_HEAP_ENTRY = std::mem::zeroed();
             let mut last = 0;
             while found < blocks.len() && HeapWalk(heap, &mut entry) != 0 {
-                used += if entry.wFlags & 4 != 0 { entry.cbData as usize } else { 0 };
+                if entry.wFlags & 4 != 0 {
+                    used += entry.cbData as usize;
+                    if sizes.len() < sizes.capacity() {
+                        sizes.push((index, entry.cbData as usize));
+                    }
+                }
                 // One address per 64 KB is enough to find the reservation.
                 if entry.lpData as usize >> 16 != last {
                     last = entry.lpData as usize >> 16;
@@ -188,7 +196,19 @@ fn parts() -> HashMap<String, usize> {
             *other.entry(base).or_default() += resident;
         }
     }
-    if std::env::var_os("BLOSSOM_BLOCKS").is_some() {
+    if detailed {
+        let mut per_heap: HashMap<usize, (usize, HashMap<usize, usize>)> = HashMap::new();
+        for (heap, size) in sizes {
+            let (total, by_size) = per_heap.entry(heap).or_default();
+            *total += size;
+            *by_size.entry(size).or_default() += 1;
+        }
+        for (heap, (total, by_size)) in per_heap {
+            let mut by_size: Vec<_> = by_size.into_iter().collect();
+            by_size.sort_by_key(|(size, count)| std::cmp::Reverse(size * count));
+            let largest: Vec<_> = by_size.iter().take(25).map(|(size, count)| format!("{count}x{size}")).collect();
+            eprintln!("heap {heap}: {} KB in use, mostly {}", total / 1024, largest.join(" "));
+        }
         let mut sizes: std::collections::BTreeMap<usize, usize> = Default::default();
         other.values().for_each(|kb| *sizes.entry(*kb).or_default() += 1);
         eprintln!("blocks by size in KB: {}", sizes.iter().rev().take(60).map(|(kb, n)| format!("{n}x{kb}")).collect::<Vec<_>>().join(" "));
