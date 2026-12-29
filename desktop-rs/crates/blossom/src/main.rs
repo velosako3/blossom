@@ -45,7 +45,7 @@ const BORDER: f64 = 8.0;
 /// The window's place is written down once it has rested this long.
 const REST: Duration = Duration::from_millis(500);
 /// When the log gets a line on what the memory goes to, in seconds after the start.
-const MEMORY_REPORTS: [u64; 5] = [20, 60, 300, 900, 1_800];
+const MEMORY_REPORTS: [u64; 8] = [20, 60, 300, 900, 1_800, 3_600, 7_200, 14_400];
 /// When what starting up left behind is given back.
 const SETTLED: Duration = Duration::from_secs(12);
 /// The same after another song or page.
@@ -722,7 +722,7 @@ impl ApplicationHandler<Event> for Main {
         }
         if self.log_at.is_some_and(|at| now >= at) {
             let (bytes, count) = self.shown.as_ref().map_or((0, 0), |shown| shown.renderer.gpu_cache());
-            println!("frames={} gpu={}KB/{count} {}", std::mem::take(&mut self.frames), bytes / 1024, self.app.status());
+            println!("frames={} memory={:.1}MB gpu={}KB/{count} {}", std::mem::take(&mut self.frames), memory::total().unwrap_or(0.0), bytes / 1024, self.app.status());
             self.log_at = Some(now + Duration::from_secs(1));
         }
         // Loading a page or a song needs far more than showing or playing it does.

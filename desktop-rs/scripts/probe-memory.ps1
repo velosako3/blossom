@@ -99,7 +99,6 @@ quit
 'wait 15', 'quit' | Set-Content -Encoding ascii probe\first
 $env:BLOSSOM_TEST_STREAM = 'http://127.0.0.1:8795/audio'
 $env:BLOSSOM_SILENT = '1'
-$env:BLOSSOM_BLOCKS = '1'
 $env:BLOSSOM_LOG = '1'
 if ($Variant -eq 'kept') { $env:BLOSSOM_KEEP = '1' }
 $env:BLOSSOM_DATA_DIR = "$here\probe\data"
@@ -111,9 +110,8 @@ foreach ($run in 'first', 'steps') {
     $app = Start-Process "$Bin\blossom.exe" -PassThru -RedirectStandardError "probe\$run.err" -RedirectStandardOutput "probe\$run.log"
     if (-not $app.WaitForExit(400000)) { Stop-Process $app; Write-Host 'did not end' }
 }
-Get-Content probe\steps.err | Where-Object { $_ -match '^heap 0|^blocks|^MEMORY' }
 Write-Host '--- when'
 Get-Content "$env:BLOSSOM_DATA_DIR\blossom.log" | Select-String '^ +\d+\.\d+ ' | ForEach-Object { $_.Line.Substring(0, [Math]::Min(170, $_.Line.Length)) }
-Write-Host '--- frames in each second'
-(Get-Content probe\steps.log | Select-String -Pattern '^frames=(\d+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }) -join ' '
+Write-Host '--- frames and megabytes in each second'
+(Get-Content probe\steps.log | Select-String -Pattern '^frames=(\d+) memory=(\d+)' | ForEach-Object { $_.Matches[0].Groups[1].Value + '/' + $_.Matches[0].Groups[2].Value }) -join ' '
 Stop-Process $server

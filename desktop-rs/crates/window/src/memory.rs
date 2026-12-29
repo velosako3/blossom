@@ -118,10 +118,12 @@ fn parts() -> HashMap<String, usize> {
     let mut heaps = [std::ptr::null_mut(); 64];
     // SAFETY: the array is as long as said.
     let count = unsafe { GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) } as usize;
+    // Walking a heap touches all of it, which brings back what `cold` had given away. Unasked, its memory counts as "other".
+    let detailed = std::env::var_os("BLOSSOM_BLOCKS").is_some();
+    let count = if detailed { count } else { 0 };
     let mut blocks = vec![0usize; 100_000];
     let mut found = 0;
     let mut used = 0;
-    let detailed = std::env::var_os("BLOSSOM_BLOCKS").is_some();
     // Made before a heap is locked, for it can't grow while one is walked.
     let mut sizes: Vec<(usize, usize)> = Vec::with_capacity(if detailed { 400_000 } else { 0 });
     for (index, &heap) in heaps[..count.min(heaps.len())].iter().enumerate() {

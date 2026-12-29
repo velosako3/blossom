@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "blossom"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "accesskit_winit",
  "arboard",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-audio"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "cpal",
  "opusic-sys",
@@ -545,7 +545,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-integrations"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "blossom-sources",
  "jiff",
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-library"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "blossom-sources",
  "icu_normalizer",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-local"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "aws-lc-rs",
  "blossom-sources",
@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-lyrics"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-m0"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "blossom-audio",
  "blossom-library",
@@ -618,7 +618,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-media"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "windows",
  "zbus 6.9.0",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-offline"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-player"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "blossom-audio",
  "blossom-sources",
@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-shell"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "blossom-library",
  "blossom-lyrics",
@@ -664,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-sources"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-store"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "serde_json",
  "windows-sys 0.61.2",
@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-sync"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -710,7 +710,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-ui"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -723,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "blossom-window"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "blossom-ui",
  "glutin",

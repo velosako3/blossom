@@ -17,7 +17,7 @@ The first build froze on exit on that computer. The freeze matches one reproduce
 past the OpenGL context, and Skia waits in `while (glGetError() != 0)` for a driver that reports the missing context as an
 error. `Gl` now releases everything first.
 
-**The app itself is `crates/blossom`, installed as "blossom preview" beside the Kotlin app.** Version 0.5.3 has every
+**The app itself is `crates/blossom`, installed as "blossom preview" beside the Kotlin app.** Version 0.5.4 has every
 screen and feature of the Kotlin desktop app that could be found in its source, except what "Not in it" below names:
 
 - **Library** (`crates/library`): the Kotlin app's SQLite format, everything as operations in a log. The first start copies
@@ -41,9 +41,9 @@ screen and feature of the Kotlin desktop app that could be found in its source, 
 
 Nothing is drawn while the window is minimised or wholly covered, and after ten seconds of that Skia's caches are emptied.
 
-**The user read 45 MB idle and 80 MB while playing in Task Manager for 0.5.2**, after 100 for 0.5.1, 140 to 180 for 0.5.0, 84
-for 0.4.0, and 110 to 120 for 0.3.1. The user's new aim is less than 25 MB. 0.5.3 takes 23 to 41 MB less than 0.5.2 on GitHub's
-Windows computer, in software; it has not been measured on a graphics card. See "Memory of the real app".
+**The user read 36 MB idle, 50 while playing and 46 after pausing in Task Manager for 0.5.3, slowly going up.** Before that 45
+and 80 for 0.5.2, 100 for 0.5.1, 140 to 180 for 0.5.0, 84 for 0.4.0, and 110 to 120 for 0.3.1. The aim is less than 25 MB at
+all times. 0.5.4 gives back memory that isn't used; that has not been measured on a graphics card. See "Memory of the real app".
 
 Not in it, or not tried:
 
@@ -73,12 +73,30 @@ Errors go to `blossom.log` in the data folder. `BLOSSOM_DATA_DIR` sets another f
 `BLOSSOM_IMPORT_DIR` names a Kotlin app's folder), `BLOSSOM_LOG=1` prints a line of state every second, and `BLOSSOM_SCRIPT`
 names a file of steps the app goes through by itself (`crates/blossom/src/script.rs`). `BLOSSOM_DRAW` picks what draws: `angle`
 (Direct3D 11, the default on Windows), `gl` (the driver's OpenGL) or `cpu`. `BLOSSOM_SILENT` plays without a sound card,
-`BLOSSOM_TEST_STREAM` takes every song from one address, and `BLOSSOM_BLOCKS` prints the sizes of the heaps' and other blocks.
+`BLOSSOM_TEST_STREAM` takes every song from one address, and `BLOSSOM_BLOCKS` tells heaps from other memory in reports and prints the sizes of their blocks.
 
-Next step: the user's figure for 0.5.3, with `blossom.log` or the report of `measure.cmd`, which say what the memory is.
+Next step: the user's figure for 0.5.4, with `blossom.log` or the report of `measure.cmd`, which say what the memory is.
 
 ## Memory of the real app
 
+- **0.5.4 gives memory back that nothing has touched for a few seconds** (`crates/window/src/cold.rs`, Windows only). Above 18 MB, a
+  thread goes through the app's private pages once in five seconds, or at once after a jump of 4 MB, and has Windows take them
+  out of the working set (`VirtualUnlock`). A page that is still needed comes back with its next use. Memory that is in use
+  stays in RAM, and **the memory promised to the app (Task Manager's "commit size") doesn't shrink by this**. `BLOSSOM_KEEP=1`
+  turns it off. Measured with `scripts/probe-memory.ps1` on GitHub's Windows computer, 1280x800, in MB, 18 or more of it pictures
+  that a graphics card holds itself:
+
+  | | without | with |
+  |---|---|---|
+  | idle | 53 | 28 to 38 |
+  | playing, song after song | 55 to 68 | 31 to 45 |
+  | full player | 64 | 49 |
+  | paused | 59 | 44 |
+
+  The higher figures with it are from right after a report, which woke up all heaps. Reports no longer do.
+- **No leak was found.** Four minutes on that computer (idle, playing, 24 skips, full player, paused): promised memory went from
+  72 to 93 MB with the first song and the full player and stayed there. Here, 100 s idle, 100 s playing and 40 skips left the
+  heap as it was. What went up on the user's computer isn't known; the log now also says how much is promised, for four hours.
 - **0.5.3 against 0.5.2 on GitHub's Windows computer**, same steps, 1920x1080, silent sound, `scripts/probe-memory.ps1`, in MB.
   Of each figure about 29 (0.5.3) or 33 (0.5.2) idle are textures and the window's own pictures, which a graphics card holds itself.
 
