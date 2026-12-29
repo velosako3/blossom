@@ -1,39 +1,119 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Finds out what the app's memory on Windows is made of, while idle and while playing, and what the start spends its
-# time on. For GitHub's computers: it changes debugging flags of blossom.exe in the registry.
-param([string]$Bin = 'target\fast', [string[]]$Variants = @('plain', 'old-heap'))
+# How the app's memory on Windows goes over a few minutes: idle, playing, song after song, the full player, paused.
+# "kept" leaves out the sweep for memory that isn't used. For GitHub's computers.
+param([string]$Bin = 'target\fast', [string]$Variant = 'swept')
 $ErrorActionPreference = 'Stop'
 $here = (Get-Location).Path
-$flags = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\blossom.exe'
 New-Item -ItemType Directory -Force probe | Out-Null
 & "$Bin\m0-fixtures.exe" probe\covers | Out-Null
 $server = Start-Process "$Bin\m0-server.exe" 'probe\covers', 'crates\m0\data\loop.webm', '8795' -PassThru -WindowStyle Hidden
-$steps = 'size 1920 1080', 'wait 16', 'memory idle', 'press Library', 'wait 1', 'press A thousand covers', 'wait 2', 'press Song 1', 'wait 1', 'press Home',
-    'wait 12', 'memory playing', 'press Now playing', 'wait 12', 'memory full player', 'press Close player', 'wait 5', 'memory back home', 'quit'
-Set-Content -Encoding ascii probe\steps $steps
-$env:BLOSSOM_SCRIPT = "$here\probe\steps"
+@'
+wait 14
+memory idle 0
+wait 20
+memory idle 20
+wait 20
+memory idle 40
+press Library
+wait 1
+press A thousand covers
+wait 2
+press Song 1
+wait 1
+press Home
+wait 8
+memory playing 0
+wait 20
+memory playing 20
+wait 20
+memory playing 40
+wait 20
+memory playing 60
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+wait 7
+memory skipped 8
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+wait 7
+memory skipped 16
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+press Next
+wait 1
+wait 7
+memory skipped 24
+press Now playing
+wait 12
+memory full player
+press Close player
+wait 8
+memory back home
+press Pause
+wait 10
+memory paused
+wait 25
+memory paused 25
+quit
+'@ | Set-Content -Encoding ascii probe\steps
+'wait 15', 'quit' | Set-Content -Encoding ascii probe\first
 $env:BLOSSOM_TEST_STREAM = 'http://127.0.0.1:8795/audio'
 $env:BLOSSOM_SILENT = '1'
 $env:BLOSSOM_BLOCKS = '1'
 $env:BLOSSOM_LOG = '1'
-foreach ($variant in $Variants) {
-    Write-Host "=== $variant"
-    New-Item -Force $flags | Out-Null
-    if ($variant -eq 'old-heap') { New-ItemProperty $flags FrontEndHeapDebugOptions -PropertyType DWord -Value 4 | Out-Null }
-    $env:BLOSSOM_DATA_DIR = "$here\probe\data-$variant"
-    & "$Bin\m0-library.exe" $env:BLOSSOM_DATA_DIR 8795 | Out-Null
-    # Once for the shaders, which a real user has already.
-    'wait 15', 'quit' | Set-Content -Encoding ascii probe\first
-    $env:BLOSSOM_SCRIPT = "$here\probe\first"
-    Start-Process "$Bin\blossom.exe" -Wait -RedirectStandardError "probe\$variant-first.err" -RedirectStandardOutput "probe\$variant-first.log"
-    Get-Content "probe\$variant-first.err"
-    $env:BLOSSOM_SCRIPT = "$here\probe\steps"
-    $app = Start-Process "$Bin\blossom.exe" -PassThru -RedirectStandardError "probe\$variant.err" -RedirectStandardOutput "probe\$variant.log"
-    if (-not $app.WaitForExit(150000)) { Stop-Process $app; Write-Host 'did not end' }
-    Get-Content "probe\$variant.err"
-    Get-Content "probe\$variant.log" -Tail 1
-    Write-Host "--- when"
-    Get-Content "$env:BLOSSOM_DATA_DIR\blossom.log" | Select-String "^ +\d+\.\d+ " | ForEach-Object { $_.Line.Substring(0, [Math]::Min(110, $_.Line.Length)) }
-    Remove-Item -Recurse $flags
+if ($Variant -eq 'kept') { $env:BLOSSOM_KEEP = '1' }
+$env:BLOSSOM_DATA_DIR = "$here\probe\data"
+& "$Bin\m0-library.exe" $env:BLOSSOM_DATA_DIR 8795 | Out-Null
+# Once for the shaders, which a real user has already.
+foreach ($run in 'first', 'steps') {
+    Write-Host "=== $Variant $run"
+    $env:BLOSSOM_SCRIPT = "$here\probe\$run"
+    $app = Start-Process "$Bin\blossom.exe" -PassThru -RedirectStandardError "probe\$run.err" -RedirectStandardOutput "probe\$run.log"
+    if (-not $app.WaitForExit(400000)) { Stop-Process $app; Write-Host 'did not end' }
 }
+Get-Content probe\steps.err | Where-Object { $_ -match '^heap 0|^blocks|^MEMORY' }
+Write-Host '--- when'
+Get-Content "$env:BLOSSOM_DATA_DIR\blossom.log" | Select-String '^ +\d+\.\d+ ' | ForEach-Object { $_.Line.Substring(0, [Math]::Min(170, $_.Line.Length)) }
+Write-Host '--- frames in each second'
+(Get-Content probe\steps.log | Select-String -Pattern '^frames=(\d+)' | ForEach-Object { $_.Matches[0].Groups[1].Value }) -join ' '
 Stop-Process $server

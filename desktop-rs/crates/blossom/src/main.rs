@@ -298,6 +298,10 @@ impl Main {
         // The window can be used; only now touch the network and the sound card.
         self.app.start(self.data.clone(), handle(&window))?;
         note_memory("with the library and the player");
+        #[cfg(windows)]
+        if std::env::var_os("BLOSSOM_KEEP").is_none() {
+            blossom_window::give_back_what_is_unused();
+        }
         Ok(())
     }
 

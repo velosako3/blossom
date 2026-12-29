@@ -4,6 +4,10 @@
 #[cfg(windows)]
 mod angle;
 #[cfg(windows)]
+mod cold;
+#[cfg(windows)]
+pub use cold::give_back_what_is_unused;
+#[cfg(windows)]
 pub use angle::prepare;
 /// Only Windows needs it: elsewhere the window system tells.
 #[cfg(any(windows, test))]

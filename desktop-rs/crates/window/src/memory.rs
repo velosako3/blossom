@@ -37,13 +37,19 @@ unsafe impl GlobalAlloc for Counted {
 /// Megabytes in all, as Task Manager counts them. Quick, unlike [`report`]; None on a Windows too old to say.
 #[cfg(windows)]
 pub fn total() -> Option<f32> {
+    counters().map(|counters| counters.0)
+}
+
+/// Megabytes in memory that are the app's alone, and those it was promised.
+#[cfg(windows)]
+fn counters() -> Option<(f32, f32)> {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX2};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // SAFETY: plain data of the size given, filled in by the call.
     unsafe {
         let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
         let size = size_of_val(&counters) as u32;
-        (K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size) != 0).then_some(counters.PrivateWorkingSetSize as f32 / 1048576.0)
+        (K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut counters).cast(), size) != 0).then_some((counters.PrivateWorkingSetSize as f32 / 1048576.0, counters.PrivateUsage as f32 / 1048576.0))
     }
 }
 
@@ -61,6 +67,10 @@ pub fn report() -> String {
     let mb = |kb: usize| kb as f32 / 1024.0;
     let total: usize = parts.iter().map(|(_, kb)| kb).sum();
     let mut line = format!("memory={:.1}MB | Rust's {:.1}", mb(total), mb(OWN.load(Relaxed) / 1024));
+    #[cfg(windows)]
+    if let Some((_, promised)) = counters() {
+        line += &format!(" | promised {promised:.1}");
+    }
     for (name, kb) in parts.iter().take(14) {
         line += &format!(" | {name} {:.1}", mb(*kb));
     }
