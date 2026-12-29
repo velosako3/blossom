@@ -225,6 +225,8 @@ jobs:
           if (-not (Get-Content 'start lost.log' -Tail 3 | Select-String -Pattern 'frames=[1-9].*covers=[1-9]')) { throw 'nothing is drawn after that' }
           # The measuring script, in the PowerShell that every Windows has. With software OpenGL it is over the limit.
           Remove-Item Env:BLOSSOM_LOG
+          # There is no sound card.
+          $env:BLOSSOM_SILENT = '1'
           powershell -NoProfile -ExecutionPolicy Bypass -File measure\scripts\measure-app.ps1
           $measured = Get-Content measure\measure-app-*.md
           if (@($measured -like '| (*').Count -ne 4) { throw 'the measuring script did not reach every state' }

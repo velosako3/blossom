@@ -17,7 +17,7 @@ The first build froze on exit on that computer. The freeze matches one reproduce
 past the OpenGL context, and Skia waits in `while (glGetError() != 0)` for a driver that reports the missing context as an
 error. `Gl` now releases everything first.
 
-**The app itself is `crates/blossom`, installed as "blossom preview" beside the Kotlin app.** Version 0.5.2 has every
+**The app itself is `crates/blossom`, installed as "blossom preview" beside the Kotlin app.** Version 0.5.3 has every
 screen and feature of the Kotlin desktop app that could be found in its source, except what "Not in it" below names:
 
 - **Library** (`crates/library`): the Kotlin app's SQLite format, everything as operations in a log. The first start copies
@@ -41,9 +41,9 @@ screen and feature of the Kotlin desktop app that could be found in its source, 
 
 Nothing is drawn while the window is minimised or wholly covered, and after ten seconds of that Skia's caches are emptied.
 
-**The real app is over the limit of 80 MB. The user read 100 MB in Task Manager for 0.5.1**, after 140 to 180 for 0.5.0, 84
-for 0.4.0, and 110 to 120 for 0.3.1. 0.5.2 draws through Direct3D 11 instead of the driver's OpenGL, which has not been
-measured on a graphics card. See "Memory of the real app".
+**The user read 45 MB idle and 80 MB while playing in Task Manager for 0.5.2**, after 100 for 0.5.1, 140 to 180 for 0.5.0, 84
+for 0.4.0, and 110 to 120 for 0.3.1. The user's new aim is less than 25 MB. 0.5.3 takes 23 to 41 MB less than 0.5.2 on GitHub's
+Windows computer, in software; it has not been measured on a graphics card. See "Memory of the real app".
 
 Not in it, or not tried:
 
@@ -72,12 +72,36 @@ The equalizer makes everything about 12 dB quieter when it is on, because VLC's 
 Errors go to `blossom.log` in the data folder. `BLOSSOM_DATA_DIR` sets another folder (nothing is copied into it unless
 `BLOSSOM_IMPORT_DIR` names a Kotlin app's folder), `BLOSSOM_LOG=1` prints a line of state every second, and `BLOSSOM_SCRIPT`
 names a file of steps the app goes through by itself (`crates/blossom/src/script.rs`). `BLOSSOM_DRAW` picks what draws: `angle`
-(Direct3D 11, the default on Windows), `gl` (the driver's OpenGL) or `cpu`.
+(Direct3D 11, the default on Windows), `gl` (the driver's OpenGL) or `cpu`. `BLOSSOM_SILENT` plays without a sound card,
+`BLOSSOM_TEST_STREAM` takes every song from one address, and `BLOSSOM_BLOCKS` prints the sizes of the heaps' and other blocks.
 
-Next step: the user's figure for 0.5.2, with `blossom.log` or the report of `measure.cmd`, which say what the memory is.
+Next step: the user's figure for 0.5.3, with `blossom.log` or the report of `measure.cmd`, which say what the memory is.
 
 ## Memory of the real app
 
+- **0.5.3 against 0.5.2 on GitHub's Windows computer**, same steps, 1920x1080, silent sound, `scripts/probe-memory.ps1`, in MB.
+  Of each figure about 29 (0.5.3) or 33 (0.5.2) idle are textures and the window's own pictures, which a graphics card holds itself.
+
+  | | 0.5.2 | 0.5.3 |
+  |---|---|---|
+  | idle on Home | 85.9 | 63.2 |
+  | playing | 103.2 | 69.9 |
+  | full player | 112.8 | 77.8 |
+  | back on Home, 5 s later | 131.0 | 90.0 |
+
+  - The app makes Direct3D's device itself: without the driver's own threads, and with one frame waiting for the screen
+    instead of three. With the next point this was 85.8 to 65.0 idle.
+  - Five seconds after another song or page, Skia, ANGLE, the driver and all heaps let go of what they no longer need.
+    Before, that happened once, twelve seconds after the start.
+  - Windows' segment heap, asked for in the program's manifest: 63.2 instead of 64.5 idle, 69.9 instead of 74.2 playing.
+  - Inter's four weights are read from the program itself instead of a copy (1.7 MB).
+- **All that the app and its libraries hold while playing is 6.9 MB** (`heaptrack`, Linux, 0.5.3; 10 MB in 0.5.1), of which Rust's
+  own is 2 to 3. The largest: 0.8 MB of sound ahead, 0.6 of SQLite. What is above that belongs to Windows and the driver.
+- The device is made on a thread of its own while the window is. On that computer the page is laid out 94 ms after the start.
+  The first frame came after 401 ms at 1280x800, nearly all of it drawing in software. **The very first start takes
+  about a second there, over the limit of 500 ms**, because Windows compiles the shaders. Those can't be shipped: ANGLE
+  ties them to the graphics card.
+- The main thread needs about 2 ms per frame for the app (0.35) and Skia (1.6), at 1920x1080 while playing, in the container.
 - **What is left is the driver's.** `heaptrack` on 0.5.1 while playing, software OpenGL: 138 MB live, of which 10 MB are the
   app's and Skia's own (the largest: 1.7 MB of fonts, 1.2 MB of covers on their way to the card, 0.8 MB of sound ahead).
   With 13 MB of textures, 100 MB on the user's card can't be explained by what the app asks for.
