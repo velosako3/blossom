@@ -94,6 +94,8 @@ Next step: the user's figure for 0.5.4, with `blossom.log` or the report of `mea
   | paused | 59 | 44 |
 
   The higher figures with it are from right after a report, which woke up all heaps. Reports no longer do.
+  It doesn't slow drawing there: in turn on one computer, 84, 81 and 84 frames in 20 s without it and 83, 84 and 81 with it, at
+  52 and 29 MB. Processor time was 23.9 s without and 24.5 s with it. At 60 frames a second or more this wasn't measured.
 - **No leak was found.** Four minutes on that computer (idle, playing, 24 skips, full player, paused): promised memory went from
   72 to 93 MB with the first song and the full player and stayed there. Here, 100 s idle, 100 s playing and 40 skips left the
   heap as it was. What went up on the user's computer isn't known; the log now also says how much is promised, for four hours.
