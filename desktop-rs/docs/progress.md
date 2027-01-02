@@ -17,7 +17,7 @@ The first build froze on exit on that computer. The freeze matches one reproduce
 past the OpenGL context, and Skia waits in `while (glGetError() != 0)` for a driver that reports the missing context as an
 error. `Gl` now releases everything first.
 
-**The app itself is `crates/blossom`, installed as "blossom preview" beside the Kotlin app.** Version 0.5.4 has every
+**The app itself is `crates/blossom`, installed as "blossom preview" beside the Kotlin app.** Version 0.5.5 has every
 screen and feature of the Kotlin desktop app that could be found in its source, except what "Not in it" below names:
 
 - **Library** (`crates/library`): the Kotlin app's SQLite format, everything as operations in a log. The first start copies
@@ -41,9 +41,9 @@ screen and feature of the Kotlin desktop app that could be found in its source, 
 
 Nothing is drawn while the window is minimised or wholly covered, and after ten seconds of that Skia's caches are emptied.
 
-**The user read 36 MB idle, 50 while playing and 46 after pausing in Task Manager for 0.5.3, slowly going up.** Before that 45
-and 80 for 0.5.2, 100 for 0.5.1, 140 to 180 for 0.5.0, 84 for 0.4.0, and 110 to 120 for 0.3.1. The aim is less than 25 MB at
-all times. 0.5.4 gives back memory that isn't used; that has not been measured on a graphics card. See "Memory of the real app".
+**The user read less than 25 MB at all times in Task Manager for 0.5.4, going up and down.** Before that 36 idle and 50 while
+playing for 0.5.3, 45 and 80 for 0.5.2, 100 for 0.5.1, 140 to 180 for 0.5.0, 84 for 0.4.0, and 110 to 120 for 0.3.1. The aim is
+now a steady figure below 10 MB. 0.5.5 has not been measured on a graphics card. See "Memory of the real app".
 
 Not in it, or not tried:
 
@@ -75,16 +75,32 @@ names a file of steps the app goes through by itself (`crates/blossom/src/script
 (Direct3D 11, the default on Windows), `gl` (the driver's OpenGL) or `cpu`. `BLOSSOM_SILENT` plays without a sound card,
 `BLOSSOM_TEST_STREAM` takes every song from one address, and `BLOSSOM_BLOCKS` tells heaps from other memory in reports and prints the sizes of their blocks.
 
-Next step: the user's figure for 0.5.4, with `blossom.log` or the report of `measure.cmd`, which say what the memory is.
+Next step: the user's figure for 0.5.5, with `blossom.log` or the report of `measure.cmd`, which say what the memory is.
+
+## Sound that stopped and covers that were missing (0.5.5)
+
+- The user heard the sound stop for half a second in the middle of songs. What was found in the code: only 2 s were ready, and
+  the thread that decodes also waited for the network. Now `ahead.rs` reads 1 to 4 MB ahead on its own thread and asks again when
+  a connection breaks. A test serves a song with a delay of 2.6 s in the middle: silence before, none now. When Windows named
+  another sound device, what was decoded was thrown away and read anew, with pauses of 500 ms; now the next device goes on with
+  it. The thread that feeds Windows has the priority Windows gives to sound. Which of them the user heard isn't known:
+  `blossom.log` now says when the sound was gone and for how long, and names slow servers and changes of device.
+- Covers: the Skia that `skia-safe` offers ready-made for this set of features can't read WebP, so `image-webp` does. An answer
+  that is no picture was kept on the disk as the cover for good. The signed addresses of untitled's covers expire; the page of the
+  song is asked for a new one (tested against a stand-in, not the real site). Covers of local files are looked for in the app's
+  own folder when the address kept with the song leads nowhere. The first failure of each cover goes to `blossom.log`.
+- JPEG covers are read row by row, pixel for pixel the same: one 3000 pixels wide (and not progressive) no longer
+  takes 36 MB for a moment.
 
 ## Memory of the real app
 
-- **0.5.4 gives memory back that nothing has touched for a few seconds** (`crates/window/src/cold.rs`, Windows only). Above 18 MB, a
-  thread goes through the app's private pages once in five seconds, or at once after a jump of 4 MB, and has Windows take them
+- **Memory that nothing has touched for two seconds goes back to Windows** (`crates/window/src/cold.rs`, Windows only). Above
+  6 MB, a thread goes through the app's private pages all the time, a fiftieth every 40 ms, and has Windows take them
   out of the working set (`VirtualUnlock`). A page that is still needed comes back with its next use. Memory that is in use
   stays in RAM, and **the memory promised to the app (Task Manager's "commit size") doesn't shrink by this**. `BLOSSOM_KEEP=1`
-  turns it off. Measured with `scripts/probe-memory.ps1` on GitHub's Windows computer, 1280x800, in MB, 18 or more of it pictures
-  that a graphics card holds itself:
+  turns it off. Until 0.5.4 it took everything at once every five seconds, which made the figure go
+  up and down. 0.5.4, measured with `scripts/probe-memory.ps1` on GitHub's Windows computer, 1280x800, in MB, 12 or more of
+  it pictures that a graphics card holds itself:
 
   | | without | with |
   |---|---|---|
@@ -96,6 +112,8 @@ Next step: the user's figure for 0.5.4, with `blossom.log` or the report of `mea
   The higher figures with it are from right after a report, which woke up all heaps. Reports no longer do.
   It doesn't slow drawing there: in turn on one computer, 84, 81 and 84 frames in 20 s without it and 83, 84 and 81 with it, at
   52 and 29 MB. Processor time was 23.9 s without and 24.5 s with it. At 60 frames a second or more this wasn't measured.
+  0.5.5, the same way: 81, 80 and 81 frames without and 80, 79 and 85 with it, 24.2 and 24.3 s. Settled it stays between 26 and
+  29 MB idle and between 29 and 31 paused, where 0.5.4 went from 25 to 33 and from 28 to 34.
 - **No leak was found.** Four minutes on that computer (idle, playing, 24 skips, full player, paused): promised memory went from
   72 to 93 MB with the first song and the full player and stayed there. Here, 100 s idle, 100 s playing and 40 skips left the
   heap as it was. What went up on the user's computer isn't known; the log now also says how much is promised, for four hours.
