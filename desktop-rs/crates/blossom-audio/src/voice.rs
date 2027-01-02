@@ -15,11 +15,13 @@ use cpal::{BufferSize, ErrorKind, StreamConfig};
 use rtrb::{Consumer, Producer, RingBuffer};
 use symphonia::core::io::MediaSource;
 
+use crate::ahead::ReadAhead;
 use crate::decode::{Decoder, Error};
 use crate::equalizer::{Equalizer, Filters};
 use crate::http::HttpRangeReader;
+use crate::note;
 
-/// How far decoding runs ahead of the device: enough for a slow new request in the middle of a song.
+/// How far decoding runs ahead of the device. What comes from the network is read further ahead: [`ReadAhead`].
 const AHEAD_MS: usize = 2_000;
 /// Starting, stopping and volume changes take this long, so they don't click.
 const RAMP_MS: f32 = 10.0;
@@ -43,6 +45,11 @@ impl Opened {
     /// parts may only know the first.
     pub fn new(inner: impl Read + Seek + Send + Sync + 'static, length: u64, duration_ms: Option<i64>) -> Self {
         Self { media: Box::new(Measured { inner, length }), duration_ms }
+    }
+
+    /// The same for what comes from the network: it is read ahead.
+    pub fn remote(inner: impl Read + Seek + Send + 'static, length: u64, duration_ms: Option<i64>) -> std::io::Result<Self> {
+        Ok(Self { media: Box::new(ReadAhead::new(inner, Some(length))?), duration_ms })
     }
 }
 
@@ -122,6 +129,8 @@ struct Shared {
     place: Mutex<Place>,
     /// How many followers were asked for or called off: only the last one counts.
     follower: AtomicU64,
+    /// Frames the sound was gone for in the middle of a song, once it is back.
+    gap: AtomicU64,
     /// Frames to fade out or in over, 0 for no fade, and whether it is out for good.
     fade_out: AtomicU64,
     fade_in: AtomicU64,
@@ -164,6 +173,7 @@ impl Voice {
             skip_to: 0.into(),
             place: Mutex::new(Place { frame: 0, ms: start_ms, rate: RATE, duration_ms: 0, seeking: None }),
             follower: 0.into(),
+            gap: 0.into(),
             fade_out: 0.into(),
             fade_in: frames(begin.fade_ms).into(),
             gone: false.into(),
@@ -266,8 +276,22 @@ fn gain(volume: f32) -> f32 {
     volume.clamp(0.0, 1.0).powi(3)
 }
 
-/// The device's side: no locks, no allocation.
-struct Output {
+/// What a device takes its sound from. Only one does at a time, so nobody waits for the lock. When that device is lost,
+/// the next one goes on with what is there.
+#[derive(Clone)]
+struct Output(Arc<Mutex<Tap>>);
+
+impl Output {
+    fn fill(&self, out: &mut [f32]) {
+        match self.0.try_lock() {
+            Ok(mut tap) => tap.fill(out),
+            Err(_) => out.fill(0.0),
+        }
+    }
+}
+
+/// The device's side: no allocation, and nothing to wait for.
+struct Tap {
     ring: Consumer<f32>,
     shared: Arc<Shared>,
     level: f32,
@@ -276,6 +300,9 @@ struct Output {
     /// How far the fades have got.
     faded_in: u64,
     faded_out: u64,
+    /// Whether something was heard since the last seek, and frames for which there was nothing since.
+    heard: bool,
+    dry: u64,
 }
 
 /// Equal power: the two halves of a crossfade are together as loud as one song.
@@ -284,7 +311,7 @@ fn faded(done: u64, of: u64) -> (f32, f32) {
     (through.cos(), through.sin())
 }
 
-impl Output {
+impl Tap {
     fn fill(&mut self, out: &mut [f32]) {
         let shared = &*self.shared;
         let taken = shared.taken.load(Relaxed);
@@ -295,6 +322,7 @@ impl Output {
                 chunk.commit_all();
             }
             shared.taken.fetch_add(old as u64 / 2, Relaxed);
+            (self.heard, self.dry) = (false, 0);
         }
         let (fade_in, fade_out) = (shared.fade_in.load(Relaxed), shared.fade_out.load(Relaxed));
         let gone = fade_out > 0 && self.faded_out >= fade_out;
@@ -324,6 +352,15 @@ impl Output {
         shared.taken.fetch_add(filled.len() as u64 / 2, Relaxed);
         if !stopping {
             shared.starving.store(!missing.is_empty(), Relaxed);
+            if !filled.is_empty() {
+                if self.dry > 0 {
+                    shared.gap.store(std::mem::take(&mut self.dry), Relaxed);
+                }
+                self.heard = true;
+            }
+            if self.heard {
+                self.dry += missing.len() as u64 / 2;
+            }
         } else if !missing.is_empty() {
             self.level = 0.0;
         }
@@ -365,7 +402,7 @@ impl Drop for Silent {
     }
 }
 
-fn silent_device(rate: u32, mut output: Output) -> Result<Box<dyn Device>, String> {
+fn silent_device(rate: u32, output: Output) -> Result<Box<dyn Device>, String> {
     const TURN: Duration = Duration::from_millis(10);
     let closed = Arc::<AtomicBool>::default();
     let done = closed.clone();
@@ -382,13 +419,13 @@ fn silent_device(rate: u32, mut output: Output) -> Result<Box<dyn Device>, Strin
     Ok(Box::new(Silent(closed)))
 }
 
-fn open_default_device(rate: u32, mut output: Output) -> Result<Box<dyn Device>, String> {
+fn open_default_device(rate: u32, output: Output) -> Result<Box<dyn Device>, String> {
     if std::env::var_os("BLOSSOM_SILENT").is_some() {
         return silent_device(rate, output);
     }
     let device = cpal::default_host().default_output_device().ok_or("no audio output device")?;
     let config = StreamConfig { channels: 2, sample_rate: rate, buffer_size: BufferSize::Default };
-    let shared = output.shared.clone();
+    let shared = output.0.lock().unwrap().shared.clone();
     let on_error = move |e: cpal::Error| {
         if matches!(e.kind(), ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated | ErrorKind::HostUnavailable) {
             shared.device_lost.store(true, Relaxed);
@@ -405,7 +442,11 @@ fn failed(error: Error) -> Event {
 fn open(source: Source) -> Result<Decoder, Error> {
     let io = |e| Error::from(symphonia::core::errors::Error::IoError(e));
     match source {
-        Source::Remote { client, url, headers } => Decoder::new(Box::new(HttpRangeReader::open(client, url, headers).map_err(io)?)),
+        Source::Remote { client, url, headers } => {
+            let song = HttpRangeReader::open(client, url, headers).map_err(io)?;
+            let length = song.byte_len();
+            Decoder::new(Box::new(ReadAhead::new(song, length).map_err(io)?))
+        }
         Source::File(path) => Decoder::new(Box::new(std::fs::File::open(path).map_err(io)?)),
         Source::Open(open) => {
             let Opened { media, duration_ms } = open().map_err(io)?;
@@ -416,12 +457,12 @@ fn open(source: Source) -> Result<Decoder, Error> {
     }
 }
 
-/// A ring and the device that empties it.
-fn connect(rate: u32, shared: &Arc<Shared>, open_device: OpenDevice) -> Result<(Producer<f32>, Box<dyn Device>), String> {
+/// A ring, and what empties it.
+fn ring(rate: u32, shared: &Arc<Shared>) -> (Producer<f32>, Output) {
     let (producer, ring) = RingBuffer::new(rate as usize * 2 * AHEAD_MS / 1000);
     let step = 1000.0 / (RAMP_MS * rate as f32);
-    let output = Output { ring, shared: shared.clone(), level: 0.0, step, filters: Filters::new(rate), faded_in: 0, faded_out: 0 };
-    Ok((producer, open_device(rate, output)?))
+    let tap = Tap { ring, shared: shared.clone(), level: 0.0, step, filters: Filters::new(rate), faded_in: 0, faded_out: 0, heard: false, dry: 0 };
+    (producer, Output(Arc::new(Mutex::new(tap))))
 }
 
 fn run(source: Source, start_ms: i64, shared: &Arc<Shared>, commands: &Receiver<Command>, notify: &dyn Fn(Event), open_device: OpenDevice) -> Result<(), Event> {
@@ -435,7 +476,8 @@ fn run(source: Source, start_ms: i64, shared: &Arc<Shared>, commands: &Receiver<
         place.rate = rate;
         place.duration_ms = decoder.duration_ms().unwrap_or(0);
     }
-    let (mut ring, mut device) = connect(rate, shared, open_device).map_err(Event::NoDevice)?;
+    let (mut ring, output) = ring(rate, shared);
+    let mut device = open_device(rate, output.clone()).map_err(Event::NoDevice)?;
     if shared.playing.load(Relaxed) {
         device.play();
     }
@@ -462,6 +504,10 @@ fn run(source: Source, start_ms: i64, shared: &Arc<Shared>, commands: &Receiver<
             if let Some(event) = broken {
                 return Err(event);
             }
+        }
+        let gap = shared.gap.swap(0, Relaxed);
+        if gap > 0 {
+            note(&format!("the sound was gone for {} ms", gap * 1000 / u64::from(rate)));
         }
         let ended = shared.ended.load(Relaxed);
         let wait = match (running, shared.playing.load(Relaxed)) {
@@ -509,22 +555,23 @@ fn run(source: Source, start_ms: i64, shared: &Arc<Shared>, commands: &Receiver<
             running = false;
         }
         if shared.device_lost.swap(false, Relaxed) {
-            target.get_or_insert_with(|| position(&shared.place.lock().unwrap(), shared.taken.load(Relaxed)));
-            given = shared.taken.load(Relaxed);
+            let lost = Instant::now();
             drop(device);
+            output.0.lock().unwrap().level = 0.0;
             // The system may take a moment to name another one.
-            let mut opened = connect(rate, shared, open_device);
-            for _ in 0..5 {
+            let mut opened = open_device(rate, output.clone());
+            for attempt in 0..6 {
                 if opened.is_ok() {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(500));
-                opened = connect(rate, shared, open_device);
+                std::thread::sleep(Duration::from_millis(40 << attempt));
+                opened = open_device(rate, output.clone());
             }
-            (ring, device) = opened.map_err(Event::NoDevice)?;
+            device = opened.map_err(Event::NoDevice)?;
             if running {
                 device.play();
             }
+            note(&format!("the sound device changed, which took {} ms", lost.elapsed().as_millis()));
         }
         if let Some(ms) = target {
             if let Some((song, _)) = before.take() {
@@ -599,7 +646,7 @@ mod tests {
         }
     }
 
-    fn fast(rate: u32, mut output: Output) -> Result<Box<dyn Device>, String> {
+    fn fast(rate: u32, output: Output) -> Result<Box<dyn Device>, String> {
         let device = Fast(Arc::default(), Arc::default());
         let (on, gone) = (device.0.clone(), device.1.clone());
         std::thread::spawn(move || {
@@ -683,7 +730,7 @@ mod tests {
     }
 
     fn output(ring: Consumer<f32>, voice: &Voice) -> Output {
-        Output { ring, shared: voice.shared.clone(), level: 0.0, step: 1.0 / 480.0, filters: Filters::new(RATE), faded_in: 0, faded_out: 0 }
+        Output(Arc::new(Mutex::new(Tap { ring, shared: voice.shared.clone(), level: 0.0, step: 1.0 / 480.0, filters: Filters::new(RATE), faded_in: 0, faded_out: 0, heard: false, dry: 0 })))
     }
 
     #[test]
@@ -719,14 +766,18 @@ mod tests {
     #[test]
     fn songs_follow_each_other_to_the_sample() {
         // What the device is given is the first song's samples and then the second's, with nothing in between.
-        fn record(_: u32, mut output: Output) -> Result<Box<dyn Device>, String> {
+        fn record(_: u32, output: Output) -> Result<Box<dyn Device>, String> {
             let device = Fast(Arc::default(), Arc::default());
             let gone = device.1.clone();
-            output.step = f32::MAX;
+            output.0.lock().unwrap().step = f32::MAX;
             std::thread::spawn(move || {
                 let mut out = [0.0; 960];
                 while !gone.load(Relaxed) {
-                    if output.ring.slots() >= 960 || output.shared.ended.load(Relaxed) {
+                    let ready = {
+                        let tap = output.0.lock().unwrap();
+                        tap.ring.slots() >= 960 || tap.shared.ended.load(Relaxed)
+                    };
+                    if ready {
                         output.fill(&mut out);
                         HEARD.lock().unwrap().extend_from_slice(&out);
                     }
@@ -759,7 +810,7 @@ mod tests {
             let (mut ring, consumer) = RingBuffer::new(96_000);
             ring.push_entire_slice(&[1.0; 96_000]).unwrap();
             let voice = Voice::start_on(Source::File("/nowhere".into()), begin(fade_ms), |_| {}, fast);
-            let mut output = output(consumer, &voice);
+            let output = output(consumer, &voice);
             let mut out = vec![0.0; 960];
             if fade_ms == 0 {
                 output.fill(&mut out);
@@ -779,7 +830,7 @@ mod tests {
         let (mut ring, consumer) = RingBuffer::new(96_000);
         ring.push_entire_slice(&[1.0; 96_000]).unwrap();
         let (voice, _events) = voice(Source::File("/nowhere".into()), 0, true);
-        let mut output = output(consumer, &voice);
+        let output = output(consumer, &voice);
         let mut heard = Vec::new();
         let mut out = [0.0; 960];
         for playing in [true, true, false, false, true, true] {
@@ -790,5 +841,49 @@ mod tests {
         assert!(heard.windows(2).all(|w| (w[1] - w[0]).abs() < 0.0022), "no step is louder than the ramp's");
         assert_eq!((heard[959], heard[1_919], heard[2_879]), (1.0, 0.0, 1.0));
         assert_eq!(voice.shared.taken.load(Relaxed), 480 * 5, "nothing is lost while it is silent");
+    }
+
+    /// A server that takes longer for the third part than what is decoded lasts.
+    #[test]
+    fn a_slow_server_in_the_middle_of_a_song_is_not_heard() {
+        use std::io::{BufRead, BufReader, Write};
+        let samples = 48_000 * 2 * 6;
+        let mut song = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0".to_vec();
+        song.extend([48_000u32, 192_000].map(u32::to_le_bytes).concat());
+        song.extend(*b"\x04\0\x10\0data");
+        song.extend((samples * 2u32).to_le_bytes());
+        song.extend((0..samples).flat_map(|i| (i as i16).to_le_bytes()));
+        let length = song.len() as u32 - 8;
+        song[4..8].copy_from_slice(&length.to_le_bytes());
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let mut stream = stream.unwrap();
+                let lines: Vec<String> = BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+                let range = lines.iter().find_map(|line| line.to_lowercase().strip_prefix("range: bytes=").map(str::to_owned)).unwrap();
+                let (from, to) = range.split_once('-').unwrap();
+                let (from, to) = (from.parse::<usize>().unwrap(), to.parse::<usize>().unwrap().min(song.len() - 1));
+                if n == 2 {
+                    std::thread::sleep(Duration::from_millis(2_600));
+                }
+                let _ = write!(stream, "HTTP/1.1 206 OK\r\nContent-Range: bytes {from}-{to}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", song.len(), to - from + 1);
+                let _ = stream.write_all(&song[from..=to]);
+            }
+        });
+        let source = Source::Remote { client: HttpRangeReader::client().unwrap(), url, headers: Vec::new() };
+        let (sender, events) = channel();
+        let begin = Begin { at_ms: 0, playing: true, volume: 1.0, fade_ms: 0, equalizer: Arc::default() };
+        let voice = Voice::start_on(source, begin, move |event| _ = sender.send(event), silent_device);
+        until("it plays", || voice.position_ms() > 100);
+        loop {
+            if let Ok(event) = events.try_recv() {
+                assert_eq!(event, Event::Ended);
+                return;
+            }
+            assert!(!voice.buffering() || voice.position_ms() > 5_900, "nothing to play at {} ms", voice.position_ms());
+            std::thread::sleep(Duration::from_millis(3));
+        }
     }
 }

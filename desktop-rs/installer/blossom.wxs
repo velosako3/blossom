@@ -2,7 +2,7 @@
 <!-- blossom in Rust as a per-user MSI. It has its own name, folder and upgrade code, so the installed Kotlin blossom is
      left alone. It takes the place of "blossom M0", whose upgrade code it carries on. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="blossom preview" Manufacturer="blossom" Version="0.5.4" UpgradeCode="03ffe480-975a-4871-869c-a18ef8919755" Scope="perUser">
+  <Package Name="blossom preview" Manufacturer="blossom" Version="0.5.5" UpgradeCode="03ffe480-975a-4871-869c-a18ef8919755" Scope="perUser">
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer blossom preview is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="Blossom" SourceFile="..\..\composeApp\icons\blossom.ico" />

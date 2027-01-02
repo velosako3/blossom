@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! What is asked of the network. Every request runs on a thread of its own and reports back.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -108,6 +108,23 @@ impl Online {
         let catalogs = self.catalogs.as_ref().ok_or_else(|| Error::Failed("no folder for catalogues".into()))?;
         let known = catalogs.artists().into_iter().chain(curated()).find(|other| other.name == artist);
         catalogs.catalog(&known.unwrap_or_else(|| TrackerArtist { name: artist.into(), trackers: Vec::new() }), refresh)
+    }
+
+    /// Another address for a cover that can't be had at the one that is kept with its song. `data` is the app's folder.
+    pub fn other_cover(&self, data: &Path, url: &str) -> Option<String> {
+        if url.starts_with("file:") {
+            // Kept by another device, or by the app when its folder was elsewhere: `<song>-<picture>.img` has the same name here.
+            let name = url.rsplit('/').next()?;
+            let song = name.split_once('-')?.0;
+            let here = data.join("artwork");
+            let same = Some(here.join(name)).filter(|path| path.is_file());
+            let of_song = || std::fs::read_dir(&here).ok()?.flatten().map(|entry| entry.path()).find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&format!("{song}-"))));
+            return url::Url::from_file_path(same.or_else(of_song)?).ok().map(Into::into);
+        }
+        // untitled signs the addresses of its covers for a while only. The page of the song has a new one.
+        let (path, _) = url.split_once('?').filter(|(path, _)| path.contains("untitled.stream/storage/v1/object/sign/"))?;
+        let song = blossom_library::song_with_cover(&data.join("blossom.db"), path).filter(|song| song.kind() == SourceKind::Untitled)?;
+        self.sources.untitled.track(song.source_id()).ok()??.artwork_url
     }
 
     /// Those kept with a music file.

@@ -110,6 +110,9 @@ impl App {
     }
 
     pub(super) fn local_changed(&mut self) {
+        if let Some(covers) = self.covers() {
+            covers.try_again();
+        }
         let Some(local) = &self.device.local else { return };
         let here = &mut self.shelves.shown.here;
         here.local = local.tracks();
@@ -151,6 +154,9 @@ impl App {
         log::line(if online { "online" } else { "offline" });
         if online {
             services.player.send(Command::Online);
+            if let Some(covers) = self.covers() {
+                covers.try_again();
+            }
         }
         if let Some(saved) = &self.device.saved {
             saved.set_online(online);

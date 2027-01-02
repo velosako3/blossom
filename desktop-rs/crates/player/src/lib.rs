@@ -130,7 +130,7 @@ impl Voices {
                 Source::Open(Box::new(move || {
                     let song = hls::Reader::open(http, &stream)?;
                     let (length, duration_ms) = (song.length(), song.duration_ms());
-                    Ok(Opened::new(song, length, Some(duration_ms)))
+                    Opened::remote(song, length, Some(duration_ms))
                 }))
             }
             Media::Stream(stream) => Source::Remote { client: self.http.clone(), url: stream.url.clone(), headers: stream.headers.clone() },

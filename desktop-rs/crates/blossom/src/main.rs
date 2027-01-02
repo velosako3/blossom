@@ -812,6 +812,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let data = files::data_folder();
     if let Some(folder) = &data {
         log::open(folder);
+        blossom_audio::use_notes(log::line);
     }
     let (window_file, saved, preferences) = files::open_settings(data.as_deref(), files::kotlin_folder().as_deref());
     let event_loop = EventLoop::with_user_event().build()?;

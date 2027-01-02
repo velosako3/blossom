@@ -27,7 +27,8 @@ use links::{Link, Service};
 /// The HTTP client all sources share: `Http.kt`'s limits.
 pub fn http_client() -> reqwest::Result<Client> {
     let limit = std::time::Duration::from_secs;
-    Client::builder().connect_timeout(limit(15)).timeout(limit(30)).pool_max_idle_per_host(2).build()
+    // A connection that has been quiet for long may be dead without anyone having said so.
+    Client::builder().connect_timeout(limit(15)).timeout(limit(30)).pool_max_idle_per_host(2).pool_idle_timeout(limit(20)).build()
 }
 
 /// All places songs come from. Every call waits for the network.

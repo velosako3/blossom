@@ -252,7 +252,9 @@ impl App {
             self.use_sync(secrets, http.clone());
         }
         let send = self.send.clone();
-        let covers = Covers::new(http.clone(), data.map(|folder| folder.join("covers")), move |loaded| send(Event::Cover(loaded)));
+        let (finder, files) = (online.clone(), data.clone());
+        let other = move |url: &str| finder.other_cover(files.as_deref()?, url);
+        let covers = Covers::new(http.clone(), data.map(|folder| folder.join("covers")), other, move |loaded| send(Event::Cover(loaded)));
         let send = self.send.clone();
         let player = Player::new(online.clone(), http, move || send(Event::Player));
         player.send(Command::SetCrossfade(self.crossfade()));

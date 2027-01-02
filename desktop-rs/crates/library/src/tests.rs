@@ -306,3 +306,16 @@ fn a_second_connection_goes_on_where_the_first_is() {
     drop((first, second));
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn a_song_is_found_by_its_cover() {
+    let path = std::env::temp_dir().join(format!("blossom-cover-{}.db", std::process::id()));
+    _ = std::fs::remove_file(&path);
+    let mut library = Library::open(&path, "a").unwrap();
+    let song = blossom_sources::Track { artwork_url: Some("https://x/sign/a's 100%.jpg?token=old".into()), ..track(3) };
+    library.like(song.clone()).unwrap();
+    assert_eq!(crate::song_with_cover(&path, "https://x/sign/a's 100%.jpg"), Some(song.id));
+    assert_eq!(crate::song_with_cover(&path, "https://x/sign/b.jpg"), None);
+    drop(library);
+    std::fs::remove_file(path).unwrap();
+}

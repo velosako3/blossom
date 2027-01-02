@@ -10,7 +10,7 @@ use reqwest::blocking::{Client, Response};
 use reqwest::header::CONTENT_RANGE;
 use symphonia::core::io::MediaSource;
 
-const CHUNK: u64 = 1024 * 1024;
+pub const CHUNK: u64 = 512 * 1024;
 
 /// A server's refusal, kept inside the [`io::Error`] it causes.
 #[derive(Debug)]
@@ -238,7 +238,7 @@ mod tests {
         let mut all = String::new();
         open(url).read_to_string(&mut all).unwrap();
         assert_eq!(all, "0123456789");
-        assert_eq!(server.join().unwrap(), ["range: bytes=0-1048575", "range: bytes=4-9"]);
+        assert_eq!(server.join().unwrap(), ["range: bytes=0-524287", "range: bytes=4-9"]);
     }
 
     #[test]

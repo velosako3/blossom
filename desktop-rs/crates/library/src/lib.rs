@@ -547,6 +547,16 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// A song kept in the library at `path` whose cover has an address with this in it. For any thread.
+pub fn song_with_cover(path: &Path, cover: &str) -> Option<TrackId> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    let find = |table: &str| {
+        let json = db.query_row(&format!("SELECT track_json FROM {table} WHERE instr(track_json, ?) > 0 LIMIT 1"), [cover], |row| row.get::<_, String>(0));
+        read_track(&json.ok()?).map(|track| track.id)
+    };
+    ["playlist_entry", "liked_track", "offline_item", "play_event"].into_iter().find_map(find)
+}
+
 fn read_track(json: &str) -> Option<Track> {
     serde_json::from_str(json).ok()
 }

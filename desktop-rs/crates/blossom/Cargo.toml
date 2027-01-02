@@ -29,6 +29,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["blocking"
 # Without its own window on Wayland the dialog has no parent, which is fine.
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 serde_json = "1.0.157"
+image-webp = "0.2"
 skia-safe.workspace = true
 url = "2.5"
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
