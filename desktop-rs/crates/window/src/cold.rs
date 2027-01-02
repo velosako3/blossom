@@ -21,13 +21,15 @@ const ENOUGH: f32 = 6.0;
 const ROUND: Duration = Duration::from_secs(2);
 /// A little at a time: what is in use comes back a few pages per frame.
 const STEPS: u32 = 50;
+/// Bytes to expect before anyone has counted them.
+const FIRST: usize = 100 * 1024 * 1024;
 /// Taken at once at most, so that nobody waits long for the list of pages.
 const PART: usize = 256 * 1024;
 
 /// Begins to look after it, for as long as the app runs.
 pub fn give_back_what_is_unused() {
     _ = std::thread::Builder::new().name("unused memory".into()).stack_size(128 * 1024).spawn(|| {
-        let mut round = Round { at: 0, step: 0, seen: 0 };
+        let mut round = Round { at: 0, step: FIRST / STEPS as usize, seen: 0 };
         loop {
             std::thread::sleep(ROUND / STEPS);
             if round.at == 0 {

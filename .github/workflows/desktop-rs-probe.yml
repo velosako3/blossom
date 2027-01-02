@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [swept, turns]
+        variant: [swept]
     defaults:
       run:
         shell: pwsh

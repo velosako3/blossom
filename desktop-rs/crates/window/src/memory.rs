@@ -114,12 +114,23 @@ fn parts() -> HashMap<String, usize> {
         }
     };
 
+    // All of a reservation that is committed.
+    let size = |base: usize| {
+        let (mut at, mut committed) = (base, 0);
+        while let Some(region) = query(at).filter(|region| region.AllocationBase as usize == base) {
+            at += region.RegionSize;
+            committed += if region.State == MEM_COMMIT { region.RegionSize } else { 0 };
+        }
+        committed
+    };
+
     // Which reservations are heaps. Their addresses are looked up after the walk: nothing may allocate while a heap is locked.
     let mut heaps = [std::ptr::null_mut(); 64];
     // SAFETY: the array is as long as said.
     let count = unsafe { GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) } as usize;
     // Walking a heap touches all of it, which brings back what `cold` had given away. Unasked, its memory counts as "other".
     let detailed = std::env::var_os("BLOSSOM_BLOCKS").is_some();
+    let firsts: Vec<usize> = heaps[..count.min(heaps.len())].iter().filter_map(|&heap| query(heap as usize)).map(|region| region.AllocationBase as usize).collect();
     let count = if detailed { count } else { 0 };
     let mut blocks = vec![0usize; 100_000];
     let mut found = 0;
@@ -199,6 +210,7 @@ fn parts() -> HashMap<String, usize> {
         }
     }
     let mut other: HashMap<usize, usize> = HashMap::new();
+    let mut reserved: HashMap<usize, usize> = HashMap::new();
     for (base, resident) in private {
         if heaps.contains(&base) {
             *parts.entry(format!("heap (in use {:.1})", used as f32 / 1048576.0)).or_default() += resident;
@@ -206,6 +218,7 @@ fn parts() -> HashMap<String, usize> {
             *parts.entry("stacks".into()).or_default() += resident;
         } else {
             *other.entry(base).or_default() += resident;
+            reserved.entry(base).or_insert_with(|| size(base));
         }
     }
     if detailed {
@@ -225,9 +238,14 @@ fn parts() -> HashMap<String, usize> {
         other.values().for_each(|kb| *sizes.entry(*kb).or_default() += 1);
         eprintln!("blocks by size in KB: {}", sizes.iter().rev().take(60).map(|(kb, n)| format!("{n}x{kb}")).collect::<Vec<_>>().join(" "));
     }
-    let count = other.len();
-    let largest = other.values().max().copied().unwrap_or(0) / 1024;
-    parts.insert(format!("other ({count} blocks, largest {largest})"), other.values().sum());
+    // What is left of the largest in MB, and of how much; "h" where a heap begins.
+    let mut largest: Vec<_> = other.iter().map(|(base, kb)| (*kb, *base)).collect();
+    largest.sort_unstable_by(|a, b| b.cmp(a));
+    let largest = largest.iter().take(14).map(|(kb, base)| {
+        let heap = if firsts.contains(base) { "h" } else { "" };
+        format!("{heap}{:.1}/{:.1}", *kb as f32 / 1024.0, reserved[base] as f32 / 1048576.0)
+    });
+    parts.insert(format!("other ({} blocks: {})", other.len(), largest.collect::<Vec<_>>().join(" ")), other.values().sum());
     parts
 }
 
